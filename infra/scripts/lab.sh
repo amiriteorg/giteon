@@ -133,11 +133,15 @@ case "$cmd" in
     # Whoever has the token of such an account can get new secrets for its registration, and people have consented to
     # that. So the accounts go, and "up" makes a new one.
     accounts=$(own_accounts) || die "Forgejo does not list its accounts"
+    # An administrator may have changed the address of the current one, but its token tells. curl ends with 22 if
+    # Forgejo refuses the token; any other failure is no answer.
+    current=$(forge_api GET /user 2>/dev/null) || [ $? = 22 ] || die "Forgejo does not answer"
+    current=$(printf '%s' "$current" | jq -r .login)
     kept=
-    for name in $accounts; do quietly forge_users delete --username "$name" || kept="$kept $name"; done
-    [ -z "$kept" ] || die "all tokens have ended, but Forgejo does not delete$kept, which has the email address of an account
-of Giteon's own. If an organization has it as a member, remove it there. If it is a person's, change the address.
-Then run this again. Giteon stays off until then."
+    for name in $(printf '%s\n' "$accounts" "$current" | sort -u); do quietly forge_users delete --username "$name" || kept="$kept $name"; done
+    [ -z "$kept" ] || die "Forgejo does not delete$kept, which looks like an account of Giteon's own. Don't leave it at this:
+whoever has its token can still act as other people. If it owns packages, delete them. If an organization has it as a
+member, remove it there. If it is a person's, change its email address. Then run this again. Giteon stays off until then."
     exec "$0" up
     ;;
   destroy)

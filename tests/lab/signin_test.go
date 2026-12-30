@@ -436,7 +436,7 @@ func TestGiteonsAccountIsOrdinary(t *testing.T) {
 func TestRegistration(t *testing.T) {
 	project := "giteon-restore-" + randomHex(3) // the only names that "destroy" takes, besides the lab's own
 	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
-	vars := []string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + state, "GITEON_EDGE=off", "GITEON_MONITORING=off", "GIT_SSH_PORT=12223",
+	vars := []string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + state, "FORGEJO_TWO_FACTOR=none", "GITEON_EDGE=off", "GITEON_MONITORING=off", "GIT_SSH_PORT=12223",
 		"EDGE_SUBNET=172.30.14.0/24", "EDGE_DYNAMIC_RANGE=172.30.14.128/25", "EDGE_PROXY_IP=172.30.14.2", "GITEON_BACKUP_KEYS_DIR=" + state + "/keys"}
 	script := func(name string, more []string, args ...string) (string, error) {
 		return run(t, env.root, append(vars, more...), filepath.Join(env.root, "infra/scripts", name), args...)
@@ -506,7 +506,7 @@ func TestRegistration(t *testing.T) {
 		out, err := env.docker(t, append([]string{"exec", project + "-forgejo-1", "forgejo", "-c", "/run/forgejo/app.ini", "admin", "user"}, args...)...)
 		return must(t, out, err)
 	}
-	users("create", "--username", "eve", "--email", "eve@example.invalid", "--random-password", "--must-change-password=false")
+	users("create", "--admin", "--username", "eve", "--email", "eve@example.invalid", "--random-password", "--must-change-password=false")
 	eve := strings.TrimSpace(users("generate-access-token", "--raw", "--username", "eve", "--token-name", "all", "--scopes", "all"))
 	if out, err := script("lab.sh", []string{"GITEON_FORGE_ACCOUNT=eve"}, "up"); err == nil || !strings.Contains(out, "can't make the account eve") || !strings.Contains(out, "GITEON_FORGE_ACCOUNT") {
 		t.Errorf("with a person's name: %v: %s", err, out)
@@ -548,8 +548,9 @@ func TestRegistration(t *testing.T) {
 		t.Errorf("after the repair: same id %v, same secret %v", sameID == id, other == secret)
 	}
 
-	// After a break-in, no account of Giteon's own may stay, also not the one from before. Eve tries to keep one by
-	// adding it to her organization, and a backup has just stopped the forge.
+	// After a break-in, no account of Giteon's own may stay: not the one from before, and not one that has another address
+	// now. Eve, an administrator, tries to keep the first by adding it to her organization. A backup has just stopped
+	// the forge.
 	api := func(method, path, body string) string {
 		t.Helper()
 		cmd := exec.Command("docker", "--context", env.dockerContext, "exec", "-i", project+"-forgejo-1", "curl", "-sS", "--fail-with-body", "-X", method,
@@ -567,6 +568,10 @@ func TestRegistration(t *testing.T) {
 	}
 	member := fmt.Sprintf("/teams/%d/members/giteon", team.ID)
 	api("PUT", member, "")
+	api("PATCH", "/admin/users/giteon-app", `{"source_id":0,"login_name":"","email":"moved@example.invalid"}`)
+	if list := users("list"); strings.Count(list, "@giteond.invalid") != 1 || !strings.Contains(list, "moved@example.invalid") {
+		t.Fatalf("control: giteon-app has another address, and giteon has not:\n%s", list)
+	}
 	out, err = env.docker(t, "stop", project+"-forgejo-1")
 	must(t, out, err)
 	account := []string{"GITEON_FORGE_ACCOUNT=giteon-app"}
