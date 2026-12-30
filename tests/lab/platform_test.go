@@ -4,12 +4,15 @@ package lab
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,6 +48,58 @@ func TestPublishedPorts(t *testing.T) {
 		}
 		if found != len(allowed) {
 			t.Errorf("%s publishes %d ports, want %d", service, found, len(allowed))
+		}
+	}
+}
+
+// GIT-011: the server's firewall in front of the containers, closed and open. An open one refuses everything but
+// the public ports, and what is too much from one address. The rules never touch the VM's own network.
+func TestContainerFirewall(t *testing.T) {
+	profile, ok := strings.CutPrefix(env.dockerContext, "colima-")
+	if !ok {
+		t.Skip("NOT VERIFIED: the firewall needs the Colima lab VM")
+	}
+	dir := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	private := []string{"private:tcp:100.64.0.1:443", "private:tcp:100.64.0.1:3000"}
+	public := []string{"one:tcp:203.0.113.1:80", "one:tcp:203.0.113.1:443", "one:tcp:203.0.113.1:2222", "one:udp:203.0.113.1:443"}
+	others := []string{"one:udp:203.0.113.1:80", "one:tcp:203.0.113.1:3000", "one:tcp:172.30.99.2:8443"}
+	const limits = `limit one address gets 200, the same over HTTP/3 answers, another address answers, afterwards answers
+quic one address begins about 100, goes on with 300, another begins about 100, over TCP the first answers
+`
+	check := func(rules string, answers, refused []string, more string) {
+		t.Helper()
+		want := strings.Join(answers, " answers\n") + " answers\n"
+		if refused != nil {
+			want += strings.Join(refused, " refused\n") + " refused\n"
+		}
+		want += more
+		args := []string{"ssh", "--profile", profile, "--", "sudo", "python3", filepath.Join(env.root, "tests/lab/firewall.py"), rules}
+		for line := range strings.Lines(want) {
+			args = append(args, strings.Fields(line)[0])
+		}
+		out, err := run(t, dir, nil, "colima", args...)
+		if must(t, out, err); out != want {
+			t.Errorf("%s, got\n%swant\n%s", filepath.Base(rules), out, want)
+		}
+	}
+	// Control: without any rules, everything answers.
+	none := filepath.Join(dir, "none.nft")
+	write(t, none, "")
+	check(none, slices.Concat(private, public, others), nil, "")
+	for _, open := range []string{"false", "true"} {
+		rules := filepath.Join(dir, open+".nft")
+		out, err := run(t, dir, nil, "ansible", "localhost", "--connection", "local", "--module-name", "template",
+			"--args", "src="+filepath.Join(env.root, "infra/ansible/templates/containers.nft.j2")+" dest="+rules,
+			"--extra-vars", `{"is_open": `+open+`, "giteon_private_interface": "private0", "giteon_public_address": "203.0.113.1", "git_ssh_port": 2222}`)
+		must(t, out, err)
+		if open == "true" {
+			check(rules, slices.Concat(private, public), others, limits)
+		} else {
+			check(rules, private, slices.Concat(public, others), "")
 		}
 	}
 }
@@ -163,6 +218,125 @@ func TestCertificateRenewal(t *testing.T) {
 	// A damaged one is of no use to anybody.
 	write(t, filepath.Join(tls, "edge.crt"), "damaged")
 	fingerprint("git.second.localhost")
+}
+
+// GIT-011: with a public authority, here Pebble in its place, the edge gets its certificates by itself. When it
+// starts, it renews one that is about to end, and keeps one that isn't. Closed again, it goes back to its own.
+func TestPublicCertificate(t *testing.T) {
+	project := "giteon-lab-acme-" + randomHex(3)
+	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	const port = "18444"
+	vars := []string{
+		"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + state, "GITEON_MONITORING=off",
+		"GITEON_COMPOSE_OVERRIDE=" + filepath.Join(env.root, "tests/lab/acme.compose.yaml"),
+		"HTTP_PORT=18081", "HTTPS_PORT=" + port,
+		"EDGE_SUBNET=172.30.13.0/24", "EDGE_DYNAMIC_RANGE=172.30.13.128/25", "EDGE_PROXY_IP=172.30.13.2",
+		"ACME_SERVER=https://pebble:14000/dir",
+	}
+	resolver := "public"
+	lab := func(profile string, args ...string) {
+		t.Helper()
+		out, err := run(t, env.root, append(vars, "ACME_PROFILE="+profile, "EDGE_CERT_RESOLVER="+resolver), filepath.Join(env.root, "infra/scripts/lab.sh"), args...)
+		must(t, out, err)
+	}
+	t.Cleanup(func() {
+		cmd := exec.Command(filepath.Join(env.root, "infra/scripts/lab.sh"), "compose", "down", "--volumes")
+		cmd.Env = append(os.Environ(), vars...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("cleanup: %v: %s", err, out)
+		}
+		_ = os.RemoveAll(state)
+	})
+	traefik := func(args ...string) string {
+		t.Helper()
+		out, err := env.docker(t, append([]string{"exec", project + "-traefik-1"}, args...)...)
+		return must(t, out, err)
+	}
+	// start makes the edge anew, as an update does.
+	start := func(profile string) {
+		t.Helper()
+		lab(profile, "compose", "up", "--detach", "--no-deps", "--wait", "--force-recreate", "traefik")
+	}
+	lab("", "init")
+	lab("", "compose", "up", "--detach", "--no-deps", "pebble", "dns", "edge-volume")
+	start("shortlived")
+
+	// Pebble makes a new root at every start. Nothing else is trusted here, so the lab's own certificate would fail.
+	root := filepath.Join(state, "root.pem")
+	write(t, root, traefik("wget", "-q", "--no-check-certificate", "-O-", "https://pebble:15000/roots/0"))
+	pem, err := os.ReadFile(root)
+	roots := x509.NewCertPool()
+	if err != nil || !roots.AppendCertsFromPEM(pem) {
+		t.Fatalf("no root certificate (%v): %s", err, pem)
+	}
+	served := func(host string) (*x509.Certificate, error) {
+		conn, err := tls.Dial("tcp", "127.0.0.1:"+port, &tls.Config{ServerName: host, RootCAs: roots})
+		if err != nil {
+			return nil, err
+		}
+		defer conn.Close()
+		return conn.ConnectionState().PeerCertificates[0], nil
+	}
+	hosts := []string{env.giteonHost, env.gitHost}
+	// wait returns the certificates once each has the right lifetime left.
+	wait := func(what string, atLeast, atMost time.Duration) (serials []string) {
+		t.Helper()
+		waitUpTo(t, 90*time.Second, what, func() bool {
+			serials = nil
+			for _, host := range hosts {
+				if c, err := served(host); err == nil {
+					if left := time.Until(c.NotAfter); left > atLeast && left < atMost {
+						serials = append(serials, c.SerialNumber.String())
+					}
+				}
+			}
+			return len(serials) == len(hosts)
+		})
+		return serials
+	}
+	const day = 24 * time.Hour
+	wait("the first certificates", 5*day, 7*day)
+
+	for _, host := range hosts {
+		// There is nothing behind the edge here, so its answer is an error, but over a trusted connection.
+		out, err := run(t, "", nil, curl(t), "--http3-only", "--cacert", root, "-sS", "--max-time", "15", "-o", "/dev/null",
+			"-w", "%{http_version} %{http_code}", "https://"+host+":"+port+"/")
+		if must(t, out, err) != "3 502" {
+			t.Errorf("HTTP/3 to %s gave %q", host, out)
+		}
+	}
+	if _, err := served("other.localhost"); err == nil || !strings.Contains(err.Error(), "unrecognized name") {
+		t.Errorf("a name that isn't ours: %v", err)
+	}
+	if got := strings.TrimSpace(traefik("stat", "-c", "%a %u", "/certificates/public.json")); got != "600 65532" {
+		t.Errorf("the file with the private keys has mode and owner %s", got)
+	}
+
+	// Six days are fewer than the thirty that Traefik wants, so they are replaced without being asked.
+	start("default")
+	renewed := wait("the renewal", 80*day, 91*day)
+	// The new ones have enough, so they stay, also in a new container.
+	start("default")
+	time.Sleep(10 * time.Second)
+	if now := wait("the same certificates", 80*day, 91*day); !slices.Equal(now, renewed) {
+		t.Errorf("certificates with 90 days left were replaced: %v, then %v", renewed, now)
+	}
+
+	// Closed again: only the lab's own certificate, for both names.
+	public := roots
+	resolver, roots = "", x509.NewCertPool()
+	own, err := os.ReadFile(filepath.Join(state, "tls/ca.crt"))
+	if err != nil || !roots.AppendCertsFromPEM(own) {
+		t.Fatalf("no lab CA: %v", err)
+	}
+	start("default")
+	wait("the lab's own certificate", 50*day, 61*day)
+	// And open once more, with the certificates from before.
+	resolver, roots = "public", public
+	start("default")
+	if now := wait("the public certificates", 80*day, 91*day); !slices.Equal(now, renewed) {
+		t.Errorf("the public certificates were replaced: %v, then %v", renewed, now)
+	}
 }
 
 // GIT-010: each application role is unprivileged and can open only its own database.

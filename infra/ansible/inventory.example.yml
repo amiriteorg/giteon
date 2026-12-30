@@ -12,6 +12,8 @@ all:
           git_ssh_port: 2222 # the host's own SSH usually has 22
           giteon_bind_address: 100.64.0.10 # private, for example the Tailscale address
           giteon_private_interface: tailscale0 # the interface that has it
+          giteon_open: false # true opens it to the internet; read docs/runbooks/server.md first
+          giteon_public_address: 192.0.2.10 # used only then
           giteon_private_dir: /home/you/giteon-private # on your machine; see docs/runbooks/server.md
     compute: # node B: isolated builds only. Never production data, never public.
       hosts:

@@ -122,6 +122,52 @@ func TestFallbackWhenUDPIsBlocked(t *testing.T) {
 	}
 }
 
+// GIT-011: slow requests may last an hour, so one client can have only a hundred of them at a time. That doesn't
+// affect the others.
+func TestLimitPerClient(t *testing.T) {
+	status := func() string {
+		t.Helper()
+		out, err := run(t, "", nil, curl(t), "--cacert", env.caFile, "-sS", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}", env.url(env.gitHost)+"/api/healthz")
+		return must(t, out, err)
+	}
+	// A form that never comes to its end.
+	begin := func() *tls.Conn {
+		t.Helper()
+		conn, err := tls.Dial("tcp", "127.0.0.1:"+env.httpsPort, &tls.Config{ServerName: env.gitHost, RootCAs: env.roots})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if _, err := fmt.Fprintf(conn, "POST /user/login HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\nuser", env.gitHost); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	var open []*tls.Conn
+	for range 99 {
+		open = append(open, begin())
+	}
+	time.Sleep(2 * time.Second)
+	if got := status(); got != "200" {
+		t.Fatalf("control: with 99 requests open, another one gets %s", got)
+	}
+	open = append(open, begin())
+	waitFor(t, "the limit", func() bool { return status() == "429" })
+	// Another client: a container has its own address.
+	out, err := env.docker(t, "exec", env.container("forgejo"), "curl", "-sk", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}",
+		"--connect-to", "::traefik:8443", env.url(env.gitHost)+"/api/healthz")
+	if must(t, out, err) != "200" {
+		t.Errorf("another client gets %s", out)
+	}
+	if got := status(); got != "429" {
+		t.Errorf("control: at the same time, this one gets %s", got)
+	}
+	for _, conn := range open {
+		_ = conn.Close()
+	}
+	waitFor(t, "the end of the limit", func() bool { return status() == "200" })
+}
+
 // GIT-011: a resumed QUIC session must not carry early data, because early data can be replayed. The
 // control server accepts early data, which shows that this client would notice.
 func TestNoEarlyData(t *testing.T) {
