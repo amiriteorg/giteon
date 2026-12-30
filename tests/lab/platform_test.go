@@ -3,6 +3,7 @@
 package lab
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,14 +13,17 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// GIT-010: only the edge and Git SSH are published, on loopback, and the database not at all.
+// GIT-010, GIT-014: only the edge, Git SSH and Grafana are published, on loopback. The database and the rest
+// of the monitoring are not published at all.
 func TestPublishedPorts(t *testing.T) {
 	want := map[string]map[string]bool{
-		"postgres": {}, "giteond": {},
+		"postgres": {}, "giteond": {}, "prometheus": {}, "alertmanager": {}, "blackbox": {}, "node-exporter": {},
+		"grafana": {"3000/tcp=127.0.0.1:" + env.grafanaPort: true},
 		"forgejo": {"2222/tcp=127.0.0.1:" + env.sshPort: true},
 		"traefik": {"8080/tcp=127.0.0.1:" + env.httpPort: true, "8443/tcp=127.0.0.1:" + env.httpsPort: true, "8443/udp=127.0.0.1:" + env.httpsPort: true},
 	}
@@ -49,11 +53,11 @@ func TestPublishedPorts(t *testing.T) {
 // volume, nor in the logs.
 func TestSecretsStayInFiles(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "secrets", "*"))
-	if err != nil || len(files) < 7 {
+	if err != nil || len(files) < 8 {
 		t.Fatalf("found %d secret files (%v)", len(files), err)
 	}
 	places := map[string]string{}
-	for _, service := range []string{"postgres", "forgejo", "giteond", "traefik"} {
+	for _, service := range []string{"postgres", "forgejo", "giteond", "traefik", "grafana", "prometheus", "alertmanager"} {
 		out, err := env.docker(t, "inspect", env.container(service))
 		places["docker inspect "+service] = must(t, out, err)
 		out, err = env.docker(t, "logs", env.container(service))
@@ -138,9 +142,27 @@ func TestCertificateRenewal(t *testing.T) {
 	if fingerprint("git.first.localhost") != first {
 		t.Error("a valid certificate was replaced")
 	}
-	if fingerprint("git.second.localhost") == first {
+	second := fingerprint("git.second.localhost")
+	if second == first {
 		t.Error("the certificate was not replaced for a new name")
 	}
+
+	// One from elsewhere is left alone, even with only ten days left.
+	writeCertificate(t, tls, 10*24*time.Hour)
+	foreign, err := os.ReadFile(filepath.Join(tls, "edge.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, env.root, []string{"GITEON_STATE_DIR=" + state}, filepath.Join(env.root, "infra/scripts/lab.sh"), "init")
+	if must(t, out, err); !strings.Contains(out, "was not made here") {
+		t.Errorf("no word about the certificate from elsewhere: %s", out)
+	}
+	if now, err := os.ReadFile(filepath.Join(tls, "edge.crt")); err != nil || !bytes.Equal(now, foreign) {
+		t.Errorf("a certificate from elsewhere was replaced (%v)", err)
+	}
+	// A damaged one is of no use to anybody.
+	write(t, filepath.Join(tls, "edge.crt"), "damaged")
+	fingerprint("git.second.localhost")
 }
 
 // GIT-010: each application role is unprivileged and can open only its own database.

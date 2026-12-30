@@ -1,0 +1,3 @@
+apiVersion: 1
+providers:
+  - { name: giteon, type: file, allowUiUpdates: false, options: { path: /etc/giteon/dashboards } }

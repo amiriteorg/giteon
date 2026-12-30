@@ -52,30 +52,60 @@ postgres=$(compose ps --quiet postgres)
 volume=${GITEON_PROJECT}_forgejo-data
 docker volume inspect "$volume" >/dev/null || die "no volume $volume"
 
-lock=$STATE_DIR/$GITEON_PROJECT.backup-lock
-if ! problem=$(mkdir "$lock" 2>&1); then
-  [ ! -d "$lock" ] || die "another backup of $GITEON_PROJECT is running. If one was killed, remove $lock"
-  die "$problem"
-fi
-
 generation=$(date -u +%Y%m%dT%H%M%SZ)-$(random_hex 3)
 work=$DEST/$generation.partial
 
 seal() { age --encrypt --recipients-file "$KEYS/recipients.txt" --output "$work/$1"; }
 
+# For the alerts about late and failed backups. Neither file holds more than times and sizes. A problem
+# here must not turn a good backup into a failed one.
+report() {
+  local file=$GITEON_METRICS_DIR/backup-$GITEON_PROJECT-$1.prom
+  { mkdir -p "$GITEON_METRICS_DIR" && cat >"$file.new" && chmod 644 "$file.new" && mv -f "$file.new" "$file"; } ||
+    say "warning: could not write $file"
+}
+
 stopped=no
+complete=no
 finish() {
   local status=$?
+  # Nothing may cut this short: no signal, and no message that can't be written because the terminal is gone.
+  trap '' HUP INT TERM
+  set +e
   if [ "$stopped" = yes ]; then
     say "starting the service again"
-    quietly compose start --wait forgejo giteond || { say "error: the service did not come back; run lab.sh up"; status=1; }
+    # In a process group of its own, because Compose would obey a second Ctrl-C.
+    set -m
+    restart &
+    wait $! || { say "error: the service did not come back; run lab.sh up"; status=1; }
+    set +m
   fi
   if [ -d "$work" ]; then say "incomplete backup left in $work"; fi
   rmdir "$lock"
+  # bash 3.2 keeps text that it could not write, and would put it into the report. This throws it away.
+  printf '\n' >/dev/null
+  # Not taken from the status, which can be 0 after a signal.
+  report last-run <<METRICS
+giteon_backup_last_run_timestamp_seconds{project="$GITEON_PROJECT"} $(date -u +%s)
+giteon_backup_last_run_success{project="$GITEON_PROJECT"} $([ "$complete" = yes ] && echo 1 || echo 0)
+METRICS
   exit "$status"
 }
+# An interrupted stop goes on in Docker, and a start would skip a container that is still stopping.
+restart() {
+  quietly compose stop forgejo giteond
+  quietly compose start --wait forgejo giteond
+}
+
+# Signals wait until it is clear whose lock it is. A closed pipe stays an ordinary write error.
+trap '' HUP INT PIPE TERM
+lock=$STATE_DIR/$GITEON_PROJECT.backup-lock
+if ! problem=$(mkdir "$lock" 2>&1); then
+  [ ! -d "$lock" ] || die "another backup of $GITEON_PROJECT is running. If one was killed, remove $lock"
+  die "$problem"
+fi
 trap finish EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' HUP INT TERM
 (umask 077 && mkdir -p "$work")
 
 # Which containers can write, whether they run, and when they last started.
@@ -132,5 +162,11 @@ jq -n --arg generation "$generation" --arg project "$GITEON_PROJECT" --argjson f
     inventory_sha256: $inventory, files: $files}' >"$work/manifest.json"
 ssh-keygen -q -Y sign -n giteon-backup -f "$KEYS/signing_key" "$work/manifest.json" 2>/dev/null
 mv "$work" "$DEST/$generation"
+complete=yes
+report last-success <<METRICS
+giteon_backup_data_as_of_timestamp_seconds{project="$GITEON_PROJECT"} $quiesced_from
+giteon_backup_write_downtime_seconds{project="$GITEON_PROJECT"} $((quiesced_to - quiesced_from))
+giteon_backup_size_bytes{project="$GITEON_PROJECT"} $(jq '[.files[].bytes] | add' "$DEST/$generation/manifest.json")
+METRICS
 say "backup complete; writes were blocked for $((quiesced_to - quiesced_from))s"
 printf '%s\n' "$DEST/$generation"

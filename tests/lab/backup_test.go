@@ -4,6 +4,7 @@ package lab
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +15,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // GIT-013: a backup restores to an identical instance, and a damaged or foreign one is refused.
@@ -52,12 +55,13 @@ func TestBackupAndRestore(t *testing.T) {
 	must(t, left, err)
 	env.dockerLater(t, "exec", env.container("forgejo"), "rm", "-f", partial)
 
-	script := func(extraEnv []string, name string, args ...string) (string, error) {
-		return run(t, env.root, extraEnv, filepath.Join(env.root, "infra/scripts", name), args...)
-	}
 	// Under .lab, because the lab VM can mount files only from this repository.
 	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	// These backups are deleted again, so the lab's monitoring must not count them.
+	script := func(extraEnv []string, name string, args ...string) (string, error) {
+		return run(t, env.root, append([]string{"GITEON_METRICS_DIR=" + filepath.Join(state, "metrics")}, extraEnv...), filepath.Join(env.root, "infra/scripts", name), args...)
+	}
 	backups := "GITEON_BACKUP_DIR=" + filepath.Join(state, "backups")
 	out, err := script(nil, "backup.sh", "keys")
 	must(t, out, err)
@@ -227,19 +231,16 @@ func TestBackupAndRestore(t *testing.T) {
 			},
 			"a missing file": func(file string, b []byte) ([]byte, bool) { return nil, file == "./ssh/gitea.rsa.pub" },
 		} {
-			dir := filepath.Join(state, "differs")
+			// New folders each time: the lab VM can take a second to notice that a deleted path is back.
+			dir := filepath.Join(state, "differs-"+randomHex(2))
 			resign(t, backup, dir, filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "backup-keys"), change)
-			out, err := script(restoreEnv(project), "restore.sh", dir)
+			restored := "GITEON_RESTORE_STATE_DIR=" + dir + "-restored"
+			out, err := script(restoreEnv(project, restored), "restore.sh", dir)
 			if err == nil || !strings.Contains(out, "the restored data differs from the original") {
 				t.Errorf("%s: err = %v: %s", name, err, out)
 			}
-			out, err = script([]string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + filepath.Join(state, project), "GITEON_EDGE=off", "EDGE_SUBNET=172.30.11.0/24", "EDGE_DYNAMIC_RANGE=172.30.11.128/25", "EDGE_PROXY_IP=172.30.11.2"}, "lab.sh", "destroy", "--yes")
+			out, err = script([]string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + dir + "-restored", "GITEON_EDGE=off", "EDGE_SUBNET=172.30.11.0/24", "EDGE_DYNAMIC_RANGE=172.30.11.128/25", "EDGE_PROXY_IP=172.30.11.2"}, "lab.sh", "destroy", "--yes")
 			must(t, out, err)
-			for _, d := range []string{dir, filepath.Join(state, project)} {
-				if err := os.RemoveAll(d); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}
 	})
 }
@@ -339,13 +340,97 @@ func resign(t *testing.T, backup, dir, keys string, change func(name string, b [
 	must(t, msg, err)
 }
 
+// GIT-013: however a backup is cut short, the script starts the service again, removes its lock and reports
+// the failure.
+func TestInterruptedBackup(t *testing.T) {
+	script := filepath.Join(env.root, "infra/scripts/backup.sh")
+	for name, interrupt := range map[string]func(t *testing.T, vars []string){
+		// The script can't write its messages any more. head leaves after the first line.
+		"the terminal is gone": func(t *testing.T, vars []string) {
+			out, err := run(t, env.root, vars, "bash", "-c", `"$0" 2>&1 | head -n 1; exit "${PIPESTATUS[0]}"`, script)
+			if err == nil || strings.TrimSpace(out) != "stopping writers" {
+				t.Fatalf("err = %v: %s", err, out)
+			}
+		},
+		// As a terminal does it: every process gets the signal, Compose included.
+		"Ctrl-C while the service stops": func(t *testing.T, vars []string) { ctrlC(t, vars, script, "stopping writers") },
+		"Ctrl-C again while the service starts again": func(t *testing.T, vars []string) {
+			ctrlC(t, vars, script, "copying databases", "starting the service again")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+			t.Cleanup(func() { _ = os.RemoveAll(state) })
+			vars := []string{"GITEON_BACKUP_DIR=" + state, "GITEON_METRICS_DIR=" + state}
+			out, err := run(t, env.root, vars, script, "keys")
+			must(t, out, err)
+			interrupt(t, vars)
+
+			time.Sleep(3 * time.Second) // a container that is still stopping answers for a moment
+			var down []string
+			for _, url := range []string{env.url(env.gitHost) + "/api/healthz", env.url(env.giteonHost) + "/readyz"} {
+				res, err := env.client().Get(url)
+				if err != nil {
+					t.Fatal(err)
+				}
+				res.Body.Close()
+				if res.StatusCode != http.StatusOK {
+					down = append(down, url+" = "+res.Status)
+				}
+			}
+			if len(down) != 0 {
+				t.Errorf("after the script has ended: %v", down)
+				out, err := run(t, env.root, nil, filepath.Join(env.root, "infra/scripts/lab.sh"), "up")
+				must(t, out, err)
+			}
+			report, err := os.ReadFile(filepath.Join(state, "backup-"+env.project+"-last-run.prom"))
+			if err != nil || !strings.Contains(string(report), `giteon_backup_last_run_success{project="`+env.project+`"} 0`) {
+				t.Errorf("the failed run is reported as %q (%v)", report, err)
+			}
+			if left, _ := filepath.Glob(filepath.Join(filepath.Dir(state), "*.backup-lock")); len(left) != 0 {
+				t.Errorf("the lock is still there: %v", left)
+			}
+		})
+	}
+}
+
+// ctrlC runs a script and sends an interrupt to it and all its children shortly after each of the given lines.
+func ctrlC(t *testing.T, vars []string, script string, lines ...string) {
+	t.Helper()
+	cmd := exec.CommandContext(t.Context(), script)
+	cmd.Dir, cmd.Env = env.root, append(os.Environ(), vars...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stderr, err := cmd.StderrPipe()
+	if err == nil {
+		err = cmd.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out strings.Builder
+	for s := bufio.NewScanner(stderr); s.Scan(); {
+		out.WriteString(s.Text() + "\n")
+		if len(lines) > 0 && strings.HasPrefix(s.Text(), lines[0]) {
+			lines = lines[1:]
+			time.Sleep(700 * time.Millisecond) // the step that the line announces is under way
+			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if err := cmd.Wait(); err == nil || len(lines) != 0 {
+		t.Fatalf("err = %v, not reached: %v: %s", err, lines, out.String())
+	}
+	t.Log(out.String())
+}
+
 // GIT-013: a backup taken while something could write is never signed.
 func TestBackupNeedsStoppedWriters(t *testing.T) {
 	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 	backups := filepath.Join(state, "backups")
 	backup := func(args ...string) (string, error) {
-		return run(t, env.root, []string{"GITEON_BACKUP_DIR=" + backups}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
+		return run(t, env.root, []string{"GITEON_BACKUP_DIR=" + backups, "GITEON_METRICS_DIR=" + state}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
 	}
 	out, err := backup("keys")
 	must(t, out, err)
@@ -386,6 +471,14 @@ func TestBackupNeedsStoppedWriters(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Errorf("found %d folders, want only the incomplete one", len(entries))
+	}
+	// What the alerts read: a failed run, and no backup.
+	report, err := os.ReadFile(filepath.Join(state, "backup-"+env.project+"-last-run.prom"))
+	if err != nil || !strings.Contains(string(report), `giteon_backup_last_run_success{project="`+env.project+`"} 0`) {
+		t.Errorf("the failed run is reported as %q (%v)", report, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "backup-"+env.project+"-last-success.prom")); !os.IsNotExist(err) {
+		t.Errorf("a failed run reported a backup (%v)", err)
 	}
 	waitFor(t, "Forgejo to come back", func() bool {
 		status, _ := env.do(t, nil, "GET", "/api/healthz", nil)

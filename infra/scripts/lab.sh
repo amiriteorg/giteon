@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the local lab: PostgreSQL, Forgejo, giteond and the HTTP/3 edge.
+# Runs the local lab: PostgreSQL, Forgejo, giteond, the HTTP/3 edge and the monitoring.
 set -euo pipefail
 # shellcheck source=infra/scripts/lib.sh
 . "$(dirname -- "$0")/lib.sh"
@@ -14,6 +14,7 @@ usage: lab.sh <command>
   status    show the containers
   logs      follow the logs (add a service name to narrow it down)
   compose   run any other compose command with the lab's settings
+  alert     send the owner a test alert, to see that it arrives
   admin     create a site administrator with a one-time password (add a user name)
   destroy   delete the lab's containers and data volumes (needs --yes)
 USAGE
@@ -26,7 +27,8 @@ init_secrets() {
   # The folder is private to the owner. The files inside are readable by all, because each container
   # runs as its own user and sees only the files mounted into it.
   chmod 700 "$STATE_DIR" "$GITEON_SECRETS_DIR"
-  for name in $SECRET_NAMES; do
+  # A backup leaves the Grafana password out, because a restored copy has no Grafana.
+  for name in $SECRET_NAMES grafana_admin_password; do
     if [ ! -s "$GITEON_SECRETS_DIR/$name" ]; then
       case "$name" in
         # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
@@ -42,8 +44,14 @@ init_secrets() {
 init_tls() {
   (umask 077 && mkdir -p "$GITEON_TLS_DIR")
   chmod 700 "$GITEON_TLS_DIR"
+  local issuer
+  if issuer=$(openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -issuer 2>/dev/null) &&
+    [[ $issuer != *"Giteon lab CA"* ]]; then
+    say "keeping $GITEON_TLS_DIR/edge.crt, which was not made here"
+    return
+  fi
   if [ -s "$GITEON_TLS_DIR/edge.crt" ] &&
-    openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -checkend 604800 >/dev/null &&
+    openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -checkend $((21 * 86400)) >/dev/null &&
     openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -text | grep -q "DNS:$GIT_HOST"; then
     return
   fi
@@ -71,22 +79,53 @@ init_tls() {
   say "created lab CA and edge certificate"
 }
 
+# What to probe, and where alerts go. Both are used without a restart.
+init_monitoring() {
+  local name targets=$GITEON_MONITORING_DIR/targets alerting=$GITEON_MONITORING_DIR/alerting
+  mkdir -p "$targets" "$alerting" "$GITEON_METRICS_DIR"
+  chmod 755 "$targets" "$alerting" "$GITEON_METRICS_DIR"
+  # Through the edge, under the names that clients use.
+  cat >"$targets/probes.json.new" <<JSON
+[
+  {"targets": ["https://traefik:8443/readyz"], "labels": {"probe": "giteond", "__param_module": "https", "__param_hostname": "$GITEON_HOST"}},
+  {"targets": ["https://traefik:8443/api/healthz"], "labels": {"probe": "forge", "__param_module": "https", "__param_hostname": "$GIT_HOST"}},
+  {"targets": ["https://traefik:8443/healthz"], "labels": {"probe": "http3", "__param_module": "http3", "__param_hostname": "$GITEON_HOST"}},
+  {"targets": ["forgejo:2222"], "labels": {"probe": "git-ssh", "__param_module": "ssh"}}
+]
+JSON
+  chmod 644 "$targets/probes.json.new"
+  mv -f "$targets/probes.json.new" "$targets/probes.json"
+  for name in webhook_url heartbeat_url; do
+    [ -s "$alerting/$name" ] || printf '%s\n' "$NOWHERE" >"$alerting/$name"
+    chmod 644 "$alerting/$name"
+    [ "$(cat "$alerting/$name")" != "$NOWHERE" ] || say "warning: alerts go nowhere until $alerting/$name holds a URL"
+  done
+}
+NOWHERE=http://127.0.0.1:9/not-configured
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 need docker openssl
 case "$cmd" in
-  init) init_secrets; init_tls ;;
+  init) init_secrets; init_tls; init_monitoring ;;
   up)
     init_secrets
     init_tls
+    init_monitoring
     compose config --quiet
     compose up --detach --build --wait --wait-timeout 300
     say "ready: https://$GIT_HOST:$HTTPS_PORT/ (CA: $GITEON_TLS_DIR/ca.crt)"
+    if monitored; then say "dashboard: http://$GRAFANA_BIND_ADDRESS:$GRAFANA_PORT/ (user admin, password in $GITEON_SECRETS_DIR/grafana_admin_password)"; fi
     ;;
   down) compose down ;;
   status) compose ps ;;
   logs) compose logs --follow --tail 100 "$@" ;;
   compose) compose "$@" ;;
+  alert)
+    compose exec --no-TTY alertmanager amtool --alertmanager.url=http://127.0.0.1:9093 alert add TestAlert \
+      severity=critical --annotation='summary="A test, nothing is wrong"'
+    say "sent; it should arrive within a minute"
+    ;;
   admin)
     # Registration is closed, so this is the only way in. Forgejo asks for a new password and a second
     # factor at the first sign-in. Site administrators can override branch protection: people only,

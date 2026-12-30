@@ -7,7 +7,7 @@ A Git-compatible software forge that people and coding agents share. It runs on
 builds on Hostile.
 
 **This is a development lab. Nothing is deployed.** The lab runs a private forge on your machine:
-repositories, Git over HTTPS and SSH, LFS, reviewed merges, and tested backups. There is no Giteon web
+repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. There is no Giteon web
 interface, command line, CI runner, agent access or federation yet. [docs/status.md](docs/status.md)
 says what is done and how it was checked.
 
@@ -30,8 +30,8 @@ data.
 ## Work on it
 
 ```sh
-make check      # format, vet, unit and contract tests, shell scripts, Compose files, secrets
-make lab-test   # acceptance tests against the running lab, about four minutes
+make check      # format, vet, unit and contract tests, scripts, Compose files, alert rules, secrets
+make lab-test   # acceptance tests against the running lab, about 14 minutes
 ```
 
 `make lab-test` also needs git-lfs, age, jq and a curl with HTTP/3 (`brew install git-lfs age jq curl`).
@@ -39,9 +39,10 @@ make lab-test   # acceptance tests against the running lab, about four minutes
 | Folder | Content |
 |---|---|
 | `cmd/giteond`, `internal/` | The control plane. So far: health, readiness and the contract checks |
-| `infra/` | Compose files, edge and database setup, lab, backup and restore scripts, host preflight |
+| `cmd/giteon-probe` | Checks an instance from another machine |
+| `infra/` | Compose files, edge, database and monitoring setup, lab, backup and restore scripts, host preflight |
 | `protocol/ghic/` | The wire contract with Hostile. `APPROVED` holds the digest the owner approved |
-| `tests/lab/` | Acceptance tests |
+| `tests/` | Acceptance tests and tests of the alert rules |
 | `docs/` | [Plan](docs/docket.md), [status](docs/status.md), [decisions](docs/adr), [runbooks](docs/runbooks) |
 
 [AGPL-3.0-or-later](LICENSE), except `protocol/`, which is [Apache-2.0](protocol/LICENSE). See

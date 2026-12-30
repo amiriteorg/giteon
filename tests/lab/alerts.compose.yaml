@@ -1,0 +1,19 @@
+# TestAlertsArrive: the edge without the services behind it, a small full disk, and a receiver for the alerts.
+services:
+  traefik:
+    ports: !reset []
+  node-exporter:
+    command: !override
+      - --collector.disable-defaults
+      - --collector.filesystem
+      - --collector.filesystem.mount-points-include=^/full$$
+      - --collector.filesystem.fs-types-exclude=^$$
+      - --collector.textfile
+      - --collector.textfile.directory=/etc/giteon/metrics
+    tmpfs: ["/full:size=10m,mode=1777"]
+  sink:
+    image: ${PROMETHEUS_IMAGE:?}
+    entrypoint: [/sink]
+    command: !reset []
+    volumes: ["${SINK_BINARY:?}:/sink:ro"]
+    networks: [monitoring]

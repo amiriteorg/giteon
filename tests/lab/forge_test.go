@@ -9,8 +9,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // GIT-012: clone and push over HTTPS and SSH, LFS, and no access for anyone else.
@@ -344,5 +346,27 @@ func TestRegistrationIsClosed(t *testing.T) {
 		if status, _ := env.do(t, alice, "GET", path, nil); status != http.StatusOK {
 			t.Errorf("control: GET %s signed in = %d", path, status)
 		}
+	}
+}
+
+// GIT-014: Forgejo shares a network with the monitoring, so it must refuse to call it for a user's webhook.
+func TestWebhooksCannotReachInside(t *testing.T) {
+	alice := env.newUser(t, "alice")
+	repo, dir := env.newRepo(t, alice, "hooked")
+	env.waitForBranch(t, alice, repo, "main", strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD")))
+	for _, target := range []string{"blackbox:9115", "prometheus:9090", "traefik:8082"} {
+		// Control: without Forgejo's own check, the address would answer.
+		out, err := env.docker(t, "exec", env.container("forgejo"), "wget", "-q", "-O", "/dev/null", "http://"+target+"/metrics")
+		must(t, out, err)
+		var hook struct{ ID int }
+		env.api(t, alice, "POST", "/repos/"+repo+"/hooks", map[string]any{"type": "forgejo", "active": true, "events": []string{"push"},
+			"config": map[string]string{"url": "http://" + target + "/metrics", "content_type": "json"}}, http.StatusCreated, &hook)
+		since := time.Now().UTC().Format(time.RFC3339)
+		env.api(t, alice, "POST", "/repos/"+repo+"/hooks/"+strconv.Itoa(hook.ID)+"/tests", nil, http.StatusNoContent, nil)
+		waitFor(t, "Forgejo to refuse "+target, func() bool {
+			out, err := env.docker(t, "logs", "--since", since, env.container("forgejo"))
+			host, _, _ := strings.Cut(target, ":")
+			return strings.Contains(must(t, out, err), "webhook can only call allowed HTTP servers (check your webhook.ALLOWED_HOST_LIST setting), deny '"+host+"(")
+		})
 	}
 }

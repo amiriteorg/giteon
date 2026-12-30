@@ -1,9 +1,9 @@
 # Copy to inventory.yml (ignored by Git) and fill in. Addresses and host names stay out of the repository.
 all:
   children:
-    runtime: # node A: forge, database, edge
+    runtime: # node C: forge, database, edge
       hosts:
-        node-a: { ansible_host: 192.0.2.10, ansible_user: ops }
+        node-c: { ansible_host: 192.0.2.10, ansible_user: ops }
     compute: # node B: isolated builds only. Never production data, never public.
       hosts:
         node-b: { ansible_host: 192.0.2.20, ansible_user: ops }

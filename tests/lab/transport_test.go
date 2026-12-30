@@ -330,8 +330,12 @@ func TestBrowserUsesHTTP3(t *testing.T) {
 	}
 	pin := sha256.Sum256(cert.RawSubjectPublicKeyInfo)
 	origin := env.gitHost + ":" + env.httpsPort
+	// The monitoring's own requests are in the same log.
+	paused, err := env.docker(t, "pause", env.container("blackbox"))
+	must(t, paused, err)
+	env.dockerLater(t, "unpause", env.container("blackbox"))
+	time.Sleep(time.Second) // the time below is in whole seconds
 	since := time.Now().UTC().Format(time.RFC3339)
-	time.Sleep(time.Second)
 	// Chrome resolves *.localhost to ::1 first, and the lab listens on IPv4 only.
 	out, err := run(t, "", nil, chrome, "--headless=new", "--disable-gpu", "--no-first-run",
 		"--user-data-dir="+t.TempDir(), "--host-resolver-rules=MAP *.localhost 127.0.0.1",
