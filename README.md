@@ -6,7 +6,7 @@ A Git-compatible software forge that people and coding agents share. It runs on
 [Forgejo](https://forgejo.org) and adds a control plane, an HTTP/3 edge, and a contract for isolated
 builds on Hostile.
 
-**This is in development, and nothing is public.** The lab runs a private forge on your machine:
+**This is in development, and nobody can register yet.** The lab runs a private forge on your machine:
 repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. The
 same setup [installs on a server](docs/runbooks/server.md). There is no Giteon web interface, command line, CI
 runner, agent access or federation yet. [docs/status.md](docs/status.md) says what is done and how it was
