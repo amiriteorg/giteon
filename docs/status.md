@@ -16,7 +16,7 @@ yet, and the [docket](docket.md) requires that for every package.
 | GIT-009 Contract with Hostile | **Approved by the owner for both projects** | `TestApproved`, `TestLock`, `TestSchemaVectors`, `TestStates`, `TestOpenAPI`, `TestEventSignatures`, `TestTokenClaims`, `TestReceipts`, `TestSourceSnapshot`, `TestBuildSequence`. Hostile's agent checked it with its own verifier and copied it unchanged. |
 | GIT-010 Core services | Done in the lab | `TestPublishedPorts`, `TestDatabaseIsolation`, `TestSecretsStayInFiles`, `TestDataSurvivesRecreation`, `TestProjectNameIsFixed` |
 | GIT-011 Edge | Done in the lab. **Opening a server is prepared, but not tried on one** | `TestNegotiatedProtocols`, `TestBrowserUsesHTTP3`, `TestFallbackWhenUDPIsBlocked`, `TestNoEarlyData`, `TestSlowUploadIsNotCutOff`, `TestEdgeTelemetry`, `TestCertificateRenewal`, `TestPublicCertificate`, `TestLimitPerClient`, `TestContainerFirewall` |
-| GIT-012 Git, access, review | Done in the lab | `TestPrivateRepositoryAccess`, `TestProtectedBranch`, `TestRegistrationIsClosed`, `TestWebhooksCannotReachInside` |
+| GIT-012 Git, access, review | Done in the lab | `TestPrivateRepositoryAccess`, `TestPasswordGuessing`, `TestProtectedBranch`, `TestRegistrationIsClosed`, `TestWebhooksCannotReachInside` |
 | GIT-013 Backup and restore | Works, runs daily on a server, with a copy that the server can't delete | `TestBackupAndRestore`, `TestOffsiteCopy`, `TestBackupNeedsStoppedWriters`, `TestInterruptedBackup` |
 | GIT-014 Monitoring | Works, alerts arrive by email, **no check from outside yet** | `TestMonitoring`, `TestAlertsArrive`, `TestProbe`, `make monitoring` for the thresholds and `make worker` for the emails. [ADR 0005](adr/0005-monitoring.md), [runbook](runbooks/alerts.md) |
 | GIT-015, 020 and later | Not started | `giteond` has health and readiness only |
@@ -63,5 +63,4 @@ By hand, so nothing repeats these checks:
 
 - The docket's second copy of the backups, under separate control.
 - A machine that runs `giteon-probe` from outside.
-- A limit on attempts to sign in. Only the number of requests at the same time is limited.
 - A review by a person of access control, transport, recovery and the contract.

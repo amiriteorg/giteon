@@ -20,11 +20,14 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
   about 5 a second, or 3 for an ordinary client, after about 30 at once. Whoever gets none can use TCP. An address
   that keeps them all in use still gets to 1 GB in less than an hour, and then Traefik starts again. If the network
   card or the host of a virtual server joins UDP packets, the firewall counts them as one, and it goes faster.
+- **Ten attempts to sign in from one address, then ten a minute.** This counts every form that takes a password or a
+  code. Somebody with many addresses can still guess faster, so a second factor matters.
 - **What the limits don't stop:** an attack from many addresses, and somebody who forges packets from another
   address to use up its 200 connections. With HTTP/3 the forger gains little, because clients fall back to TCP.
 - **Public certificates from Let's Encrypt**, only on a server that is open. The authority checks a name by
   connecting to port 443, so there is no DNS password on the server. Traefik asks when it starts. By its
-  source, it also looks every day, and renews 30 days before a certificate ends. If the first request fails, it doesn't ask again until it is restarted.
+  source, it also looks every day, and renews 30 days before a certificate ends. If the first request fails, it
+  doesn't ask again until it is restarted.
 - **TLS 1.2 and later**, certificates only for known names, no HSTS until the domain is settled.
 - **Lookalike headers are dropped**, such as `X_Forwarded_For`.
 - **The access log has protocol, status and timing only.** Paths name private repositories. Forgejo's own

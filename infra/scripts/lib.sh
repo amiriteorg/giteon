@@ -64,10 +64,10 @@ compose() {
     export MONITORING_CONFIG_SHA256
   fi
   if [ -n "${GITEON_COMPOSE_OVERRIDE:-}" ]; then files+=(-f "$GITEON_COMPOSE_OVERRIDE"); fi # for tests
-  # A new certificate has to recreate the edge, which reads it only at the start.
+  # A new certificate or route has to recreate the edge, which reads both only at the start.
   if [ -s "$GITEON_TLS_DIR/edge.crt" ]; then
-    EDGE_CERT_SHA256=$(sha256 "$GITEON_TLS_DIR/edge.crt" | cut -d' ' -f1)
-    export EDGE_CERT_SHA256
+    EDGE_FILES_SHA256=$(sha256 "$GITEON_TLS_DIR/edge.crt" "$ROOT"/infra/config/traefik/* | cut -d' ' -f1 | tr '\n' -)
+    export EDGE_FILES_SHA256
   fi
   if docker compose version >/dev/null 2>&1; then
     docker compose "${files[@]}" "$@"

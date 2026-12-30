@@ -13,6 +13,13 @@ http:
       service: forgejo
       middlewares: [per-client, baseline-headers]
       tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
+    # Every form that takes a password or a code, but not the settings of somebody who is signed in.
+    sign-in:
+      rule: Host(`{{ env "GIT_HOST" }}`) && Method(`POST`) && PathPrefix(`/user/`) && !PathPrefix(`/user/settings/`)
+      entryPoints: [websecure]
+      service: forgejo
+      middlewares: [sign-in, per-client, baseline-headers]
+      tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
   services:
     giteond:
       loadBalancer:
@@ -26,6 +33,13 @@ http:
     per-client:
       inFlightReq:
         amount: {{ env "EDGE_REQUESTS_PER_CLIENT" }}
+        sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
+    # By address: ten attempts at once, then ten a minute.
+    sign-in:
+      rateLimit:
+        average: 10
+        period: 1m
+        burst: 10
         sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
     baseline-headers:
       headers:

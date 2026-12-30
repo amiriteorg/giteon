@@ -130,7 +130,7 @@ func randomHex(n int) string {
 	return hex.EncodeToString(b)
 }
 
-// user is a throwaway account with an API token and an SSH key.
+// user is a throwaway account with an API token.
 type user struct {
 	name, password, token string
 	home                  string
@@ -155,7 +155,12 @@ func (l *lab) newUser(t *testing.T, prefix string) *user {
 	})
 	u.token = strings.TrimSpace(l.forgejo(t, "admin", "user", "generate-access-token", "--raw",
 		"--username", u.name, "--token-name", "lab", "--scopes", "write:repository,write:user,write:issue"))
+	return u
+}
 
+// allowSSH gives the user an SSH key.
+func (l *lab) allowSSH(t *testing.T, u *user) {
+	t.Helper()
 	key := filepath.Join(u.home, "id")
 	out, err := run(t, "", nil, "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", u.name, "-f", key)
 	must(t, out, err)
@@ -163,15 +168,19 @@ func (l *lab) newUser(t *testing.T, prefix string) *user {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Forgejo accepts new SSH keys only with the password, so a stolen token can't add one.
-	keyBody := map[string]any{"title": "lab", "key": string(pub)}
-	if status, _ := l.do(t, u, "POST", "/api/v1/user/keys", keyBody); status != http.StatusUnauthorized {
+	// Only somebody who is signed in can add one, so a stolen token can't.
+	body := map[string]any{"title": "lab", "key": string(pub)}
+	if status, _ := l.do(t, u, "POST", "/api/v1/user/keys", body); status != http.StatusUnauthorized {
 		t.Errorf("an API token could add an SSH key (%d)", status)
 	}
-	if status, body := l.doBasic(t, u, "POST", "/api/v1/user/keys", keyBody); status != http.StatusCreated {
-		t.Fatalf("add SSH key = %d: %s", status, body)
+	res, err := l.webClient(t, u).PostForm(l.url(l.gitHost)+"/user/settings/keys", url.Values{"type": {"ssh"}, "title": {"lab"}, "content": {string(pub)}})
+	if err != nil {
+		t.Fatal(err)
 	}
-	return u
+	res.Body.Close()
+	if to := res.Header.Get("Location"); to != "/user/settings/keys" { // a refused form is shown again
+		t.Fatalf("add SSH key = %d, to %q", res.StatusCode, to)
+	}
 }
 
 // gitEnv isolates git from the developer's own configuration. The token travels in the environment,
@@ -251,12 +260,6 @@ func (l *lab) do(t *testing.T, u *user, method, path string, body any) (int, []b
 			r.Header.Set("Authorization", "token "+u.token)
 		}
 	})
-}
-
-// doBasic sends one request with the user's password, which Forgejo asks for to manage credentials.
-func (l *lab) doBasic(t *testing.T, u *user, method, path string, body any) (int, []byte) {
-	t.Helper()
-	return l.send(t, method, path, body, func(r *http.Request) { r.SetBasicAuth(u.name, u.password) })
 }
 
 func (l *lab) send(t *testing.T, method, path string, body any, authorize func(*http.Request)) (int, []byte) {
