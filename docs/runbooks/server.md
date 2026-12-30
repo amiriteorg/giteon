@@ -1,7 +1,7 @@
 # A server
 
 [ADR 0000](../adr/0000-architecture-trust-hosting.md) says what the server needs first. The playbook is
-written for Debian 13. It installs everything **closed to the internet**: ports are published on a private
+written for Debian 13. Unless told otherwise, it installs everything **closed to the internet**: ports are published on a private
 address only, and a firewall rule refuses every connection to a container that doesn't come through the private
 network. The host itself needs an nftables input chain with the policy drop; the playbook stops without one.
 
@@ -58,10 +58,28 @@ After a restart of the server, `giteon.service` brings everything up again, also
 Settings are in `/etc/giteon/giteon.env`. Data, secrets and backups are in `/var/lib/giteon`, which only root
 can open.
 
+## Open it to the internet
+
+This needs the owner's approval of its own. Then:
+
+1. Point both names to the server's public IPv4 address. At Cloudflare, choose "DNS only", because its proxy would
+   get in the way of the certificate, HTTP/3 and Git over SSH. Don't add an IPv6 address.
+2. If the provider has a firewall too, open TCP 80 and 443, UDP 443 and the Git SSH port there.
+3. In `inventory.yml`, set `giteon_open: true` and `giteon_public_address`, and run the playbook. It stops before
+   any change if a name leads elsewhere. Its last step waits for the certificates.
+4. If that step fails, `giteon lab logs traefik` has the reason. Traefik doesn't ask again by itself: after the
+   repair, run `giteon lab compose restart traefik`. Let's Encrypt accepts about five failures an hour.
+5. From another network, check that `curl --http3-only https://<name>/healthz` works, and that no other port answers.
+   Then set up the [check from outside](alerts.md).
+
+To close it again, set `giteon_open: false` and run the playbook.
+
 ## Limits
 
-- The certificate comes from a private authority until the domain points here. It lasts 60 days, and only a run
-  of the playbook, or `giteon lab up`, replaces it. An alert comes 14 days before it ends.
+- While it is closed, the certificate comes from a private authority. It lasts 60 days, and only a run of the
+  playbook, or `giteon lab up`, replaces it. An open server renews its public ones by itself. Either way, an alert
+  comes 14 days before one ends.
+- Public certificates are not in the backup. A new server gets new ones.
 - Backups on the server itself are never deleted ([ADR 0003](../adr/0003-backup-format.md)).
 - Debian's updates install themselves, Docker's don't: `apt upgrade` does that. A new major version of Docker
   restarts the containers.

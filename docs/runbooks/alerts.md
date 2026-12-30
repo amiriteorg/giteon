@@ -58,7 +58,7 @@ send alerts. The first call starts the clock, so don't make it before the timer 
 | `Http3Down` | HTTP/3 fails for 5 minutes, HTTP/2 works | Not urgent, clients fall back. Check the edge's log and the buffer sizes in [ADR 0002](../adr/0002-edge-transport.md). This check runs inside the host, so for a blocked UDP port use `giteon-probe`. |
 | `ErrorRateHigh` | More than 5% of the requests fail for 4 minutes | Look at the log of the service that the alert names, then PostgreSQL's. |
 | `DiskFilling`, `DiskAlmostFull` | Over 70%, over 80% of the space or of the number of files | Find the cause with `docker system df`, `df -i` and `du`. Unused images are safe to remove. Never delete files in Forgejo's or PostgreSQL's volume by hand. |
-| `CertificateExpiring` | Less than 14 days left | Renewal has failed. In the lab, `lab.sh up` makes a new certificate. It leaves one from elsewhere alone. |
+| `CertificateExpiring` | Less than 14 days left | Renewal has failed. On an open server, see `giteon lab logs traefik`, and restart Traefik after the repair. Elsewhere `lab.sh up` makes a new certificate, but leaves one that it didn't make alone. |
 | `BackupLate` | No backup from the last 26 hours, or none at all | Run `backup.sh` and read its output. Then look at the schedule. For an instance that no longer exists, delete its files in `.lab/metrics`. |
 | `BackupFailed` | The last run stopped with an error | Read its output. A second run may be enough. Check that the service is up again. |
 | `BackupNotCopied` | No backup from the last 26 hours has reached the other storage | Run `offsite.sh push` and read its output. Is the access key still valid? |

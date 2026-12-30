@@ -52,6 +52,55 @@ func TestPublishedPorts(t *testing.T) {
 	}
 }
 
+// GIT-011: the server's firewall in front of the containers, closed and open. An open one refuses everything but
+// the public ports, and an address with too many connections. The rules never touch the VM's own network.
+func TestContainerFirewall(t *testing.T) {
+	profile, ok := strings.CutPrefix(env.dockerContext, "colima-")
+	if !ok {
+		t.Skip("NOT VERIFIED: the firewall needs the Colima lab VM")
+	}
+	dir := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	const private = `private:tcp:100.64.0.1:443 answers
+private:tcp:100.64.0.1:3000 answers
+`
+	for open, want := range map[string]string{
+		"false": private + `one:tcp:203.0.113.1:80 refused
+one:tcp:203.0.113.1:443 refused
+one:tcp:203.0.113.1:2222 refused
+one:udp:203.0.113.1:443 refused
+one:tcp:203.0.113.1:3000 refused
+one:tcp:172.30.99.2:8443 refused
+`,
+		"true": private + `limit one address gets 200, the same over HTTP/3 refused, another address answers, afterwards answers
+one:tcp:203.0.113.1:80 answers
+one:tcp:203.0.113.1:443 answers
+one:tcp:203.0.113.1:2222 answers
+one:udp:203.0.113.1:443 answers
+one:udp:203.0.113.1:80 refused
+one:tcp:203.0.113.1:3000 refused
+one:tcp:172.30.99.2:8443 refused
+`,
+	} {
+		rules := filepath.Join(dir, open+".nft")
+		out, err := run(t, dir, nil, "ansible", "localhost", "--connection", "local", "--module-name", "template",
+			"--args", "src="+filepath.Join(env.root, "infra/ansible/templates/containers.nft.j2")+" dest="+rules,
+			"--extra-vars", `{"is_open": `+open+`, "giteon_private_interface": "private0", "giteon_public_address": "203.0.113.1", "git_ssh_port": 2222}`)
+		must(t, out, err)
+		args := []string{"ssh", "--profile", profile, "--", "sudo", "python3", filepath.Join(env.root, "tests/lab/firewall.py"), rules}
+		for line := range strings.Lines(want) {
+			args = append(args, strings.Fields(line)[0])
+		}
+		out, err = run(t, dir, nil, "colima", args...)
+		if must(t, out, err); out != want {
+			t.Errorf("open: %s, got\n%swant\n%s", open, out, want)
+		}
+	}
+}
+
 // GIT-010: secrets stay in their files. They are not in the containers' settings, nor in the data
 // volume, nor in the logs.
 func TestSecretsStayInFiles(t *testing.T) {

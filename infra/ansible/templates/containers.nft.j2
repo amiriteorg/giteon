@@ -1,0 +1,25 @@
+table inet container_firewall
+delete table inet container_firewall
+table inet container_firewall {
+{% if is_open %}
+  # The connections that each address has now. If there are ever too many addresses to count, nobody is refused.
+  set clients { type ipv4_addr; size 65535; flags dynamic; }
+{% endif %}
+  chain forward {
+    type filter hook forward priority filter - 10; policy drop;
+    ct state { established, related } accept
+    iifname { "docker0", "br-*", "{{ giteon_private_interface }}" } accept
+{% if is_open %}
+    # The ports as clients see them. Docker has already put the container's port in the packet.
+    ct original ip daddr {{ giteon_public_address }} meta l4proto tcp ct original proto-dst { 80, 443, {{ git_ssh_port }} } goto public
+    ct original ip daddr {{ giteon_public_address }} meta l4proto udp ct original proto-dst 443 goto public
+{% endif %}
+    counter comment "refused"
+  }
+{% if is_open %}
+  chain public {
+    add @clients { ip saddr ct count over 200 } counter drop comment "too many from one address"
+    accept
+  }
+{% endif %}
+}

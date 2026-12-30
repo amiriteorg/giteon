@@ -1,4 +1,5 @@
-# Installs Docker and Giteon on server C, closed to the internet. docs/runbooks/server.md says how to run it.
+# Installs Docker and Giteon on server C, closed to the internet unless the inventory has giteon_open: true.
+# docs/runbooks/server.md says how to run it.
 #
 # Each run on a real server needs the owner's approval.
 - name: Install Giteon
@@ -10,6 +11,7 @@
     giteon_repo: https://github.com/amiriteorg/giteon.git
     giteon_version: "{{ undef(hint='the full commit to install') }}"
     state: /var/lib/giteon
+    is_open: "{{ giteon_open | default(false) | bool }}"
   tasks:
     - name: Check the settings before anything is changed
       ansible.builtin.assert:
@@ -20,6 +22,21 @@
           # A private address that this server has.
           - giteon_bind_address is regex('^(127|10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.')
           - giteon_bind_address.startswith('127.') or giteon_bind_address in ansible_facts.all_ipv4_addresses
+          - not is_open or giteon_public_address in ansible_facts.all_ipv4_addresses
+    # Otherwise the authority would check them elsewhere, and after a few failures it refuses for a while.
+    - name: Look up the names
+      ansible.builtin.command: getent ahosts {{ item }}
+      loop: ["{{ giteon_host }}", "{{ git_host }}"]
+      changed_when: false
+      register: names
+      when: is_open
+    - name: Check that they lead here, and nowhere else
+      ansible.builtin.assert:
+        that: item.stdout_lines | map('split') | map('first') | unique == [giteon_public_address]
+        fail_msg: "{{ item.item }} has to lead to {{ giteon_public_address }} only, without an IPv6 address."
+      loop: "{{ names.results }}"
+      loop_control: { label: "{{ item.item }}" }
+      when: is_open
 
     # Ports that Docker publishes pass by the host's own input rules, except when Docker's helper process
     # handles them, as for IPv6. So both are needed.
@@ -34,20 +51,7 @@
     - name: Create the folder for more firewall rules
       ansible.builtin.file: { path: /etc/nftables.d, state: directory, mode: "0755" }
     - name: Keep everyone else away from containers
-      ansible.builtin.copy:
-        dest: /etc/nftables.d/containers.nft
-        mode: "0644"
-        content: |
-          table inet container_firewall
-          delete table inet container_firewall
-          table inet container_firewall {
-            chain forward {
-              type filter hook forward priority filter - 10; policy drop;
-              ct state { established, related } accept
-              iifname { "docker0", "br-*", "{{ giteon_private_interface }}" } accept
-              counter comment "refused"
-            }
-          }
+      ansible.builtin.template: { src: ../templates/containers.nft.j2, dest: /etc/nftables.d/containers.nft, mode: "0644" }
     - name: Load these rules at every start
       ansible.builtin.lineinfile:
         path: /etc/nftables.conf
@@ -68,12 +72,16 @@
         content: "[Unit]\nPartOf=nftables.service\nAfter=nftables.service\n"
         mode: "0644"
 
-    # At boot, Docker may be ready before the private network has its address.
-    - name: Allow listening on an address that comes later
+    - name: Set kernel options
       ansible.builtin.copy:
         dest: /etc/sysctl.d/60-giteon.conf
-        content: "net.ipv4.ip_nonlocal_bind = 1\n"
         mode: "0644"
+        content: |
+          # At boot, Docker may be ready before the private network has its address.
+          net.ipv4.ip_nonlocal_bind = 1
+          # For HTTP/3: https://github.com/quic-go/quic-go/wiki/UDP-Buffer-Sizes
+          net.core.rmem_max = 7500000
+          net.core.wmem_max = 7500000
     - name: Apply it now
       ansible.builtin.command: sysctl --load /etc/sysctl.d/60-giteon.conf
       changed_when: false
@@ -209,6 +217,15 @@
     - name: Start the services
       ansible.builtin.systemd_service: { name: "{{ item }}", enabled: true, state: started, daemon_reload: true }
       loop: [giteon.service, giteon-backup.timer]
+    # If this fails, see the runbook: the edge doesn't ask for a certificate again by itself.
+    - name: Wait until both names answer with a public certificate
+      ansible.builtin.uri: { url: "https://{{ item }}" }
+      loop: ["{{ giteon_host }}/healthz", "{{ git_host }}/api/healthz"]
+      register: answer
+      until: answer is succeeded
+      retries: 12
+      delay: 10
+      when: is_open
 
   handlers:
     - name: Restart Docker
