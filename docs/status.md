@@ -15,7 +15,7 @@ further review. No person has reviewed anything yet, and the [docket](docket.md)
 | GIT-010 Core services | Done in the lab | `TestPublishedPorts`, `TestDatabaseIsolation`, `TestSecretsStayInFiles`, `TestDataSurvivesRecreation`, `TestProjectNameIsFixed` |
 | GIT-011 Edge | Done in the lab | `TestNegotiatedProtocols`, `TestBrowserUsesHTTP3`, `TestFallbackWhenUDPIsBlocked`, `TestNoEarlyData`, `TestSlowUploadIsNotCutOff`, `TestEdgeTelemetry`, `TestCertificateRenewal` |
 | GIT-012 Git, access, review | Done in the lab | `TestPrivateRepositoryAccess`, `TestProtectedBranch`, `TestRegistrationIsClosed`, `TestWebhooksCannotReachInside` |
-| GIT-013 Backup and restore | Works, runs daily on a server, **no copy off the host** | `TestBackupAndRestore`, `TestBackupNeedsStoppedWriters`, `TestInterruptedBackup` |
+| GIT-013 Backup and restore | Works, runs daily on a server, with a copy that the server can't delete | `TestBackupAndRestore`, `TestOffsiteCopy`, `TestBackupNeedsStoppedWriters`, `TestInterruptedBackup` |
 | GIT-014 Monitoring | Works, alerts arrive by email, **no check from outside yet** | `TestMonitoring`, `TestAlertsArrive`, `TestProbe`, `make monitoring` for the thresholds and `make worker` for the emails. [ADR 0005](adr/0005-monitoring.md), [runbook](runbooks/alerts.md) |
 | GIT-015, 020 and later | Not started | `giteond` has health and readiness only |
 
@@ -43,6 +43,8 @@ By hand, so nothing repeats these checks:
   and after a restart of the firewall.
 - A backup from there was restored on another machine with another processor type. All 128 tables and every file
   were identical. The forge was nearly empty.
+- The copy of that backup in the other storage could not be overwritten or deleted with the server's key, and a
+  restore from there alone was identical too ([details](adr/0003-backup-format.md)).
 - With Alertmanager stopped, the email about its silence came after 15 minutes, and another when it was back.
 
 ## Not verified
@@ -54,7 +56,7 @@ By hand, so nothing repeats these checks:
 
 ## Missing before real data
 
-- The copy of the backups that the server can't delete ([decided](adr/0003-backup-format.md)), and retention.
+- The docket's second copy of the backups, under separate control.
 - A machine that runs `giteon-probe` from outside.
 - A public certificate that renews itself.
 - A review by a person of access control, transport, recovery and the contract.

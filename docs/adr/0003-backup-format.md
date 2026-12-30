@@ -36,6 +36,10 @@ of 30 days.** The lock refuses to delete or overwrite anything younger, whoever 
 - **Not covered:** whoever controls the Cloudflare account can remove the lock. The docket's second,
   separately controlled copy is still to do.
 
+Tried on 2026-12-30 with the server's own key: overwriting and deleting a file were refused because of the lock,
+adding and reading worked, and the bucket's rules and another bucket were out of reach. A backup was then restored
+on another machine from the bucket and the offline keys alone.
+
 `offsite.sh` makes the copy and compares it by checksum. An alert comes when the newest copy is older than 26 hours.
 
 ## Limits
@@ -44,6 +48,7 @@ of 30 days.** The lock refuses to delete or overwrite anything younger, whoever 
   data. Every file is read twice in that time, once for the hash and once for the copy.
 - The signing key is on the server, so someone who controls it can sign a false backup. Copies in
   storage the server can't change protect the older ones.
-- After 31 days without a new backup, the storage is empty. The alerts come much earlier, but only if someone reads
-  them.
+- After 31 days without a new backup, the storage is empty. The alerts come much earlier, but they come from the
+  server. Someone who controls it unnoticed for 31 days can suppress them until no good copy is left. They can also
+  add false backups, though not under an older upload time.
 - Not built yet: deleting old generations on the server, and WAL archiving. A loss can cost up to a day of work.

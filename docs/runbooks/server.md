@@ -29,7 +29,8 @@ Every run needs the owner's approval, and so does opening the ports.
 
 3. **Keep a second copy of `backup-keys/age-identity.txt` and `allowed_signers`,** in a password manager for
    example. Without the first, no backup can be opened, and the playbook never copies it to the server. The second
-   is not secret, but a restore needs it.
+   is not secret, but a restore needs it. If this machine is lost too, the way to the copies is the Cloudflare
+   account, so its password and recovery codes and the bucket's name have to be somewhere else as well.
 4. Copy `infra/ansible/inventory.example.yml` to `inventory.yml` and fill it in.
 
 ## Install or update
