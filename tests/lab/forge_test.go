@@ -5,10 +5,13 @@ package lab
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"io"
+	mathrand "math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +21,8 @@ import (
 // GIT-012: clone and push over HTTPS and SSH, LFS, and no access for anyone else.
 func TestPrivateRepositoryAccess(t *testing.T) {
 	alice, bob := env.newUser(t, "alice"), env.newUser(t, "bob")
+	env.allowSSH(t, alice)
+	env.allowSSH(t, bob)
 	repo, dir := env.newRepo(t, alice, "corpus")
 
 	t.Run("owner clones over SSH and pushes over SSH", func(t *testing.T) {
@@ -132,10 +137,25 @@ func TestPrivateRepositoryAccess(t *testing.T) {
 
 	t.Run("a revoked token stops working at once", func(t *testing.T) {
 		env.mustGit(t, alice, "", "ls-remote", env.httpsRemote(repo))
-		// Deleting a token needs the password, so a stolen token can't be used to manage tokens.
-		if status, body := env.doBasic(t, alice, "DELETE", "/api/v1/users/"+alice.name+"/tokens/lab", nil); status != http.StatusNoContent {
-			t.Fatalf("delete token = %d: %s", status, body)
+		// A stolen token can't be used to manage tokens. Only somebody who is signed in can do that.
+		if status, _ := env.do(t, alice, "DELETE", "/api/v1/users/"+alice.name+"/tokens/lab", nil); status != http.StatusUnauthorized {
+			t.Errorf("a token could delete a token (%d)", status)
 		}
+		signedIn := env.webClient(t, alice)
+		res, err := signedIn.Get(env.url(env.gitHost) + "/user/settings/applications")
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		button := regexp.MustCompile(`data-url="([^"]*/tokens/delete)" data-id="(\d+)"`).FindAllSubmatch(page, -1)
+		if err != nil || len(button) != 1 {
+			t.Fatalf("the page does not list one token: %q (%v)", button, err)
+		}
+		if res, err = signedIn.PostForm(env.url(env.gitHost)+string(button[0][1]), url.Values{"id": {string(button[0][2])}}); err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
 		out, err := env.git(t, alice, "", "ls-remote", env.httpsRemote(repo))
 		gitRefused(t, "a revoked token", "could not read Username", out, err) // Git was asked to sign in
 	})
@@ -163,6 +183,7 @@ func TestProtectedBranch(t *testing.T) {
 	// The owner comes last, so cleanup deletes the repository first. Forgejo 15 crashes when it deletes a
 	// user who still has a pull request in it.
 	alice, carol, bob, owner := env.newUser(t, "alice"), env.newUser(t, "carol"), env.newUser(t, "bob"), env.newUser(t, "owner")
+	env.allowSSH(t, alice)
 	repo, ownerDir := env.newRepo(t, owner, "guarded")
 	for _, u := range []*user{alice, carol} {
 		env.api(t, owner, "PUT", "/repos/"+repo+"/collaborators/"+u.name, map[string]any{"permission": "write"}, http.StatusNoContent, nil)
@@ -346,6 +367,104 @@ func TestRegistrationIsClosed(t *testing.T) {
 		if status, _ := env.do(t, alice, "GET", path, nil); status != http.StatusOK {
 			t.Errorf("control: GET %s signed in = %d", path, status)
 		}
+	}
+}
+
+// GIT-011: guessing passwords is slow. Only the web forms take one, and from one address only ten in a minute.
+// Nothing else that this address does is slowed down, and neither is anybody else.
+func TestPasswordGuessing(t *testing.T) {
+	alice := env.newUser(t, "alice")
+	repo, _ := env.newRepo(t, alice, "guarded")
+
+	// Tokens and passwords come in the same header, but only a token is accepted there.
+	for _, path := range []string{"/api/v1/user", "/v2/token", "/" + repo + ".git/info/refs?service=git-upload-pack"} {
+		for _, tc := range []struct {
+			what, secret string
+			want         int
+		}{{"control: a token", alice.token, http.StatusOK}, {"the right password", alice.password, http.StatusUnauthorized}} {
+			status, body := env.send(t, "GET", path, nil, func(r *http.Request) { r.SetBasicAuth(alice.name, tc.secret) })
+			if status != tc.want {
+				t.Errorf("%s for %s = %d, want %d: %.200s", tc.what, path, status, tc.want, body)
+			}
+		}
+	}
+
+	attempt := func(path, password string) string {
+		t.Helper()
+		out, err := run(t, "", nil, curl(t), "--cacert", env.caFile, "-sS", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code} %header{location}",
+			"--path-as-is", "-H", "X-Forwarded-For: 192.0.2."+strconv.Itoa(mathrand.IntN(250)),
+			"-d", "user_name="+alice.name, "-d", "password="+password, env.url(env.gitHost)+path)
+		return strings.TrimSpace(must(t, out, err))
+	}
+	signedIn := env.webClient(t, alice)
+	if got := attempt("/user/settings/account", "wrong"); got == "429" {
+		t.Errorf("control: below the limit, the form for a new password = %s", got)
+	}
+	time.Sleep(62 * time.Second) // other tests sign in too; afterwards there are ten again
+	guess := func() (wrong int) {
+		for attempt("/user/login", "wrong") == "200" { // the form again, with a message
+			if wrong++; wrong > 50 {
+				t.Fatal("fifty wrong passwords in a row, and no end")
+			}
+		}
+		return wrong
+	}
+	if wrong := guess(); wrong < 9 || wrong > 11 {
+		t.Errorf("%d wrong passwords before the limit, want ten", wrong)
+	}
+	// Traefik forgets an address that is quiet for long enough, so a pause must not bring ten new attempts.
+	time.Sleep(8 * time.Second)
+	if wrong := guess(); wrong > 1 {
+		t.Errorf("after a pause of 8 seconds, %d more wrong passwords", wrong)
+	}
+	// All these lead to the form.
+	for _, path := range []string{"/user/login", "//user/login", "/user//login", "/user/login/", "/user/./login", "/user/%6Cogin", "/%75ser/login",
+		"/user/settings/account", "/user/two_factor", "/user/two_factor/scratch", "/user/webauthn/assertion", "/user/activate", "/user/recover_account", "/user/link_account_signin"} {
+		if got := attempt(path, alice.password); got != "429" {
+			t.Errorf("beyond the limit, POST %s = %s", path, got)
+		}
+	}
+	// At the same time.
+	out, err := env.docker(t, "exec", env.container("forgejo"), "curl", "-sk", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}",
+		"--connect-to", "::traefik:8443", "-d", "user_name="+alice.name, "-d", "password="+alice.password, env.url(env.gitHost)+"/user/login")
+	if must(t, out, err) != "303" {
+		t.Errorf("somebody else signs in: %s", out)
+	}
+	if status, _ := env.do(t, nil, "GET", "/user/login", nil); status != http.StatusOK {
+		t.Errorf("the page itself = %d", status)
+	}
+	env.api(t, alice, "GET", "/user", nil, http.StatusOK, nil)
+	settings := func() int {
+		t.Helper()
+		res, err := signedIn.Get(env.url(env.gitHost) + "/user/settings")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if got := settings(); got != http.StatusOK {
+		t.Errorf("control: a page for somebody who is signed in = %d", got)
+	}
+	for _, path := range []string{"/user/settings", "/user/logout"} { // saves the profile, and signs out
+		res, err := signedIn.PostForm(env.url(env.gitHost)+path, url.Values{"name": {alice.name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode == http.StatusTooManyRequests {
+			t.Errorf("POST %s counts as an attempt to sign in", path)
+		}
+	}
+	if got := settings(); got != http.StatusSeeOther {
+		t.Errorf("after signing out, the same page = %d", got)
+	}
+	if got := attempt("/user/login", alice.password); got != "429" {
+		t.Errorf("control: this address is still over the limit, but gets %s", got)
+	}
+	time.Sleep(62 * time.Second)
+	if got := attempt("/user/login", alice.password); got != "303 /" {
+		t.Errorf("a minute later, the right password = %s", got)
 	}
 }
 

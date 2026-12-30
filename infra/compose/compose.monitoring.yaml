@@ -60,7 +60,7 @@ services:
     labels:
       <<: *labels
       # The lab's authority is replaced together with the certificate, and this file is read at the start.
-      giteon.edge-cert: ${EDGE_CERT_SHA256:-none}
+      giteon.edge-files: ${EDGE_FILES_SHA256:-none}
     volumes:
       - ../config/blackbox:/etc/blackbox:ro
       # With a public certificate this is the host's own bundle, /etc/ssl/certs/ca-certificates.crt.

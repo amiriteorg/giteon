@@ -138,7 +138,7 @@ func TestLimitPerClient(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if _, err := fmt.Fprintf(conn, "POST /user/login HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\nuser", env.gitHost); err != nil {
+		if _, err := fmt.Fprintf(conn, "POST /login/oauth/access_token HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\ngrant", env.gitHost); err != nil {
 			t.Fatal(err)
 		}
 		return conn

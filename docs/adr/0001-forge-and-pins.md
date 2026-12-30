@@ -20,6 +20,9 @@
   password. It does hold Forgejo's own private keys, so backups are always encrypted.
 - **Closed by default.** No registration, no anonymous view, private repositories by default, no
   Actions, no federation, no custom Git hooks, no tokens in URLs. Administrators need a second factor.
+- **Passwords only on the web.** The API, the package registries and Git over HTTPS take tokens, not passwords, so
+  there is one place where somebody can guess them, and the edge limits that ([ADR 0002](0002-edge-transport.md)).
+  The cost: tokens and SSH keys can be added and deleted only on the web, not through the API.
 
 ## Protected branches
 
