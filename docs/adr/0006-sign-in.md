@@ -52,9 +52,9 @@ only reads so far. So whoever takes over a running giteond can do that too, unti
   backup.
 
 **After a break-in**, `lab.sh sign-out-everybody --yes` ends every session in Giteon and every token that Forgejo gave
-to it, at once. It also helps against somebody with copies of the secrets: they are all made anew, with Giteon's
-account and the key that signs Forgejo's tokens. Everybody then consents again. Passwords, SSH keys, personal tokens
-and sessions in the forge itself stay as they are.
+to it, at once. It also helps against somebody with copies of the secrets: it replaces Giteon's account in the forge,
+and every key that signs a token. Everybody then consents again. The keys that encrypt data and open the databases stay,
+and so do passwords, SSH keys, personal tokens and sessions in the forge itself.
 
 The tests are in `cmd/giteond` (with a forge that fails on command) and `tests/lab/signin_test.go` (with the real
 one).

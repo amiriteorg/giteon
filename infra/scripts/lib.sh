@@ -15,6 +15,9 @@ export GITEON_METRICS_DIR=${GITEON_METRICS_DIR:-$STATE_DIR/metrics}
 # Made here.
 SECRET_NAMES="postgres_admin_password forgejo_db_password giteon_db_password forgejo_secret_key
 forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_token_key"
+# Those of them that only sign or check something for a while, so a new one loses nothing that is stored.
+# shellcheck disable=SC2034
+SIGNING_SECRET_NAMES="forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_token_key"
 # Given out by Forgejo, see init_sign_in. They may be missing.
 # shellcheck disable=SC2034 # used by the scripts that source this file
 FORGE_SECRET_NAMES="giteon_forge_token giteon_oauth_client"
@@ -106,20 +109,29 @@ store_secret() {
   say "created secret $1"
 }
 
+make_secret() {
+  case "$1" in
+    # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
+    *_jwt_secret) openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' ;;
+    *) random_hex 32 | tr -d '\n' ;;
+  esac | store_secret "$1"
+}
+
 init_secrets() {
   local name
   (umask 077 && mkdir -p "$GITEON_SECRETS_DIR")
   chmod 700 "$STATE_DIR" "$GITEON_SECRETS_DIR"
   # A backup leaves the Grafana password out, because a restored copy has no Grafana.
   for name in $SECRET_NAMES grafana_admin_password; do
-    [ ! -s "$GITEON_SECRETS_DIR/$name" ] || continue
-    case "$name" in
-      # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
-      *_jwt_secret) openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' ;;
-      *) random_hex 32 | tr -d '\n' ;;
-    esac | store_secret "$name"
+    [ -s "$GITEON_SECRETS_DIR/$name" ] || make_secret "$name"
   done
 }
+
+forge_users() { compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user "$@"; }
+
+# The accounts that init_sign_in made, also under earlier names, by their email address. A person can take such an
+# address too, so this is good enough for deleting them, and not for trusting them.
+own_accounts() { forge_users list 2>/dev/null | awk '$3 ~ /@giteond\.invalid$/ {print $2}'; }
 
 # Calls Forgejo's API as Giteon's own account: method, path, and JSON to send. The token goes through standard
 # input, so no process list shows it.
@@ -138,11 +150,15 @@ init_sign_in() {
   # A token may also be from an earlier forge, whose data was deleted.
   if [ ! -s "$GITEON_SECRETS_DIR/giteon_forge_token" ] || ! apps=$(forge_api GET /user/applications/oauth2); then
     # This fails if the account exists. Never take a token of such an account: it could be a person's.
-    created=$(compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user create --username "$account" \
-      --email "$account@example.invalid" --random-password --random-password-length 40 --must-change-password=false \
-      --access-token --access-token-name giteond --access-token-scopes write:user 2>/dev/null) ||
-      die "$GITEON_SECRETS_DIR/giteon_forge_token holds no valid token, and Forgejo can't make the account $account.
-If a person or an organization has that name, set GITEON_FORGE_ACCOUNT to another. If it is left from an earlier try, delete it."
+    created=$(forge_users create --username "$account" --email "$account@giteond.invalid" \
+      --random-password --random-password-length 40 --must-change-password=false \
+      --access-token --access-token-name giteond --access-token-scopes write:user 2>/dev/null) || {
+      if own_accounts | grep -xF -- "$account" >/dev/null; then
+        die "$GITEON_SECRETS_DIR/giteon_forge_token holds no valid token for Giteon's account $account in the forge.
+Run lab.sh sign-out-everybody --yes, which makes both anew. Everybody then has to sign in again."
+      fi
+      die "Forgejo can't make the account $account. If a person or an organization has that name, set GITEON_FORGE_ACCOUNT to another."
+    }
     printf '%s\n' "$created" | sed -nE 's/^Access token was successfully created\.* *([0-9a-f]{40})$/\1/p' | tr -d '\n' |
       store_secret giteon_forge_token
     apps=$(forge_api GET /user/applications/oauth2) || die "Forgejo does not accept its new token"

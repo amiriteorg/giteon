@@ -331,6 +331,39 @@ func TestSignOutEverybody(t *testing.T) {
 	}
 	_, stolen, _ := ask(id, secret, url.Values{"grant_type": {"authorization_code"}, "code": {returned.Query().Get("code")}, "redirect_uri": {callback}})
 	giteon, thief := &user{token: labSecret(t, "giteon_forge_token")}, &user{}
+
+	// Tokens of other kinds, signed with secrets from the same folder.
+	repo, dir := env.newRepo(t, alice, "corpus")
+	image := func(token string) int {
+		t.Helper()
+		status, _ := env.send(t, "GET", "/v2/", nil, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+token) })
+		return status
+	}
+	var forImages struct{ Token string }
+	if status, body := env.send(t, "GET", "/v2/token", nil, func(r *http.Request) { r.SetBasicAuth(alice.name, alice.token) }); json.Unmarshal(body, &forImages) != nil || forImages.Token == "" {
+		t.Fatalf("a token for images = %d %s", status, body)
+	}
+	files := func(authorization string) int {
+		t.Helper()
+		status, _ := env.send(t, "POST", "/"+repo+".git/info/lfs/objects/batch", map[string]any{"operation": "upload",
+			"objects": []map[string]any{{"oid": strings.Repeat("a", 64), "size": 1}}}, func(r *http.Request) {
+			r.Header.Set("Accept", "application/vnd.git-lfs+json")
+			r.Header.Set("Content-Type", "application/vnd.git-lfs+json")
+			r.Header.Set("Authorization", authorization)
+		})
+		return status
+	}
+	env.allowSSH(t, alice)
+	forFiles := func() string { // as git-lfs gets it
+		t.Helper()
+		out, err := run(t, "", env.gitEnv(t, alice), "sh", "-c", "$GIT_SSH_COMMAND -p "+env.sshPort+" git@"+env.gitHost+" git-lfs-authenticate "+repo+".git upload")
+		var got struct{ Header map[string]string }
+		if err := json.Unmarshal([]byte(must(t, out, err)), &got); err != nil || got.Header["Authorization"] == "" {
+			t.Fatalf("a token for large files: %v", err)
+		}
+		return got.Header["Authorization"]
+	}
+	stolenForFiles := forFiles()
 	check := func(want int) {
 		t.Helper()
 		for name, u := range map[string]*user{"Alice's token": thief, "Giteon's own token": giteon} {
@@ -349,10 +382,16 @@ func TestSignOutEverybody(t *testing.T) {
 	}
 	thief.token = stolen.Access
 	check(http.StatusOK)
+	if i, f := image(forImages.Token), files(stolenForFiles); i != http.StatusOK || f != http.StatusOK {
+		t.Fatalf("control: the token for images = %d, the one for large files = %d", i, f)
+	}
 
 	out, err := run(t, env.root, nil, filepath.Join(env.root, "infra/scripts/lab.sh"), "sign-out-everybody", "--yes")
 	must(t, out, err)
 	check(http.StatusUnauthorized)
+	if i, f := image(forImages.Token), files(stolenForFiles); i != http.StatusUnauthorized || f != http.StatusUnauthorized {
+		t.Errorf("the token for images = %d, the one for large files = %d, want 401", i, f)
+	}
 	if status, _, body := refresh(id, secret); status != http.StatusBadRequest || !strings.Contains(body, "invalid_client") {
 		t.Errorf("the stolen refresh token with the old secret = %d %s", status, body)
 	}
@@ -364,6 +403,13 @@ func TestSignOutEverybody(t *testing.T) {
 		t.Errorf("Alice signs in again = %d, asked for consent %v: %s", status, asked, body)
 	}
 	b.giteon(t, "/api/v1/me", http.StatusOK)
+	// Git goes on with Alice's own keys, over both ways, and so do large files.
+	env.commit(t, alice, dir, "after.txt", "x")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "main")
+	env.mustGit(t, alice, "", "clone", "-q", env.sshRemote(repo), filepath.Join(t.TempDir(), "clone"))
+	if status := files(forFiles()); status != http.StatusOK {
+		t.Errorf("a new token for large files = %d", status)
+	}
 }
 
 // GIT-020: Giteon's own account in the forge can do nothing but keep its registration.
@@ -446,14 +492,24 @@ func TestRegistration(t *testing.T) {
 	}
 	up()
 
-	// The name is taken: Giteon must not use that account, and must leave everything as it runs.
+	// The token is lost, or the name is taken: Giteon must use neither account, and must leave everything as it runs.
 	before = container()
 	token := filepath.Join(state, "secrets/giteon_forge_token")
 	if err := os.Remove(token); err != nil {
 		t.Fatal(err)
 	}
-	if out, err := script("lab.sh", nil, "up"); err == nil || !strings.Contains(out, "can't make the account giteon") || !strings.Contains(out, "GITEON_FORGE_ACCOUNT") {
-		t.Errorf("with a name that is taken: %v: %s", err, out)
+	if out, err := script("lab.sh", nil, "up"); err == nil || !strings.Contains(out, "no valid token for Giteon's account giteon ") || !strings.Contains(out, "sign-out-everybody") {
+		t.Errorf("without the token: %v: %s", err, out)
+	}
+	users := func(args ...string) string {
+		t.Helper()
+		out, err := env.docker(t, append([]string{"exec", project + "-forgejo-1", "forgejo", "-c", "/run/forgejo/app.ini", "admin", "user"}, args...)...)
+		return must(t, out, err)
+	}
+	users("create", "--username", "eve", "--email", "eve@example.invalid", "--random-password", "--must-change-password=false")
+	eve := strings.TrimSpace(users("generate-access-token", "--raw", "--username", "eve", "--token-name", "all", "--scopes", "all"))
+	if out, err := script("lab.sh", []string{"GITEON_FORGE_ACCOUNT=eve"}, "up"); err == nil || !strings.Contains(out, "can't make the account eve") || !strings.Contains(out, "GITEON_FORGE_ACCOUNT") {
+		t.Errorf("with a person's name: %v: %s", err, out)
 	}
 	if after := container(); after != before || !strings.Contains(after, "healthy") {
 		t.Errorf("giteond was %s and is %s", before, after)
@@ -477,9 +533,7 @@ func TestRegistration(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	out, err = env.docker(t, "exec", project+"-forgejo-1", "forgejo", "-c", "/run/forgejo/app.ini", "admin", "user", "generate-access-token",
-		"--raw", "--username", "giteon-app", "--token-name", "reads-only", "--scopes", "read:user")
-	give(strings.TrimSpace(must(t, out, err)))
+	give(strings.TrimSpace(users("generate-access-token", "--raw", "--username", "giteon-app", "--token-name", "reads-only", "--scopes", "read:user")))
 	if out, err := script("lab.sh", []string{"GITEON_HOST=other.localhost"}, "up"); err == nil || !strings.Contains(out, "could not register Giteon") {
 		t.Errorf("control: the change was not refused: %v: %s", err, out)
 	}
@@ -493,6 +547,45 @@ func TestRegistration(t *testing.T) {
 	if sameID, other := client(); sameID != id || other == secret {
 		t.Errorf("after the repair: same id %v, same secret %v", sameID == id, other == secret)
 	}
+
+	// After a break-in, no account of Giteon's own may stay, also not the one from before. Eve tries to keep one by
+	// adding it to her organization, and a backup has just stopped the forge.
+	api := func(method, path, body string) string {
+		t.Helper()
+		cmd := exec.Command("docker", "--context", env.dockerContext, "exec", "-i", project+"-forgejo-1", "curl", "-sS", "--fail-with-body", "-X", method,
+			"-H", "Authorization: token "+eve, "-H", "Content-Type: application/json", "--data", body, "http://127.0.0.1:3000/api/v1"+path)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("%s %s: %v: %s", method, path, err, out)
+		}
+		return string(out)
+	}
+	api("POST", "/orgs", `{"username":"trap"}`)
+	var team struct{ ID int }
+	if err := json.Unmarshal([]byte(api("POST", "/orgs/trap/teams", `{"name":"held","permission":"read","units":["repo.code"]}`)), &team); err != nil {
+		t.Fatal(err)
+	}
+	member := fmt.Sprintf("/teams/%d/members/giteon", team.ID)
+	api("PUT", member, "")
+	out, err = env.docker(t, "stop", project+"-forgejo-1")
+	must(t, out, err)
+	account := []string{"GITEON_FORGE_ACCOUNT=giteon-app"}
+	if out, err := script("lab.sh", account, "sign-out-everybody", "--yes"); err == nil || !strings.Contains(out, "does not delete giteon, which") {
+		t.Errorf("with an account that the forge keeps: %v: %s", err, out)
+	}
+	if out, err := env.docker(t, "inspect", "--format", "{{.State.Running}}", project+"-giteond-1"); strings.TrimSpace(must(t, out, err)) != "false" {
+		t.Errorf("giteond still uses the old registration")
+	}
+	api("DELETE", member, "")
+	out, err = script("lab.sh", account, "sign-out-everybody", "--yes")
+	must(t, out, err)
+	if list := users("list"); strings.Contains(list, " giteon ") || strings.Count(list, "@giteond.invalid") != 1 || !strings.Contains(list, " eve ") {
+		t.Errorf("the forge has these accounts, want a new giteon-app and Eve:\n%s", list)
+	}
+	if other, _ := client(); other == id {
+		t.Error("the old registration is still in use")
+	}
+	id, _ = client()
 
 	// A new forge finds the folder of an earlier one.
 	out, err = script("lab.sh", nil, "destroy", "--yes")

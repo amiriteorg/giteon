@@ -122,16 +122,22 @@ case "$cmd" in
       --username "$name" --email "$name@example.invalid" --random-password --random-password-length 24 --must-change-password
     ;;
   sign-out-everybody)
-    # Also for somebody who has copies of the secrets. Whoever holds the token of Giteon's account can get a new
-    # secret for the registration, so the account goes too. If this stops halfway, run it again.
+    # Also against somebody who has copies of the secrets. If this stops halfway, run it again.
     [ "${1:-}" = --yes ] || die "everybody will have to sign in and consent again; repeat with --yes"
-    if account=$(forge_api GET /user 2>/dev/null | jq -er .login); then
-      quietly compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user delete --username "$account"
-    fi
-    rm -f -- "$GITEON_SECRETS_DIR"/giteon_{forge_token,oauth_client,token_key}
-    # Forgejo signs all these tokens with this key, and makes a new one when it starts.
+    quietly compose up --detach --wait --wait-timeout 300 forgejo || die "Forgejo did not start, and nothing has changed"
+    # Forgejo signs the tokens for Giteon with this key, and makes a new one when it starts.
     compose exec --no-TTY forgejo rm -f /var/lib/gitea/jwt/private.pem
-    quietly compose restart forgejo
+    for name in $SIGNING_SECRET_NAMES; do make_secret "$name"; done
+    quietly compose stop giteond forgejo
+    quietly compose start --wait forgejo || die "Forgejo did not start again"
+    # Whoever has the token of such an account can get new secrets for its registration, and people have consented to
+    # that. So the accounts go, and "up" makes a new one.
+    accounts=$(own_accounts) || die "Forgejo does not list its accounts"
+    kept=
+    for name in $accounts; do quietly forge_users delete --username "$name" || kept="$kept $name"; done
+    [ -z "$kept" ] || die "all tokens have ended, but Forgejo does not delete$kept, which has the email address of an account
+of Giteon's own. If an organization has it as a member, remove it there. If it is a person's, change the address.
+Then run this again. Giteon stays off until then."
     exec "$0" up
     ;;
   destroy)
