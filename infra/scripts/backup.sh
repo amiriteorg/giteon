@@ -52,12 +52,6 @@ postgres=$(compose ps --quiet postgres)
 volume=${GITEON_PROJECT}_forgejo-data
 docker volume inspect "$volume" >/dev/null || die "no volume $volume"
 
-lock=$STATE_DIR/$GITEON_PROJECT.backup-lock
-if ! problem=$(mkdir "$lock" 2>&1); then
-  [ ! -d "$lock" ] || die "another backup of $GITEON_PROJECT is running. If one was killed, remove $lock"
-  die "$problem"
-fi
-
 generation=$(date -u +%Y%m%dT%H%M%SZ)-$(random_hex 3)
 work=$DEST/$generation.partial
 
@@ -76,11 +70,15 @@ complete=no
 finish() {
   local status=$?
   # Nothing may cut this short: no signal, and no message that can't be written because the terminal is gone.
-  trap '' HUP INT PIPE TERM
+  trap '' HUP INT TERM
   set +e
   if [ "$stopped" = yes ]; then
     say "starting the service again"
-    quietly compose start --wait forgejo giteond || { say "error: the service did not come back; run lab.sh up"; status=1; }
+    # In a process group of its own, because Compose would obey a second Ctrl-C.
+    set -m
+    restart &
+    wait $! || { say "error: the service did not come back; run lab.sh up"; status=1; }
+    set +m
   fi
   if [ -d "$work" ]; then say "incomplete backup left in $work"; fi
   rmdir "$lock"
@@ -93,8 +91,21 @@ giteon_backup_last_run_success{project="$GITEON_PROJECT"} $([ "$complete" = yes 
 METRICS
   exit "$status"
 }
+# An interrupted stop goes on in Docker, and a start would skip a container that is still stopping.
+restart() {
+  quietly compose stop forgejo giteond
+  quietly compose start --wait forgejo giteond
+}
+
+# Signals wait until it is clear whose lock it is. A closed pipe stays an ordinary write error.
+trap '' HUP INT PIPE TERM
+lock=$STATE_DIR/$GITEON_PROJECT.backup-lock
+if ! problem=$(mkdir "$lock" 2>&1); then
+  [ ! -d "$lock" ] || die "another backup of $GITEON_PROJECT is running. If one was killed, remove $lock"
+  die "$problem"
+fi
 trap finish EXIT
-trap 'exit 130' HUP INT PIPE TERM
+trap 'exit 130' HUP INT TERM
 (umask 077 && mkdir -p "$work")
 
 # Which containers can write, whether they run, and when they last started.
