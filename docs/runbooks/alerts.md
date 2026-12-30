@@ -27,6 +27,8 @@ heard nothing for 15 minutes.
    alarm after 15 minutes of silence.
 4. Run `infra/scripts/lab.sh alert` and check that the test alert arrives. If it doesn't, the heartbeat stops
    too.
+5. Stop Alertmanager for 20 minutes with `lab.sh compose stop alertmanager`. An email has to say that the
+   monitoring is silent, and another one, after `start`, that it is back.
 
 ## Check from outside
 
@@ -60,6 +62,7 @@ send alerts. The first call starts the clock, so don't make it before the timer 
 | `BackupLate` | No backup from the last 26 hours, or none at all | Run `backup.sh` and read its output. Then look at the schedule. For an instance that no longer exists, delete its files in `.lab/metrics`. |
 | `BackupFailed` | The last run stopped with an error | Read its output. A second run may be enough. Check that the service is up again. |
 | `NotReporting` | A source of data is gone for 5 minutes | Alerts that depend on it can't fire. Restart that service. |
+| `HeartbeatFailed` | The heartbeat service refuses the calls or can't be reached | Check `heartbeat_url` and `key`, then Alertmanager's log. |
 | `Watchdog` | Always active. It goes to the heartbeat service only | Nothing. If it stops, look at Alertmanager's log: an alert could not be delivered, or the monitoring is down. |
 
 `backup.sh` reports a failure only once it has started to work. If its keys are missing, the database is down

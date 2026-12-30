@@ -6,20 +6,34 @@
   become: true
   force_handlers: true # or a failed run would leave a change without effect
   vars:
-    # From the inventory: giteon_host, git_host, git_ssh_port, giteon_bind_address (a private one), and
-    # giteon_private_dir, a folder on this machine with backup-keys/ and alerting/.
+    # The inventory has the rest; see inventory.example.yml.
     giteon_repo: https://github.com/amiriteorg/giteon.git
     giteon_version: "{{ undef(hint='the full commit to install') }}"
     state: /var/lib/giteon
   tasks:
-    - name: Refuse a public address
+    - name: Check the settings before anything is changed
       ansible.builtin.assert:
-        that: giteon_bind_address is regex('^(127|10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.')
+        that:
+          - giteon_version is regex('^[0-9a-f]{40}$')
+          - giteon_host is defined and git_host is defined and git_ssh_port is defined
+          - giteon_private_interface is defined and giteon_private_dir is defined
+          # A private address that this server has.
+          - giteon_bind_address is regex('^(127|10|192\.168|172\.(1[6-9]|2[0-9]|3[01])|100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7]))\.')
+          - giteon_bind_address.startswith('127.') or giteon_bind_address in ansible_facts.all_ipv4_addresses
 
-    # Docker's published ports pass by the host's own input rules. This holds whatever a container publishes.
+    # Ports that Docker publishes pass by the host's own input rules, except when Docker's helper process
+    # handles them, as for IPv6. So both are needed.
+    - name: Read the firewall
+      ansible.builtin.command: nft list ruleset
+      changed_when: false
+      register: firewall
+    - name: Check that the host accepts nothing by default
+      ansible.builtin.assert:
+        that: firewall.stdout is search('hook input priority [^;]+; policy drop;')
+        fail_msg: The host needs an nftables input chain with the policy drop.
     - name: Create the folder for more firewall rules
       ansible.builtin.file: { path: /etc/nftables.d, state: directory, mode: "0755" }
-    - name: Keep the internet away from containers
+    - name: Keep everyone else away from containers
       ansible.builtin.copy:
         dest: /etc/nftables.d/containers.nft
         mode: "0644"
@@ -28,19 +42,31 @@
           delete table inet container_firewall
           table inet container_firewall {
             chain forward {
-              type filter hook forward priority filter - 10; policy accept;
-              iifname "{{ ansible_facts.default_ipv4.interface }}" ct state != { established, related } counter drop
+              type filter hook forward priority filter - 10; policy drop;
+              ct state { established, related } accept
+              iifname { "docker0", "br-*", "{{ giteon_private_interface }}" } accept
+              counter comment "refused"
             }
           }
-      notify: Reload the firewall
-    - name: Load these rules with the others
+    - name: Load these rules at every start
       ansible.builtin.lineinfile:
         path: /etc/nftables.conf
         line: include "/etc/nftables.d/*.nft"
         validate: nft --check --file %s
-      notify: Reload the firewall
-    - name: Reload the firewall before Docker starts
-      ansible.builtin.meta: flush_handlers
+    - name: Start the firewall with the server
+      ansible.builtin.systemd_service: { name: nftables, enabled: true }
+    # Only this file, because the main one may clear everything, and with it Docker's own rules.
+    - name: Load these rules now
+      ansible.builtin.command: nft --file /etc/nftables.d/containers.nft
+      changed_when: false
+    - name: Create the folder for Docker's service settings
+      ansible.builtin.file: { path: /etc/systemd/system/docker.service.d, state: directory, mode: "0755" }
+    # A restart of nftables, as in an update, clears Docker's rules too. Docker makes them again when it starts.
+    - name: Restart Docker together with the firewall
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/docker.service.d/firewall.conf
+        content: "[Unit]\nPartOf=nftables.service\nAfter=nftables.service\n"
+        mode: "0644"
 
     # At boot, Docker may be ready before the private network has its address.
     - name: Allow listening on an address that comes later
@@ -48,7 +74,9 @@
         dest: /etc/sysctl.d/60-giteon.conf
         content: "net.ipv4.ip_nonlocal_bind = 1\n"
         mode: "0644"
-      notify: Apply kernel settings
+    - name: Apply it now
+      ansible.builtin.command: sysctl --load /etc/sysctl.d/60-giteon.conf
+      changed_when: false
 
     - name: Install tools
       ansible.builtin.apt:
@@ -77,11 +105,13 @@
         # Containers go on when Docker itself is updated.
         content: "{{ { 'live-restore': true, 'log-driver': 'json-file', 'log-opts': { 'max-size': '10m', 'max-file': '3' } } | to_nice_json }}\n"
         mode: "0644"
-      notify: Reload Docker
+      notify: Restart Docker
     - name: Install Docker
       ansible.builtin.apt:
         name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
         update_cache: "{{ docker_repository is changed }}"
+    - name: Apply Docker's settings
+      ansible.builtin.meta: flush_handlers
 
     - name: Get Giteon
       ansible.builtin.git: { repo: "{{ giteon_repo }}", dest: /opt/giteon, version: "{{ giteon_version }}" }
@@ -124,15 +154,32 @@
           script=${1:?usage: giteon <script> [arguments]}
           shift
           exec "/opt/giteon/infra/scripts/$script.sh" "$@"
-    - name: Install the backup schedule
+    - name: Install the services
       ansible.builtin.copy: { dest: "/etc/systemd/system/{{ item.name }}", content: "{{ item.content }}", mode: "0644" }
       loop:
+        # Docker starts the containers itself, but not those that a backup had stopped when the server went down.
+        - name: giteon.service
+          content: |
+            [Unit]
+            Description=Giteon
+            Requires=docker.service
+            After=docker.service
+
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStartPre=-/usr/bin/rmdir {{ state }}/giteon.backup-lock
+            ExecStart=/usr/local/sbin/giteon lab compose up --detach --no-build --no-recreate --wait
+
+            [Install]
+            WantedBy=multi-user.target
         - name: giteon-backup.service
           content: |
             [Unit]
             Description=Backup of Giteon
             Requires=docker.service
-            After=docker.service
+            Wants=giteon.service
+            After=docker.service giteon.service
 
             [Service]
             Type=oneshot
@@ -152,20 +199,14 @@
             [Install]
             WantedBy=timers.target
       loop_control: { label: "{{ item.name }}" }
-    - name: Apply waiting changes
-      ansible.builtin.meta: flush_handlers
 
     - name: Start Giteon
       ansible.builtin.command: giteon lab up
       changed_when: false
-    - name: Start the backup schedule
-      ansible.builtin.systemd_service: { name: giteon-backup.timer, enabled: true, state: started, daemon_reload: true }
+    - name: Start the services
+      ansible.builtin.systemd_service: { name: "{{ item }}", enabled: true, state: started, daemon_reload: true }
+      loop: [giteon.service, giteon-backup.timer]
 
   handlers:
-    - name: Reload the firewall
-      ansible.builtin.systemd_service: { name: nftables, state: reloaded, enabled: true }
-    - name: Apply kernel settings
-      ansible.builtin.command: sysctl --system
-      changed_when: false
-    - name: Reload Docker
-      ansible.builtin.systemd_service: { name: docker, state: restarted }
+    - name: Restart Docker
+      ansible.builtin.systemd_service: { name: docker, state: restarted, daemon_reload: true }

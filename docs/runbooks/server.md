@@ -2,7 +2,8 @@
 
 [ADR 0000](../adr/0000-architecture-trust-hosting.md) says what the server needs first. The playbook is
 written for Debian 13. It installs everything **closed to the internet**: ports are published on a private
-address only, and a firewall rule drops what comes from outside, whatever a container publishes.
+address only, and a firewall rule refuses every connection to a container that doesn't come through the private
+network. The host itself needs an nftables input chain with the policy drop; the playbook stops without one.
 
 Every run needs the owner's approval, and so does opening the ports.
 
@@ -12,11 +13,19 @@ Every run needs the owner's approval, and so does opening the ports.
 
    | File | Content |
    |---|---|
-   | `backup-keys/` | Made with `GITEON_BACKUP_KEYS_DIR=<folder>/backup-keys infra/scripts/backup.sh keys` |
+   | `backup-keys/` | The keys from step 2 |
    | `alerting/webhook_url`, `heartbeat_url`, `key` | See [Alerts](alerts.md) |
 
-2. Debian 13 has age 1.2, which can't use the keys that age 1.4 makes by default. Make a classic one instead
-   with `age-keygen -pq=false`, and `recipients.txt` from it with `age-keygen -y`.
+2. Make the backup keys. Debian 13 has age 1.2, which can't use the kind that age 1.4 makes by default, so the
+   first command asks for the classic kind:
+
+   ```sh
+   cd <folder> && mkdir -m 700 backup-keys
+   age-keygen -pq=false -o backup-keys/age-identity.txt
+   age-keygen -y backup-keys/age-identity.txt >backup-keys/recipients.txt
+   GITEON_BACKUP_KEYS_DIR=$PWD/backup-keys <repository>/infra/scripts/backup.sh keys   # adds the signing key
+   ```
+
 3. **Keep a second copy of `backup-keys/age-identity.txt`,** in a password manager for example. Without it no
    backup can be opened. The playbook never copies it to the server.
 4. Copy `infra/ansible/inventory.example.yml` to `inventory.yml` and fill it in.
@@ -39,6 +48,8 @@ giteon lab alert              # a test alert, by email
 giteon lab admin yourname     # prints a one-time password; people only
 systemctl start giteon-backup # also runs every day at 03:30
 ```
+
+After a restart of the server, `giteon.service` brings everything up again, also if a backup was interrupted.
 
 Settings are in `/etc/giteon/giteon.env`. Data, secrets and backups are in `/var/lib/giteon`, which only root
 can open.

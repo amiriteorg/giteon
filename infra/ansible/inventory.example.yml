@@ -3,7 +3,16 @@ all:
   children:
     runtime: # node C: forge, database, edge
       hosts:
-        node-c: { ansible_host: 192.0.2.10, ansible_user: ops }
+        node-c:
+          ansible_host: 192.0.2.10
+          ansible_user: ops
+          # For server.yml
+          giteon_host: example.org
+          git_host: git.example.org
+          git_ssh_port: 2222 # the host's own SSH usually has 22
+          giteon_bind_address: 100.64.0.10 # private, for example the Tailscale address
+          giteon_private_interface: tailscale0 # the interface that has it
+          giteon_private_dir: /home/you/giteon-private # on your machine; see docs/runbooks/server.md
     compute: # node B: isolated builds only. Never production data, never public.
       hosts:
         node-b: { ansible_host: 192.0.2.20, ansible_user: ops }
