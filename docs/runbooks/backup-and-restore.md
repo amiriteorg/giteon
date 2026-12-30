@@ -17,6 +17,40 @@ Outside a lab, make the age key on another machine and keep it there. Put only `
 `signing_key` and `allowed_signers` on the server. The [server playbook](server.md) does that, and runs a
 backup every day.
 
+## Copy it off the host
+
+`offsite.sh push` copies the finished backups of the last week, and `offsite.sh list` shows what is there. On a
+server this runs after every backup. The storage has to be one where the server can't change or delete anything.
+With Cloudflare R2:
+
+```sh
+npx wrangler r2 bucket create <bucket> --jurisdiction eu
+npx wrangler r2 bucket lock add <bucket> keep-30-days "" --retention-days 30 --jurisdiction eu
+npx wrangler r2 bucket lifecycle add <bucket> delete-after-31-days "" --expire-days 31 --jurisdiction eu
+```
+
+Then create an account API token in the dashboard, with "Object Read & Write" for this one bucket. An "Admin" token
+could remove the lock. The configuration for rclone goes into `offsite/rclone.conf` in the state folder:
+
+```ini
+[bucket]
+type = s3
+provider = Cloudflare
+access_key_id = ...
+secret_access_key = ...
+endpoint = https://<account>.eu.r2.cloudflarestorage.com
+region = auto
+acl = private
+no_check_bucket = true
+
+[offsite]
+type = alias
+remote = bucket:<bucket>
+```
+
+Check that the lock works before you rely on it: `rclone deletefile` has to fail with
+`ObjectLockedByBucketPolicy`. The object you try it on then stays for 30 days.
+
 ## Rehearse a restore
 
 ```sh
@@ -27,8 +61,15 @@ This creates the project `giteon-restore`, compares it with the original, and pr
 `"identical and healthy"`. It stops as soon as the copy differs from the original, and never touches the
 running lab. If the report lists `warnings`, the original already had those problems.
 
-To rehearse with a server's backup, copy its folder from `/var/lib/giteon/backups` to your machine and set
-`GITEON_BACKUP_KEYS_DIR` to the folder that has the age key. The copy then runs with the server's real secrets.
+To rehearse with a server's backup, get it from the other storage:
+
+```sh
+export GITEON_OFFSITE_CONFIG=<private folder>/offsite/rclone.conf GITEON_BACKUP_KEYS_DIR=<private folder>/backup-keys
+infra/scripts/offsite.sh list
+infra/scripts/restore.sh "$(infra/scripts/offsite.sh fetch <generation> .lab/fetched)"
+```
+
+The copy then runs with the server's real secrets.
 
 Remove the copy when you are done:
 

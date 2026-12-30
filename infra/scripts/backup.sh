@@ -57,14 +57,6 @@ work=$DEST/$generation.partial
 
 seal() { age --encrypt --recipients-file "$KEYS/recipients.txt" --output "$work/$1"; }
 
-# For the alerts about late and failed backups. Neither file holds more than times and sizes. A problem
-# here must not turn a good backup into a failed one.
-report() {
-  local file=$GITEON_METRICS_DIR/backup-$GITEON_PROJECT-$1.prom
-  { mkdir -p "$GITEON_METRICS_DIR" && cat >"$file.new" && chmod 644 "$file.new" && mv -f "$file.new" "$file"; } ||
-    say "warning: could not write $file"
-}
-
 stopped=no
 complete=no
 finish() {

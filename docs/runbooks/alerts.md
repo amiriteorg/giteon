@@ -61,6 +61,7 @@ send alerts. The first call starts the clock, so don't make it before the timer 
 | `CertificateExpiring` | Less than 14 days left | Renewal has failed. In the lab, `lab.sh up` makes a new certificate. It leaves one from elsewhere alone. |
 | `BackupLate` | No backup from the last 26 hours, or none at all | Run `backup.sh` and read its output. Then look at the schedule. For an instance that no longer exists, delete its files in `.lab/metrics`. |
 | `BackupFailed` | The last run stopped with an error | Read its output. A second run may be enough. Check that the service is up again. |
+| `BackupNotCopied` | No backup from the last 26 hours has reached the other storage | Run `offsite.sh push` and read its output. Is the access key still valid? |
 | `NotReporting` | A source of data is gone for 5 minutes | Alerts that depend on it can't fire. Restart that service. |
 | `HeartbeatFailed` | The heartbeat service refuses the calls or can't be reached | Check `heartbeat_url` and `key`, then Alertmanager's log. |
 | `Watchdog` | Always active. It goes to the heartbeat service only | Nothing. If it stops, look at Alertmanager's log: an alert could not be delivered, or the monitoring is down. |

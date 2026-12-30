@@ -191,6 +191,19 @@ tests:
         alertname: BackupFailed
         exp_alerts: [{ exp_labels: { project: p, severity: critical }, exp_annotations: { summary: The last backup run failed } }]
 
+  - name: no copy off the server
+    interval: 1m
+    input_series:
+      - { series: 'giteon_backup_copied_data_as_of_timestamp_seconds{project="p"}', values: "0x3000" }
+      - { series: 'giteon_backup_data_as_of_timestamp_seconds{project="p"}', values: "0x3000" }
+    alert_rule_test:
+      - { eval_time: 26h, alertname: BackupNotCopied }
+      - eval_time: 26h2m
+        alertname: BackupNotCopied
+        exp_alerts:
+          - exp_labels: { project: p, severity: critical }
+            exp_annotations: { summary: No backup from the last 26 hours has a copy off this server }
+
   - name: a source that stops reporting
     interval: 15s
     input_series:

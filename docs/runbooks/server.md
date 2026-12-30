@@ -14,6 +14,7 @@ Every run needs the owner's approval, and so does opening the ports.
    | File | Content |
    |---|---|
    | `backup-keys/` | The keys from step 2 |
+   | `offsite/rclone.conf` | The storage for copies of the backups; see [Backup and restore](backup-and-restore.md) |
    | `alerting/webhook_url`, `heartbeat_url`, `key` | See [Alerts](alerts.md) |
 
 2. Make the backup keys. Debian 13 has age 1.2, which can't use the kind that age 1.4 makes by default, so the
@@ -26,8 +27,9 @@ Every run needs the owner's approval, and so does opening the ports.
    GITEON_BACKUP_KEYS_DIR=$PWD/backup-keys <repository>/infra/scripts/backup.sh keys   # adds the signing key
    ```
 
-3. **Keep a second copy of `backup-keys/age-identity.txt`,** in a password manager for example. Without it no
-   backup can be opened. The playbook never copies it to the server.
+3. **Keep a second copy of `backup-keys/age-identity.txt` and `allowed_signers`,** in a password manager for
+   example. Without the first, no backup can be opened, and the playbook never copies it to the server. The second
+   is not secret, but a restore needs it.
 4. Copy `infra/ansible/inventory.example.yml` to `inventory.yml` and fill it in.
 
 ## Install or update
@@ -46,7 +48,8 @@ On the server, `giteon <script>` runs a script from `infra/scripts` with the ser
 giteon lab status
 giteon lab alert              # a test alert, by email
 giteon lab admin yourname     # prints a one-time password; people only
-systemctl start giteon-backup # also runs every day at 03:30
+systemctl start giteon-backup # backup and copy; also runs every day at 03:30
+giteon offsite list           # the backups that have a copy off the server
 ```
 
 After a restart of the server, `giteon.service` brings everything up again, also if a backup was interrupted.
@@ -58,7 +61,7 @@ can open.
 
 - The certificate comes from a private authority until the domain points here. It lasts 60 days, and only a run
   of the playbook, or `giteon lab up`, replaces it. An alert comes 14 days before it ends.
-- Backups stay on the server and are never deleted ([ADR 0003](../adr/0003-backup-format.md)).
+- Backups on the server itself are never deleted ([ADR 0003](../adr/0003-backup-format.md)).
 - Debian's updates install themselves, Docker's don't: `apt upgrade` does that. A new major version of Docker
   restarts the containers.
 - HTTP/3 doesn't work through Tailscale, because Traefik's first packets are larger than its limit of 1280 bytes.

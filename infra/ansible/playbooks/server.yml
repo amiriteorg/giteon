@@ -80,7 +80,7 @@
 
     - name: Install tools
       ansible.builtin.apt:
-        name: [age, ca-certificates, git, jq, openssh-client, openssl, python3-debian]
+        name: [age, ca-certificates, git, jq, openssh-client, openssl, python3-debian, rclone]
         update_cache: true
     - name: Get Docker's key
       ansible.builtin.get_url:
@@ -121,6 +121,7 @@
         - { path: /etc/giteon, mode: "0755" }
         - { path: "{{ state }}", mode: "0700" }
         - { path: "{{ state }}/backup-keys", mode: "0700" }
+        - { path: "{{ state }}/offsite", mode: "0700" }
         - { path: "{{ state }}/monitoring", mode: "0755" }
         - { path: "{{ state }}/monitoring/alerting", mode: "0755" }
       loop_control: { label: "{{ item.path }}" }
@@ -130,12 +131,13 @@
         dest: /etc/giteon/giteon.env
         mode: "0644"
     # The key that opens the backups is not among them. It must never be on this server.
-    - name: Copy the backup keys and where alerts go
+    - name: Copy the keys, and where backups and alerts go
       ansible.builtin.copy: { src: "{{ giteon_private_dir }}/{{ item.file }}", dest: "{{ state }}/{{ item.to }}", mode: "{{ item.mode }}" }
       loop:
         - { file: backup-keys/recipients.txt, to: backup-keys/, mode: "0600" }
         - { file: backup-keys/allowed_signers, to: backup-keys/, mode: "0600" }
         - { file: backup-keys/signing_key, to: backup-keys/, mode: "0600" }
+        - { file: offsite/rclone.conf, to: offsite/, mode: "0600" }
         # Read by a container with its own user. The folder above them is closed.
         - { file: alerting/webhook_url, to: monitoring/alerting/, mode: "0644" }
         - { file: alerting/heartbeat_url, to: monitoring/alerting/, mode: "0644" }
@@ -184,6 +186,7 @@
             [Service]
             Type=oneshot
             ExecStart=/usr/local/sbin/giteon backup
+            ExecStart=/usr/local/sbin/giteon offsite push
             # When the server shuts down, the script gets the time to start the service again.
             KillMode=mixed
             TimeoutStopSec=5min

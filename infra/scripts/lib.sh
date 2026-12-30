@@ -88,6 +88,14 @@ sha256() {
 
 random_hex() { openssl rand -hex "$1"; }
 
+# For the alerts about late and failed backups. None of the files holds more than times and sizes. A problem
+# here must not turn a good backup into a failed one.
+report() {
+  local file=$GITEON_METRICS_DIR/backup-$GITEON_PROJECT-$1.prom
+  { mkdir -p "$GITEON_METRICS_DIR" && cat >"$file.new" && chmod 644 "$file.new" && mv -f "$file.new" "$file"; } ||
+    say "warning: could not write $file"
+}
+
 # --- What a backup records and a restore has to reproduce -------------------------------------------
 
 # Every branch, tag and HEAD in every repository, every LFS object with its real hash, and one hash per

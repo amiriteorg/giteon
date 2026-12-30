@@ -74,6 +74,14 @@ func TestBackupAndRestore(t *testing.T) {
 	// Written after the backup, so it must not be in the restored copy.
 	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": "too late"}, http.StatusCreated, nil)
 
+	// Everything below uses the copy that has been in the other storage and back.
+	storage := offsite(t, filepath.Join(state, "storage"))
+	out, err = script([]string{backups, storage}, "offsite.sh", "push")
+	must(t, out, err)
+	out, err = script([]string{storage}, "offsite.sh", "fetch", filepath.Base(backup), filepath.Join(state, "fetched"))
+	must(t, out, err)
+	backup = filepath.Join(state, "fetched", filepath.Base(backup))
+
 	t.Run("nothing readable is stored", func(t *testing.T) {
 		entries, err := os.ReadDir(backup)
 		if err != nil {
@@ -485,4 +493,88 @@ func TestBackupNeedsStoppedWriters(t *testing.T) {
 		status, _ := env.do(t, nil, "GET", "/api/healthz", nil)
 		return status == http.StatusOK
 	})
+}
+
+// offsite makes a folder stand in for the storage off the host, and returns the setting for it. That the real
+// storage refuses to change or delete anything has to be tested there.
+func offsite(t *testing.T, dir string) string {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "rclone.conf")
+	write(t, config, "[offsite]\ntype = alias\nremote = "+dir+"\n")
+	return "GITEON_OFFSITE_CONFIG=" + config
+}
+
+// GIT-013: only finished backups are copied, none is replaced, and success is reported only if the copy is complete.
+func TestOffsiteCopy(t *testing.T) {
+	dir := t.TempDir()
+	backups, storage, metrics := filepath.Join(dir, "backups"), filepath.Join(dir, "storage"), filepath.Join(dir, "metrics")
+	settings := []string{"GITEON_BACKUP_DIR=" + backups, "GITEON_METRICS_DIR=" + metrics, offsite(t, storage)}
+	script := func(args ...string) (string, error) {
+		return run(t, env.root, settings, filepath.Join(env.root, "infra/scripts/offsite.sh"), args...)
+	}
+	generation := func(name, asOf string) string {
+		if err := os.MkdirAll(filepath.Join(backups, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		write(t, filepath.Join(backups, name, "manifest.json"), `{"data_as_of": "`+asOf+`"}`)
+		write(t, filepath.Join(backups, name, "data.age"), "data of "+name)
+		return name
+	}
+	reported := func(want string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(metrics, "backup-"+env.project+"-last-copy.prom"))
+		if line := `giteon_backup_copied_data_as_of_timestamp_seconds{project="` + env.project + `"} ` + want + "\n"; err != nil || string(b) != line {
+			t.Errorf("reported %q (%v), want %q", b, err, line)
+		}
+	}
+	there := func(path string) bool {
+		_, err := os.Stat(filepath.Join(storage, path))
+		return err == nil
+	}
+
+	unfinished := generation("20261230T040000Z-ffffff.partial", "2026-12-30T04:00:00Z")
+	if out, err := script("push"); err == nil || !strings.Contains(out, "there is no backup") {
+		t.Errorf("without a finished backup: err = %v: %s", err, out)
+	}
+	reported("0")
+
+	first := generation("20261228T033000Z-aaaaaa", "2026-12-28T03:30:00Z")
+	second := generation("20261229T033000Z-bbbbbb", "2026-12-29T03:30:00Z")
+	expired := generation("20261101T033000Z-cccccc", "2026-11-01T03:30:00Z")
+	for _, name := range []string{"manifest.json", "data.age"} {
+		old := time.Now().Add(-60 * 24 * time.Hour)
+		if err := os.Chtimes(filepath.Join(backups, expired, name), old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 2 { // the second time there is nothing left to do
+		out, err := script("push")
+		must(t, out, err)
+	}
+	reported("1798515000") // 2026-12-29 03:30 UTC
+	for path, want := range map[string]bool{first + "/data.age": true, second + "/data.age": true, expired: false, unfinished: false} {
+		if there(path) != want {
+			t.Errorf("%s is there = %v, want %v", path, !want, want)
+		}
+	}
+
+	// A file that was changed on this host must not replace the good copy.
+	generation("20261230T033000Z-dddddd", "2026-12-30T03:30:00Z")
+	write(t, filepath.Join(backups, first, "data.age"), "changed afterwards")
+	if out, err := script("push"); err == nil || !strings.Contains(out, "immutable file modified") {
+		t.Errorf("after a change: err = %v: %s", err, out)
+	}
+	reported("1798515000")
+
+	out, err := script("fetch", first, filepath.Join(dir, "fetched"))
+	must(t, out, err)
+	if b, err := os.ReadFile(filepath.Join(dir, "fetched", first, "data.age")); err != nil || string(b) != "data of "+first {
+		t.Errorf("fetched %q (%v), want the original", b, err)
+	}
+	if out, err := script("fetch", "20260101T000000Z-eeeeee", filepath.Join(dir, "fetched")); err == nil || !strings.Contains(out, "there is no 2026") {
+		t.Errorf("a backup that doesn't exist: err = %v: %s", err, out)
+	}
+	if out, err := script("list"); err != nil || strings.Fields(out)[0] != first+"/" {
+		t.Errorf("list: %v: %s", err, out)
+	}
 }
