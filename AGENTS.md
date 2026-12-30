@@ -5,7 +5,7 @@ package (GIT-nnn) at a time.
 
 ## Commands
 
-- `make check` before every commit.
+- `make check` before every commit. It needs a running Docker.
 - `make lab-up`, then `make lab-test`, for anything under `infra/`, `tests/lab/` or `cmd/giteond`.
 - `make ghic-lock` after a change to `protocol/ghic/v1alpha1/`.
 
@@ -33,4 +33,5 @@ package (GIT-nnn) at a time.
 - Protected branches need the merge allowlist, and every merge must send `head_commit_id` (ADR 0001).
 - Traefik limits a whole request to 60 seconds unless told otherwise (ADR 0002).
 - `set -e` does not apply inside `$(...)` in bash. Chain steps with `&&`.
-- The lab VM mounts only this repository, so files for containers must be inside it.
+- The lab VM mounts only this repository, so files for containers must be inside it. It can miss a path that was
+  deleted and made again for a second, so use a new folder each time.
