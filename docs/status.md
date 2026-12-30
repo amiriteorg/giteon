@@ -54,6 +54,8 @@ By hand, so nothing repeats these checks:
   were identical. The forge was nearly empty.
 - The copy of that backup in the other storage could not be overwritten or deleted with the server's key, and a
   restore from there alone was identical too ([details](adr/0003-backup-format.md)).
+- An update from the version without signing in, after a backup: it made Giteon's account and registration by itself, and
+  everything was healthy after three minutes. Nobody has signed in there yet.
 - With Alertmanager stopped, the email about its silence came after 15 minutes, and another when it was back.
 
 ## Not verified
