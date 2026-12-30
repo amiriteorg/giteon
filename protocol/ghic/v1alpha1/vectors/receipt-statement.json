@@ -1,0 +1,646 @@
+{
+  "schema": "receipt-statement",
+  "valid": [
+    {
+      "name": "passed",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "failed",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "failed",
+          "tests": {
+            "passed": 12,
+            "failed": 2,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "no image",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": null,
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "passed with failing tests",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 1,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "no commit",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "secret value",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "A",
+              "version": "1",
+              "value": "x"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "no attempt",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "other predicate",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "https://slsa.dev/provenance/v1",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "no subject",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "no project",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "environment": "preview"
+        }
+      }
+    },
+    {
+      "name": "no environment",
+      "value": {
+        "_type": "https://in-toto.io/Statement/v1",
+        "subject": [
+          {
+            "name": "app",
+            "digest": {
+              "sha256": "abababababababababababababababababababababababababababababababab"
+            }
+          }
+        ],
+        "predicateType": "urn:ghic:v1alpha1:build-receipt",
+        "predicate": {
+          "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+          "connection_id": "00000001-0000-4000-8000-000000000001",
+          "request_id": "00000002-0000-4000-8000-000000000002",
+          "build_id": "00000008-0000-4000-8000-000000000008",
+          "attempt_id": "00000009-0000-4000-8000-000000000009",
+          "source": {
+            "instance_id": "00000003-0000-4000-8000-000000000003",
+            "repo_id": "00000004-0000-4000-8000-000000000004",
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "lock_digests": [
+            "sha256:abababababababababababababababababababababababababababababababab"
+          ],
+          "policy_revision": "2026-12-30.1",
+          "profile": "oci-linux-amd64",
+          "trust_class": "approved_branch",
+          "outcome": "passed",
+          "tests": {
+            "passed": 12,
+            "failed": 0,
+            "skipped": 1
+          },
+          "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "evidence_digests": [],
+          "config_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "secret_refs": [
+            {
+              "name": "NPM_READ_TOKEN",
+              "version": "3"
+            }
+          ],
+          "started_at": "2026-12-30T12:00:00Z",
+          "finished_at": "2026-12-30T12:04:10Z",
+          "usage": {
+            "cpu_seconds": 410,
+            "peak_memory_mib": 2048,
+            "egress_bytes": 1048576
+          },
+          "project_id": "00000006-0000-4000-8000-000000000006"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# Overlay for a restored copy: no published ports and no route out, so it cannot deliver webhooks,
+# push to mirrors or be mistaken for the real instance.
+services:
+  forgejo:
+    ports: !reset []
+
+networks:
+  edge:
+    internal: true

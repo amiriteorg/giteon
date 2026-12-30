@@ -1,0 +1,136 @@
+# Served by Hostile, called by Giteon. Paths are relative to the configured base URL.
+# Promotion and rollback are missing on purpose: they belong to Hostile's own operators, and no GHIC
+# scope grants them.
+openapi: 3.1.0
+info: { title: GHIC v1alpha1 - Hostile side, version: v1alpha1 }
+servers: [{ url: /, description: The base URL configured for the connection }]
+security: [{ service: [] }]
+paths:
+  /v1/integration/capabilities:
+    get:
+      operationId: getHostileCapabilities
+      summary: What Hostile supports
+      x-ghic-scope: capabilities:read
+      responses:
+        "200": { description: Capabilities, content: { application/json: { schema: { $ref: ../schemas/capabilities.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/builds:
+    post:
+      operationId: createBuild
+      summary: Build one commit
+      x-ghic-scope: builds:write
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/build-request.schema.json } } } }
+      responses:
+        "202": { description: "Admitted, or the same build again for a repeated request", content: { application/json: { schema: { $ref: ../schemas/build.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/builds/{id}:
+    get:
+      operationId: getBuild
+      summary: Read a build
+      x-ghic-scope: builds:read
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Current state, content: { application/json: { schema: { $ref: ../schemas/build.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/builds/{id}/cancel:
+    post:
+      operationId: cancelBuild
+      summary: Cancel a build
+      x-ghic-scope: builds:write
+      description: Asks for cancellation. A build that already ended is returned unchanged.
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/IdempotencyKey" }]
+      responses:
+        "202": { description: Current state, content: { application/json: { schema: { $ref: ../schemas/build.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/builds/{id}/events:
+    get:
+      operationId: streamBuildEvents
+      summary: Follow a build
+      x-ghic-scope: builds:read
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/LastEventId" }]
+      responses:
+        "200": { $ref: "#/components/responses/EventStream" }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/builds/{id}/logs:
+    get:
+      operationId: readBuildLog
+      summary: Read part of a build's log
+      x-ghic-scope: logs:read
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: cursor, in: query, required: false, description: "next from the previous part. Not a credential.", schema: { type: string, pattern: "^[A-Za-z0-9_-]{1,256}$" } }
+      responses:
+        "200": { description: One part, content: { application/json: { schema: { $ref: ../schemas/build-log.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/previews:
+    post:
+      operationId: createPreview
+      summary: Create a preview
+      x-ghic-scope: previews:write
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/preview-request.schema.json } } } }
+      responses:
+        "202": { description: Accepted, content: { application/json: { schema: { $ref: ../schemas/preview.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/previews/{id}:
+    get:
+      operationId: getPreview
+      summary: Read a preview
+      x-ghic-scope: previews:read
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Current state, content: { application/json: { schema: { $ref: ../schemas/preview.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/releases/{id}:
+    get:
+      operationId: getRelease
+      summary: Read a release
+      x-ghic-scope: deployments:read
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Release, content: { application/json: { schema: { $ref: ../schemas/release.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/deployments:
+    post:
+      operationId: requestDeployment
+      summary: Propose a deployment
+      x-ghic-scope: deployments:request
+      description: Creates a candidate. Approval and promotion happen in Hostile.
+      parameters: [{ $ref: "#/components/parameters/IdempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/deployment-request.schema.json } } } }
+      responses:
+        "202": { description: Accepted, content: { application/json: { schema: { $ref: ../schemas/deployment.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/deployments/{id}:
+    get:
+      operationId: getDeployment
+      summary: Read a deployment
+      x-ghic-scope: deployments:read
+      parameters: [{ $ref: "#/components/parameters/Id" }]
+      responses:
+        "200": { description: Current state, content: { application/json: { schema: { $ref: ../schemas/deployment.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /v1/deployments/{id}/events:
+    get:
+      operationId: streamDeploymentEvents
+      summary: Follow a deployment
+      x-ghic-scope: deployments:read
+      parameters: [{ $ref: "#/components/parameters/Id" }, { $ref: "#/components/parameters/LastEventId" }]
+      responses:
+        "200": { $ref: "#/components/responses/EventStream" }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    service: { type: http, scheme: bearer, bearerFormat: JWT, description: Claims in service-token.schema.json. Never accepted as TLS early data. }
+  parameters:
+    Id: { name: id, in: path, required: true, schema: { $ref: "../schemas/common.schema.json#/$defs/uuid" } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: true, description: Equal to request_id where the body has one., schema: { $ref: "../schemas/common.schema.json#/$defs/uuid" } }
+    LastEventId: { name: Last-Event-ID, in: header, required: false, description: "Resume after this revision.", schema: { type: string, pattern: "^[0-9]{1,16}$" } }
+  responses:
+    EventStream:
+      description: "Server-sent events. id is the revision, data is one status event."
+      content: { text/event-stream: { schema: { type: string } } }
+    Error:
+      description: "See the table in the README. 404 also hides resources the caller may not see."
+      content: { application/json: { schema: { $ref: ../schemas/error.schema.json } } }

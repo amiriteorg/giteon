@@ -1,0 +1,79 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Error",
+  "description": "Every error response. The message is safe to show and never holds secrets, private names or a peer's raw error.",
+  "type": "object",
+  "properties": {
+    "error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "enum": [
+            "unauthenticated",
+            "forbidden",
+            "not_found",
+            "idempotency_conflict",
+            "stale_generation",
+            "unsupported_contract",
+            "unsupported_feature",
+            "invalid_request",
+            "request_too_large",
+            "rate_limited",
+            "unavailable",
+            "source_too_large",
+            "internal"
+          ]
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "correlation_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "retry_after_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600
+        },
+        "current_generation": {
+          "description": "Only with stale_generation: the value to use in a new request.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "correlation_id"
+      ],
+      "if": {
+        "properties": {
+          "code": {
+            "const": "stale_generation"
+          }
+        },
+        "required": [
+          "code"
+        ]
+      },
+      "then": {
+        "required": [
+          "current_generation"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "current_generation"
+          ]
+        }
+      }
+    }
+  },
+  "required": [
+    "error"
+  ],
+  "additionalProperties": false
+}

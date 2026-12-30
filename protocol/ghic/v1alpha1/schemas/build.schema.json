@@ -1,0 +1,130 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Build",
+  "description": "The authoritative state of one build. Readers ignore fields they do not know.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "build_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "connection_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "attempt_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "state": {
+      "$ref": "common.schema.json#/$defs/build_state"
+    },
+    "revision": {
+      "$ref": "common.schema.json#/$defs/revision"
+    },
+    "status_path": {
+      "$ref": "common.schema.json#/$defs/path"
+    },
+    "source": {
+      "$ref": "common.schema.json#/$defs/source"
+    },
+    "trust_class": {
+      "$ref": "common.schema.json#/$defs/trust_class"
+    },
+    "limits": {
+      "$ref": "common.schema.json#/$defs/limits"
+    },
+    "artifact_digest": {
+      "$ref": "common.schema.json#/$defs/digest"
+    },
+    "receipt": {
+      "$ref": "receipt-envelope.schema.json"
+    },
+    "failure": {
+      "$ref": "common.schema.json#/$defs/failure"
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "contract",
+    "build_id",
+    "request_id",
+    "connection_id",
+    "state",
+    "revision",
+    "status_path",
+    "source",
+    "limits",
+    "created_at",
+    "updated_at"
+  ],
+  "allOf": [
+    {
+      "$comment": "A build has not succeeded without evidence.",
+      "if": {
+        "properties": {
+          "state": {
+            "const": "succeeded"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "attempt_id",
+          "trust_class",
+          "receipt"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "running",
+              "verifying"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "attempt_id",
+          "trust_class"
+        ]
+      },
+      "$comment": "The source has been fetched, so the trust class is known."
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "failure"
+        ]
+      }
+    }
+  ]
+}

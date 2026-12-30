@@ -1,0 +1,148 @@
+{
+  "schema": "capabilities",
+  "valid": [
+    {
+      "name": "Hostile",
+      "value": {
+        "contracts": [
+          "ghic/v1alpha1"
+        ],
+        "installation_id": "00000007-0000-4000-8000-000000000007",
+        "max_request_bytes": 65536,
+        "profiles": [
+          "oci-linux-amd64"
+        ],
+        "features": [
+          "builds",
+          "previews",
+          "deployments",
+          "logs"
+        ],
+        "event_signatures": [
+          "standard-webhooks/v1"
+        ],
+        "receipt_formats": [
+          "in-toto+dsse/ed25519"
+        ]
+      }
+    },
+    {
+      "name": "Giteon",
+      "value": {
+        "contracts": [
+          "ghic/v1alpha1"
+        ],
+        "installation_id": "00000007-0000-4000-8000-000000000007",
+        "max_request_bytes": 65536,
+        "profiles": [],
+        "features": [
+          "source-snapshot"
+        ],
+        "event_signatures": [
+          "standard-webhooks/v1"
+        ],
+        "receipt_formats": [
+          "in-toto+dsse/ed25519"
+        ],
+        "max_snapshot_bytes": 536870912
+      }
+    },
+    {
+      "name": "a feature and a scheme from a later version",
+      "value": {
+        "contracts": [
+          "ghic/v1alpha1"
+        ],
+        "installation_id": "00000007-0000-4000-8000-000000000007",
+        "max_request_bytes": 65536,
+        "profiles": [
+          "oci-linux-amd64"
+        ],
+        "features": [
+          "builds",
+          "sandboxes"
+        ],
+        "event_signatures": [
+          "standard-webhooks/v1",
+          "standard-webhooks/v1a"
+        ],
+        "receipt_formats": [
+          "in-toto+dsse/ed25519"
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "no contract",
+      "value": {
+        "contracts": [],
+        "installation_id": "00000007-0000-4000-8000-000000000007",
+        "max_request_bytes": 65536,
+        "profiles": [
+          "oci-linux-amd64"
+        ],
+        "features": [
+          "builds",
+          "previews",
+          "deployments",
+          "source-snapshot"
+        ],
+        "event_signatures": [
+          "standard-webhooks/v1"
+        ],
+        "receipt_formats": [
+          "in-toto+dsse/ed25519"
+        ]
+      }
+    },
+    {
+      "name": "lacks the required signature scheme",
+      "value": {
+        "contracts": [
+          "ghic/v1alpha1"
+        ],
+        "installation_id": "00000007-0000-4000-8000-000000000007",
+        "max_request_bytes": 65536,
+        "profiles": [
+          "oci-linux-amd64"
+        ],
+        "features": [
+          "builds",
+          "previews",
+          "deployments",
+          "source-snapshot"
+        ],
+        "event_signatures": [
+          "home-made/v1"
+        ],
+        "receipt_formats": [
+          "in-toto+dsse/ed25519"
+        ]
+      }
+    },
+    {
+      "name": "lacks the required receipt format",
+      "value": {
+        "contracts": [
+          "ghic/v1alpha1"
+        ],
+        "installation_id": "00000007-0000-4000-8000-000000000007",
+        "max_request_bytes": 65536,
+        "profiles": [
+          "oci-linux-amd64"
+        ],
+        "features": [
+          "builds",
+          "previews",
+          "deployments",
+          "source-snapshot"
+        ],
+        "event_signatures": [
+          "standard-webhooks/v1"
+        ],
+        "receipt_formats": []
+      }
+    }
+  ]
+}

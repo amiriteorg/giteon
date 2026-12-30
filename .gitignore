@@ -1,0 +1,11 @@
+# Lab state: generated CA, secrets, backups, evidence. Never commit.
+/.lab/
+/bin/
+*.pem
+*.key
+.env
+.env.*
+!.env.example
+.DS_Store
+/infra/ansible/inventory.yml
+/infra/ansible/reports/

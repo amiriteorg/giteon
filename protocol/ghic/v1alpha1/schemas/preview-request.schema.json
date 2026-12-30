@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Preview request",
+  "description": "Giteon asks for a private, temporary preview of a build that succeeded.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "connection_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "project_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "build_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "artifact_digest": {
+      "$ref": "common.schema.json#/$defs/digest"
+    },
+    "ttl_seconds": {
+      "type": "integer",
+      "minimum": 300,
+      "maximum": 604800
+    }
+  },
+  "required": [
+    "contract",
+    "connection_id",
+    "request_id",
+    "project_id",
+    "build_id",
+    "artifact_digest",
+    "ttl_seconds"
+  ],
+  "additionalProperties": false
+}

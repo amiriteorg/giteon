@@ -1,0 +1,44 @@
+{
+  "schema": "preview-request",
+  "valid": [
+    {
+      "name": "ordinary",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "ttl_seconds": 3600
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "never expires",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "ttl_seconds": 0
+      }
+    },
+    {
+      "name": "asks to be public",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "ttl_seconds": 3600,
+        "public": true
+      }
+    }
+  ]
+}

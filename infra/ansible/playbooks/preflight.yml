@@ -1,0 +1,45 @@
+# GIT-000: read-only inventory of the hosts. It changes nothing on them and needs no root.
+#
+#   ansible-playbook -i infra/ansible/inventory.yml infra/ansible/playbooks/preflight.yml
+#
+# Reports go to infra/ansible/reports/, which Git ignores, because they describe a real network.
+- name: Record what each host has
+  hosts: all
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Run the read-only checks
+      ansible.builtin.raw: "{{ item.command }}"
+      loop:
+        - { name: system, command: "uname -a; . /etc/os-release && echo $PRETTY_NAME" }
+        - { name: cpu, command: "lscpu | grep -E 'Model name|^CPU\\(s\\)|Virtualization'" }
+        - { name: memory, command: "free -h" }
+        - { name: disks, command: "lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS" }
+        - { name: raid, command: "cat /proc/mdstat 2>/dev/null || echo none" }
+        - { name: space, command: "df -h -x tmpfs -x devtmpfs -x overlay" }
+        - { name: listeners, command: "ss -tlun" }
+        - { name: ports_80_443, command: "out=$(ss -tlunH '( sport = :80 or sport = :443 )') && echo \"${out:-free}\"" }
+        - { name: kvm, command: "test -e /dev/kvm && echo present || echo absent" }
+        - { name: clock, command: "timedatectl show -p NTPSynchronized -p Timezone" }
+        - { name: docker, command: "docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}' 2>/dev/null || echo 'not readable without root'" }
+        - { name: udp_buffers, command: "sysctl -n net.core.rmem_max net.core.wmem_max" }
+      loop_control: { label: "{{ item.name }}" }
+      register: checks
+      changed_when: false
+      failed_when: false
+
+    - name: Write the report on this machine
+      delegate_to: localhost
+      block:
+        - name: Create the report folder
+          ansible.builtin.file: { path: "{{ playbook_dir }}/../reports", state: directory, mode: "0700" }
+        - name: Save the report
+          ansible.builtin.copy:
+            dest: "{{ playbook_dir }}/../reports/{{ inventory_hostname }}.txt"
+            mode: "0600"
+            content: |
+              {% for c in checks.results %}
+              == {{ c.item.name }} (exit {{ c.rc | default('unreachable') }})
+              {{ c.stdout | default('') | trim }}
+
+              {% endfor %}

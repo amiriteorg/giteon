@@ -1,0 +1,164 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Status event",
+  "description": "Hostile tells Giteon that something changed. It is a hint with a signature: Giteon reads the resource before it acts on it.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "event_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "connection_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "issuer_instance_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "occurred_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "resource_type": {
+      "enum": [
+        "build",
+        "preview",
+        "deployment"
+      ]
+    },
+    "resource_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "revision": {
+      "$ref": "common.schema.json#/$defs/revision"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "workflow_run_id": {
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "repo_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "state": {
+      "type": "string"
+    },
+    "receipt_ref": {
+      "description": "SHA-256 of the receipt's DSSE payload.",
+      "anyOf": [
+        {
+          "$ref": "common.schema.json#/$defs/digest"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "contract",
+    "event_id",
+    "connection_id",
+    "issuer_instance_id",
+    "occurred_at",
+    "resource_type",
+    "resource_id",
+    "revision",
+    "request_id",
+    "workflow_run_id",
+    "repo_id",
+    "state",
+    "receipt_ref"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "resource_type": {
+            "const": "build"
+          }
+        },
+        "required": [
+          "resource_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "$ref": "common.schema.json#/$defs/build_state"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "resource_type": {
+            "const": "preview"
+          }
+        },
+        "required": [
+          "resource_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "$ref": "common.schema.json#/$defs/preview_state"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "resource_type": {
+            "const": "deployment"
+          }
+        },
+        "required": [
+          "resource_type"
+        ]
+      },
+      "then": {
+        "properties": {
+          "state": {
+            "$ref": "common.schema.json#/$defs/deployment_state"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "resource_type": {
+            "const": "build"
+          },
+          "state": {
+            "const": "succeeded"
+          }
+        },
+        "required": [
+          "resource_type",
+          "state"
+        ]
+      },
+      "then": {
+        "properties": {
+          "receipt_ref": {
+            "$ref": "common.schema.json#/$defs/digest"
+          }
+        }
+      }
+    }
+  ]
+}

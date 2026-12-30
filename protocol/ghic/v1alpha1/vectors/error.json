@@ -1,0 +1,78 @@
+{
+  "schema": "error",
+  "valid": [
+    {
+      "name": "ordinary",
+      "value": {
+        "error": {
+          "code": "idempotency_conflict",
+          "message": "This request id was already used for a different request.",
+          "correlation_id": "00000012-0000-4000-8000-000000000012"
+        }
+      }
+    },
+    {
+      "name": "stale generation",
+      "value": {
+        "error": {
+          "code": "stale_generation",
+          "message": "The environment has changed.",
+          "correlation_id": "00000012-0000-4000-8000-000000000012",
+          "current_generation": 4
+        }
+      }
+    },
+    {
+      "name": "server fault",
+      "value": {
+        "error": {
+          "code": "internal",
+          "message": "This request id was already used for a different request.",
+          "correlation_id": "00000012-0000-4000-8000-000000000012"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown code",
+      "value": {
+        "error": {
+          "code": "oops",
+          "message": "This request id was already used for a different request.",
+          "correlation_id": "00000012-0000-4000-8000-000000000012"
+        }
+      }
+    },
+    {
+      "name": "no correlation id",
+      "value": {
+        "error": {
+          "code": "idempotency_conflict",
+          "message": "This request id was already used for a different request."
+        }
+      }
+    },
+    {
+      "name": "stale without the current value",
+      "value": {
+        "error": {
+          "code": "stale_generation",
+          "message": "The environment has changed.",
+          "correlation_id": "00000012-0000-4000-8000-000000000012"
+        }
+      }
+    },
+    {
+      "name": "generation on another error",
+      "value": {
+        "error": {
+          "code": "idempotency_conflict",
+          "message": "This request id was already used for a different request.",
+          "correlation_id": "00000012-0000-4000-8000-000000000012",
+          "current_generation": 4
+        }
+      }
+    }
+  ]
+}

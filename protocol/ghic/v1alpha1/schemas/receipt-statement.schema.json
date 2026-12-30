@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Receipt statement",
+  "description": "What Hostile's signer observed about one build attempt. It proves who said it, not that the software is correct.",
+  "type": "object",
+  "properties": {
+    "_type": {
+      "const": "https://in-toto.io/Statement/v1"
+    },
+    "subject": {
+      "description": "The built image, or the source snapshot when the build makes no image.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255
+          },
+          "digest": {
+            "type": "object",
+            "properties": {
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            },
+            "required": [
+              "sha256"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "name",
+          "digest"
+        ],
+        "additionalProperties": false
+      },
+      "minItems": 1,
+      "maxItems": 16
+    },
+    "predicateType": {
+      "const": "urn:ghic:v1alpha1:build-receipt"
+    },
+    "predicate": {
+      "type": "object",
+      "properties": {
+        "issuer_instance_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "connection_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "request_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "build_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "attempt_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "environment": {
+          "$ref": "common.schema.json#/$defs/slug"
+        },
+        "source": {
+          "type": "object",
+          "properties": {
+            "instance_id": {
+              "$ref": "common.schema.json#/$defs/uuid"
+            },
+            "repo_id": {
+              "$ref": "common.schema.json#/$defs/uuid"
+            },
+            "object_format": {
+              "enum": [
+                "sha1",
+                "sha256"
+              ]
+            },
+            "oid": {
+              "type": "string",
+              "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+            },
+            "snapshot_digest": {
+              "$ref": "common.schema.json#/$defs/digest"
+            }
+          },
+          "required": [
+            "instance_id",
+            "repo_id",
+            "object_format",
+            "oid"
+          ],
+          "additionalProperties": false,
+          "oneOf": [
+            {
+              "properties": {
+                "object_format": {
+                  "const": "sha1"
+                },
+                "oid": {
+                  "minLength": 40,
+                  "maxLength": 40
+                }
+              }
+            },
+            {
+              "properties": {
+                "object_format": {
+                  "const": "sha256"
+                },
+                "oid": {
+                  "minLength": 64,
+                  "maxLength": 64
+                }
+              }
+            }
+          ]
+        },
+        "recipe_digest": {
+          "$ref": "common.schema.json#/$defs/digest"
+        },
+        "lock_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/digest"
+          },
+          "maxItems": 64,
+          "uniqueItems": true
+        },
+        "policy_revision": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        },
+        "profile": {
+          "$ref": "common.schema.json#/$defs/slug"
+        },
+        "trust_class": {
+          "$ref": "common.schema.json#/$defs/trust_class"
+        },
+        "outcome": {
+          "enum": [
+            "passed",
+            "failed"
+          ]
+        },
+        "tests": {
+          "type": "object",
+          "properties": {
+            "passed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "failed": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "skipped": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "passed",
+            "failed",
+            "skipped"
+          ],
+          "additionalProperties": false
+        },
+        "artifact_digest": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "evidence_digests": {
+          "type": "array",
+          "items": {
+            "$ref": "common.schema.json#/$defs/digest"
+          },
+          "maxItems": 64,
+          "uniqueItems": true
+        },
+        "config_digest": {
+          "$ref": "common.schema.json#/$defs/digest"
+        },
+        "secret_refs": {
+          "description": "Which secrets the build could read. Names and versions, never values.",
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_.-]{0,127}$"
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9._-]{1,64}$"
+              }
+            },
+            "required": [
+              "name",
+              "version"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "started_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "finished_at": {
+          "$ref": "common.schema.json#/$defs/timestamp"
+        },
+        "usage": {
+          "type": "object",
+          "properties": {
+            "cpu_seconds": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "peak_memory_mib": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "egress_bytes": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "required": [
+            "cpu_seconds",
+            "peak_memory_mib",
+            "egress_bytes"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "issuer_instance_id",
+        "connection_id",
+        "request_id",
+        "build_id",
+        "attempt_id",
+        "environment",
+        "project_id",
+        "source",
+        "recipe_digest",
+        "lock_digests",
+        "policy_revision",
+        "profile",
+        "trust_class",
+        "outcome",
+        "tests",
+        "artifact_digest",
+        "evidence_digests",
+        "config_digest",
+        "secret_refs",
+        "started_at",
+        "finished_at",
+        "usage"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "$comment": "A failing test cannot be reported as a pass.",
+          "if": {
+            "properties": {
+              "outcome": {
+                "const": "passed"
+              }
+            },
+            "required": [
+              "outcome"
+            ]
+          },
+          "then": {
+            "properties": {
+              "tests": {
+                "properties": {
+                  "failed": {
+                    "const": 0
+                  }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "_type",
+    "subject",
+    "predicateType",
+    "predicate"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,33 @@
+{
+  "schema": "release",
+  "valid": [
+    {
+      "name": "ordinary",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "created_at": "2026-12-30T12:00:00Z"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "no commit",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "created_at": "2026-12-30T12:00:00Z"
+      }
+    }
+  ]
+}

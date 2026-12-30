@@ -1,0 +1,190 @@
+//go:build lab
+
+package lab
+
+import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+)
+
+func itoa(n int) string { return strconv.Itoa(n) }
+
+// GIT-010: only the edge and Git SSH are published, on loopback, and the database not at all.
+func TestPublishedPorts(t *testing.T) {
+	want := map[string]map[string]bool{
+		"postgres": {}, "giteond": {},
+		"forgejo": {"2222/tcp=127.0.0.1:" + env.sshPort: true},
+		"traefik": {"8080/tcp=127.0.0.1:" + env.httpPort: true, "8443/tcp=127.0.0.1:" + env.httpsPort: true, "8443/udp=127.0.0.1:" + env.httpsPort: true},
+	}
+	for service, allowed := range want {
+		out, err := env.docker(t, "inspect", "--format", "{{json .NetworkSettings.Ports}}", env.container(service))
+		must(t, out, err)
+		var ports map[string][]struct{ HostIp, HostPort string }
+		if err := json.Unmarshal([]byte(out), &ports); err != nil {
+			t.Fatal(err)
+		}
+		found := 0
+		for port, bindings := range ports {
+			for _, b := range bindings {
+				found++
+				if key := port + "=" + b.HostIp + ":" + b.HostPort; !allowed[key] {
+					t.Errorf("%s publishes %s", service, key)
+				}
+			}
+		}
+		if found != len(allowed) {
+			t.Errorf("%s publishes %d ports, want %d", service, found, len(allowed))
+		}
+	}
+}
+
+// GIT-010: secrets stay in their files. They are not in the containers' settings, nor in the data
+// volume, nor in the logs.
+func TestSecretsStayInFiles(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "secrets", "*"))
+	if err != nil || len(files) < 7 {
+		t.Fatalf("found %d secret files (%v)", len(files), err)
+	}
+	places := map[string]string{}
+	for _, service := range []string{"postgres", "forgejo", "giteond", "traefik"} {
+		out, err := env.docker(t, "inspect", env.container(service))
+		places["docker inspect "+service] = must(t, out, err)
+		out, err = env.docker(t, "logs", env.container(service))
+		places["logs of "+service] = must(t, out, err)
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		secret := strings.TrimSpace(string(b))
+		for place, text := range places {
+			if strings.Contains(text, secret) {
+				t.Errorf("%s shows up in %s", filepath.Base(f), place)
+			}
+		}
+		if got := inDataVolume(t, f); got != "absent" {
+			t.Errorf("%s in the data volume: %s", filepath.Base(f), got)
+		}
+	}
+
+	// Control: the same search finds something that is there.
+	key, err := env.docker(t, "exec", env.container("forgejo"), "cat", "/var/lib/gitea/ssh/gitea.rsa.pub")
+	known := filepath.Join(t.TempDir(), "known")
+	if err := os.WriteFile(known, []byte(strings.Fields(must(t, key, err))[1]), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := inDataVolume(t, known); got != "present" {
+		t.Errorf("control: the search for a stored key says: %s", got)
+	}
+}
+
+// inDataVolume searches Forgejo's volume for the content of a file. grep reads it from standard input,
+// so a secret is never in an argument list. Only exit code 1 without any output means "absent".
+func inDataVolume(t *testing.T, file string) string {
+	t.Helper()
+	out, err := run(t, "", nil, "sh", "-c", "docker --context "+env.dockerContext+" exec -i "+env.container("forgejo")+
+		" grep -rqF -f - /var/lib/gitea < "+file)
+	var exit *exec.ExitError
+	switch {
+	case err == nil:
+		return "present"
+	case errors.As(err, &exit) && exit.ExitCode() == 1 && out == "":
+		return "absent"
+	default:
+		return "search failed: " + err.Error() + " " + out
+	}
+}
+
+// GIT-010: a variable meant for another Compose project can't redirect the lab's commands to it.
+func TestProjectNameIsFixed(t *testing.T) {
+	out, err := run(t, env.root, []string{"COMPOSE_PROJECT_NAME=someone-elses"}, filepath.Join(env.root, "infra/scripts/lab.sh"), "compose", "config")
+	if must(t, out, err); !strings.HasPrefix(out, "name: "+env.project+"\n") {
+		t.Errorf("the scripts act on %q", strings.SplitN(out, "\n", 2)[0])
+	}
+}
+
+// GIT-011: the edge certificate can be replaced, and the key of the authority that signed it is gone.
+func TestCertificateRenewal(t *testing.T) {
+	state := t.TempDir()
+	tls := filepath.Join(state, "tls")
+	fingerprint := func(host string) string {
+		out, err := run(t, env.root, []string{"GITEON_STATE_DIR=" + state, "GIT_HOST=" + host}, filepath.Join(env.root, "infra/scripts/lab.sh"), "init")
+		must(t, out, err)
+		out, err = run(t, tls, nil, "openssl", "verify", "-CAfile", "ca.crt", "-verify_hostname", host, "edge.crt")
+		must(t, out, err)
+		entries, err := os.ReadDir(tls)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		if got := strings.Join(names, " "); got != "ca.crt edge.crt edge.key" {
+			t.Errorf("the folder holds %s", got)
+		}
+		out, err = run(t, tls, nil, "openssl", "x509", "-in", "edge.crt", "-noout", "-fingerprint", "-sha256")
+		return must(t, out, err)
+	}
+	first := fingerprint("git.first.localhost")
+	if fingerprint("git.first.localhost") != first {
+		t.Error("a valid certificate was replaced")
+	}
+	if fingerprint("git.second.localhost") == first {
+		t.Error("the certificate was not replaced for a new name")
+	}
+}
+
+// GIT-010: each application role is unprivileged and can open only its own database.
+func TestDatabaseIsolation(t *testing.T) {
+	psql := func(user, db, query string) (string, error) {
+		script := `PGPASSWORD=$(cat /run/secrets/` + user + `_db_password) psql -h 127.0.0.1 -U ` + user + ` -d ` + db + ` -tAc "` + query + `"`
+		return env.docker(t, "exec", env.container("postgres"), "sh", "-c", script)
+	}
+	for user, foreign := range map[string]string{"forgejo": "giteon", "giteon": "forgejo"} {
+		out, err := psql(user, user, "select rolsuper or rolcreatedb or rolcreaterole or rolreplication or rolbypassrls from pg_roles where rolname = current_user")
+		if got := strings.TrimSpace(must(t, out, err)); got != "f" {
+			t.Errorf("%s has elevated rights: %q", user, got)
+		}
+		for _, db := range []string{foreign, "postgres", "template1"} {
+			if out, err := psql(user, db, "select 1"); err == nil || !strings.Contains(out, "permission denied for database") {
+				t.Errorf("%s opened database %s: %v %s", user, db, err, out)
+			}
+		}
+	}
+	out, err := env.docker(t, "exec", env.container("postgres"), "sh", "-c", "PGPASSWORD=wrong psql -h 127.0.0.1 -U giteon -d giteon -tAc 'select 1'")
+	if err == nil || !strings.Contains(out, "password authentication failed") {
+		t.Errorf("a wrong password was not refused: %v %s", err, out)
+	}
+}
+
+// GIT-010: data outlives the containers.
+func TestDataSurvivesRecreation(t *testing.T) {
+	alice := env.newUser(t, "alice")
+	repo, dir := env.newRepo(t, alice, "durable")
+	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": "still here"}, http.StatusCreated, nil)
+	head := strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD"))
+
+	script := filepath.Join(env.root, "infra/scripts/lab.sh")
+	for _, step := range []string{"down", "up"} {
+		out, err := run(t, env.root, nil, script, step)
+		must(t, out, err)
+	}
+
+	if refs := env.mustGit(t, alice, "", "ls-remote", env.httpsRemote(repo), "refs/heads/main"); !strings.HasPrefix(refs, head) {
+		t.Errorf("main = %q, want %s", refs, head)
+	}
+	var issues []struct{ Title string }
+	env.api(t, alice, "GET", "/repos/"+repo+"/issues", nil, http.StatusOK, &issues)
+	if len(issues) != 1 || issues[0].Title != "still here" {
+		t.Errorf("issues = %+v", issues)
+	}
+}

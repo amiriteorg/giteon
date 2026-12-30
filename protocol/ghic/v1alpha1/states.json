@@ -1,0 +1,90 @@
+{
+  "$comment": "Allowed moves between states. A terminal state has none. 'unknown' is never sent: it is what a reader shows when it cannot reach the owner.",
+  "build": {
+    "admitted": [
+      "queued",
+      "cancel_requested",
+      "cancelled",
+      "expired",
+      "failed"
+    ],
+    "queued": [
+      "running",
+      "cancel_requested",
+      "cancelled",
+      "expired",
+      "failed"
+    ],
+    "running": [
+      "verifying",
+      "cancel_requested",
+      "cancelled",
+      "expired",
+      "failed"
+    ],
+    "verifying": [
+      "succeeded",
+      "cancel_requested",
+      "cancelled",
+      "expired",
+      "failed"
+    ],
+    "cancel_requested": [
+      "cancelled",
+      "succeeded",
+      "failed",
+      "expired"
+    ],
+    "succeeded": [],
+    "failed": [],
+    "cancelled": [],
+    "expired": []
+  },
+  "preview": {
+    "pending": [
+      "healthy",
+      "unhealthy",
+      "expired",
+      "deleted"
+    ],
+    "healthy": [
+      "unhealthy",
+      "expired",
+      "deleted"
+    ],
+    "unhealthy": [
+      "healthy",
+      "expired",
+      "deleted"
+    ],
+    "expired": [
+      "deleted"
+    ],
+    "deleted": []
+  },
+  "deployment": {
+    "candidate": [
+      "verifying",
+      "failed"
+    ],
+    "verifying": [
+      "approval_required",
+      "failed"
+    ],
+    "approval_required": [
+      "deploying",
+      "failed"
+    ],
+    "deploying": [
+      "active",
+      "failed"
+    ],
+    "active": [
+      "superseded",
+      "rolled_back"
+    ],
+    "failed": [],
+    "rolled_back": [],
+    "superseded": []
+  }
+}

@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Preview",
+  "description": "A preview. The origin is a location, not a permission: Hostile checks access on every visit.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "preview_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "build_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "state": {
+      "$ref": "common.schema.json#/$defs/preview_state"
+    },
+    "revision": {
+      "$ref": "common.schema.json#/$defs/revision"
+    },
+    "origin": {
+      "description": "Scheme and host only. A path, query or user part could carry a credential.",
+      "type": "string",
+      "pattern": "^https://[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:[0-9]{1,5})?$"
+    },
+    "expires_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "created_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    },
+    "updated_at": {
+      "$ref": "common.schema.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "contract",
+    "preview_id",
+    "request_id",
+    "build_id",
+    "state",
+    "revision",
+    "expires_at",
+    "created_at",
+    "updated_at"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "healthy"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "origin"
+        ]
+      }
+    }
+  ]
+}

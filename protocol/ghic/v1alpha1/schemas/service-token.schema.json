@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Service token claims",
+  "description": "Claims of the JWT each side presents. Header: alg EdDSA or ES256, typ at+jwt, and a kid. One token serves one connection and one audience.",
+  "type": "object",
+  "properties": {
+    "iss": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "sub": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "aud": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "connection_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "iat": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "exp": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "jti": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "scope": {
+      "description": "Space-separated.",
+      "type": "string",
+      "pattern": "^(capabilities:read|builds:write|builds:read|logs:read|previews:write|previews:read|deployments:request|deployments:read|source:redeem|events:write)( (capabilities:read|builds:write|builds:read|logs:read|previews:write|previews:read|deployments:request|deployments:read|source:redeem|events:write))*$"
+    }
+  },
+  "required": [
+    "iss",
+    "sub",
+    "aud",
+    "connection_id",
+    "iat",
+    "exp",
+    "jti",
+    "scope"
+  ],
+  "additionalProperties": false
+}

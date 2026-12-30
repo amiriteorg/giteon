@@ -1,0 +1,134 @@
+{
+  "$comment": "The phrases are the HMAC keys, as UTF-8 bytes. Real connections use at least 32 random bytes.",
+  "phrase": "test phrase for GHIC vectors, not for real use, number 1",
+  "previous_phrase": "test phrase for GHIC vectors, not for real use, number 0",
+  "tolerance_seconds": 300,
+  "cases": [
+    {
+      "name": "ordinary",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": true
+    },
+    {
+      "name": "late but within tolerance",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632300,
+      "accept": true
+    },
+    {
+      "name": "replayed later",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632301,
+      "accept": false
+    },
+    {
+      "name": "from the future",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798631699,
+      "accept": false
+    },
+    {
+      "name": "one changed byte",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":7,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "same meaning, other bytes",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\", \"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "other id",
+      "id": "0000000b-0000-4000-8000-00000000000b",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "other timestamp",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632001",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "signed with both keys during a change",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,vzdxMS7Tnwynk/uImf71/1/IgfNE7HflyLnUJ0c1C40= v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": true
+    },
+    {
+      "name": "signed with a stranger's key",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,kbDgcF+Xd8S8lj1uMWhExEOS7JhRJr6HurW+wUyjRoA=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "previous key after the change",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,vzdxMS7Tnwynk/uImf71/1/IgfNE7HflyLnUJ0c1C40=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "unknown version only",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v2,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "no signature",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "",
+      "now": 1798632005,
+      "accept": false
+    },
+    {
+      "name": "timestamp is not a number",
+      "id": "0000000a-0000-4000-8000-00000000000a",
+      "timestamp": "1798632000x",
+      "body": "{\"contract\":\"ghic/v1alpha1\",\"event_id\":\"0000000a-0000-4000-8000-00000000000a\",\"connection_id\":\"00000001-0000-4000-8000-000000000001\",\"issuer_instance_id\":\"00000007-0000-4000-8000-000000000007\",\"occurred_at\":\"2026-12-30T12:00:00Z\",\"resource_type\":\"build\",\"resource_id\":\"00000008-0000-4000-8000-000000000008\",\"revision\":6,\"request_id\":\"00000002-0000-4000-8000-000000000002\",\"workflow_run_id\":\"00000005-0000-4000-8000-000000000005\",\"repo_id\":\"00000004-0000-4000-8000-000000000004\",\"state\":\"succeeded\",\"receipt_ref\":\"sha256:7562e45fda08da5c53ae7196d375e1a38ddd35a41de3f34a48ca3d39d4a685cb\"}",
+      "signature": "v1,9kZ0cCOxkVDcG0L5aBIcTVVAMQoJjj9hBwthvh7aG94=",
+      "now": 1798632005,
+      "accept": false
+    }
+  ]
+}

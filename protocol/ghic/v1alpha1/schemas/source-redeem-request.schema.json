@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Source grant redemption",
+  "description": "Hostile exchanges a grant for the source of one accepted build attempt.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "project_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "build_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "attempt_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "source": {
+      "$ref": "common.schema.json#/$defs/source"
+    },
+    "accept": {
+      "description": "In order of preference.",
+      "type": "array",
+      "items": {
+        "enum": [
+          "snapshot",
+          "git"
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 2,
+      "uniqueItems": true
+    }
+  },
+  "required": [
+    "contract",
+    "request_id",
+    "project_id",
+    "build_id",
+    "attempt_id",
+    "source",
+    "accept"
+  ],
+  "additionalProperties": false
+}

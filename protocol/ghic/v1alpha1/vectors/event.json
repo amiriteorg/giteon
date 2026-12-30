@@ -1,0 +1,188 @@
+{
+  "schema": "event",
+  "valid": [
+    {
+      "name": "build succeeded",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "succeeded",
+        "receipt_ref": "sha256:5009f6c938b4684a64eb777a6a5c394939ad5b2f9ccfb08a792785a3b6602cf2"
+      }
+    },
+    {
+      "name": "build running",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 3,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "running",
+        "receipt_ref": null
+      }
+    },
+    {
+      "name": "deployment",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "deployment",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": null,
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "active",
+        "receipt_ref": null
+      }
+    },
+    {
+      "name": "deployment replaced by a newer one",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "deployment",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": null,
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "superseded",
+        "receipt_ref": null
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "success without a receipt",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "succeeded",
+        "receipt_ref": null
+      }
+    },
+    {
+      "name": "state of another resource",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "active",
+        "receipt_ref": "sha256:5009f6c938b4684a64eb777a6a5c394939ad5b2f9ccfb08a792785a3b6602cf2"
+      }
+    },
+    {
+      "name": "log text",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "succeeded",
+        "receipt_ref": "sha256:5009f6c938b4684a64eb777a6a5c394939ad5b2f9ccfb08a792785a3b6602cf2",
+        "log": "npm ERR! token=abc"
+      }
+    },
+    {
+      "name": "asks for a merge",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "succeeded",
+        "receipt_ref": "sha256:5009f6c938b4684a64eb777a6a5c394939ad5b2f9ccfb08a792785a3b6602cf2",
+        "action": "merge"
+      }
+    },
+    {
+      "name": "no revision",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "succeeded",
+        "receipt_ref": "sha256:5009f6c938b4684a64eb777a6a5c394939ad5b2f9ccfb08a792785a3b6602cf2"
+      }
+    },
+    {
+      "name": "reader-side state",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "event_id": "0000000a-0000-4000-8000-00000000000a",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "issuer_instance_id": "00000007-0000-4000-8000-000000000007",
+        "occurred_at": "2026-12-30T12:00:00Z",
+        "resource_type": "build",
+        "resource_id": "00000008-0000-4000-8000-000000000008",
+        "revision": 6,
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+        "repo_id": "00000004-0000-4000-8000-000000000004",
+        "state": "unknown",
+        "receipt_ref": "sha256:5009f6c938b4684a64eb777a6a5c394939ad5b2f9ccfb08a792785a3b6602cf2"
+      }
+    }
+  ]
+}

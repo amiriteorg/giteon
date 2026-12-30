@@ -1,0 +1,62 @@
+# Served by Giteon, called by Hostile. Paths are relative to the configured base URL.
+openapi: 3.1.0
+info: { title: GHIC v1alpha1 - Giteon side, version: v1alpha1 }
+servers: [{ url: /, description: The base URL configured for the connection }]
+security: [{ service: [] }]
+paths:
+  /api/v1/integration/capabilities:
+    get:
+      operationId: getGiteonCapabilities
+      summary: What Giteon supports
+      x-ghic-scope: capabilities:read
+      responses:
+        "200": { description: Capabilities, content: { application/json: { schema: { $ref: ../schemas/capabilities.schema.json } } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/integrations/hostile/connections/{id}/source-grants/{grant_id}/redeem:
+    post:
+      operationId: redeemSourceGrant
+      summary: Fetch the source of an accepted build
+      x-ghic-scope: source:redeem
+      description: >-
+        Checks the repository's access rules again and returns the source of the accepted build. The
+        same attempt may redeem again until the grant expires. Another attempt or commit is refused.
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: grant_id, in: path, required: true, schema: { $ref: "../schemas/common.schema.json#/$defs/grant_ref" } }
+        - { $ref: "#/components/parameters/IdempotencyKey" }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/source-redeem-request.schema.json } } } }
+      responses:
+        "200":
+          description: "The source, in the first accepted form this connection may have"
+          headers:
+            Content-Digest: { required: true, description: "RFC 9530, sha-256", schema: { type: string, pattern: "^sha-256=:[A-Za-z0-9+/]{43}=:$" } }
+            Ghic-Trust-Class: { required: true, description: How Giteon classifies this commit now, schema: { $ref: "../schemas/common.schema.json#/$defs/trust_class" } }
+            Cache-Control: { required: true, schema: { const: no-store } }
+          content:
+            application/x-git-packed-objects: { schema: { type: string, format: binary } }
+            application/json: { schema: { $ref: ../schemas/source-git-credential.schema.json } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/integrations/hostile/connections/{id}/events:
+    post:
+      operationId: deliverEvent
+      summary: Deliver a status event
+      x-ghic-scope: events:write
+      parameters:
+        - { $ref: "#/components/parameters/Id" }
+        - { name: webhook-id, in: header, required: true, description: Equal to event_id., schema: { $ref: "../schemas/common.schema.json#/$defs/uuid" } }
+        - { name: webhook-timestamp, in: header, required: true, description: Unix seconds of this delivery attempt., schema: { type: string, pattern: "^[0-9]{10}$" } }
+        - { name: webhook-signature, in: header, required: true, description: "One or more v1,<base64> separated by spaces.", schema: { type: string, maxLength: 512 } }
+      requestBody: { required: true, content: { application/json: { schema: { $ref: ../schemas/event.schema.json } } } }
+      responses:
+        "204": { description: "Stored, or already known with the same bytes" }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    service: { type: http, scheme: bearer, bearerFormat: JWT, description: Claims in service-token.schema.json. Never accepted as TLS early data. }
+  parameters:
+    Id: { name: id, in: path, required: true, description: The connection., schema: { $ref: "../schemas/common.schema.json#/$defs/uuid" } }
+    IdempotencyKey: { name: Idempotency-Key, in: header, required: true, description: Equal to attempt_id., schema: { $ref: "../schemas/common.schema.json#/$defs/uuid" } }
+  responses:
+    Error:
+      description: "See the table in the README. 404 also hides resources the caller may not see."
+      content: { application/json: { schema: { $ref: ../schemas/error.schema.json } } }

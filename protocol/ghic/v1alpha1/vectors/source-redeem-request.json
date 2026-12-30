@@ -1,0 +1,86 @@
+{
+  "schema": "source-redeem-request",
+  "valid": [
+    {
+      "name": "snapshot",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "accept": [
+          "snapshot"
+        ]
+      }
+    },
+    {
+      "name": "either form",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "accept": [
+          "snapshot",
+          "git"
+        ]
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "nothing acceptable",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "accept": []
+      }
+    },
+    {
+      "name": "no attempt",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "accept": [
+          "snapshot"
+        ]
+      }
+    },
+    {
+      "name": "no commit",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "accept": [
+          "snapshot"
+        ]
+      }
+    }
+  ]
+}

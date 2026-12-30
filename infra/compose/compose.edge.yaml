@@ -1,0 +1,82 @@
+# Standalone edge: HTTP/3, HTTP/2 and HTTP/1.1 on one port number.
+# Leave this file out when another ingress owns ports 80 and 443 on the address.
+services:
+  traefik:
+    image: ${TRAEFIK_IMAGE:?}
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 512
+    mem_limit: ${TRAEFIK_MEMORY:?}
+    depends_on:
+      forgejo: { condition: service_healthy }
+      giteond: { condition: service_healthy }
+    command:
+      - --global.checknewversion=false
+      - --global.sendanonymoususage=false
+      - --api=false
+      - --providers.file.directory=/etc/traefik/dynamic
+      - --providers.file.watch=false
+      - --entrypoints.web.address=:8080
+      - --entrypoints.web.http.redirections.entrypoint.to=:${HTTPS_PORT:?}
+      - --entrypoints.web.http.redirections.entrypoint.scheme=https
+      - --entrypoints.websecure.address=:8443
+      - --entrypoints.websecure.asdefault=true
+      - --entrypoints.websecure.http.tls=true
+      - --entrypoints.websecure.http3.advertisedport=${HTTPS_PORT:?}
+      - --entrypoints.websecure.http.maxheaderbytes=65536
+      # Drop headers such as X_Forwarded_For that imitate the ones the proxy sets itself.
+      - --entrypoints.web.http.aliasheadersstrategy=delete
+      - --entrypoints.websecure.http.aliasheadersstrategy=delete
+      # This bounds the whole request, body included. The default of 60s cuts off large pushes and
+      # LFS uploads on slow links.
+      - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=${EDGE_READ_TIMEOUT:-3600s}
+      - --entrypoints.websecure.transport.respondingtimeouts.idletimeout=180s
+      - --entrypoints.internal.address=:8082
+      - --ping=true
+      - --ping.entrypoint=internal
+      - --metrics.prometheus=true
+      - --metrics.prometheus.entrypoint=internal
+      - --log.level=INFO
+      # Protocol and timing only: paths name private repositories and queries can carry tokens.
+      - --accesslog=true
+      - --accesslog.format=json
+      - --accesslog.fields.defaultmode=drop
+      - --accesslog.fields.names.StartUTC=keep
+      - --accesslog.fields.names.Duration=keep
+      - --accesslog.fields.names.DownstreamStatus=keep
+      - --accesslog.fields.names.DownstreamContentSize=keep
+      - --accesslog.fields.names.RequestMethod=keep
+      - --accesslog.fields.names.RequestProtocol=keep
+      - --accesslog.fields.names.RouterName=keep
+      - --accesslog.fields.names.TLSVersion=keep
+      - --accesslog.fields.headers.defaultmode=drop
+    labels:
+      giteon.edge-cert: ${EDGE_CERT_SHA256:-none}
+    environment:
+      GITEON_HOST: ${GITEON_HOST:?}
+      GIT_HOST: ${GIT_HOST:?}
+    secrets: [edge_tls_cert, edge_tls_key]
+    volumes:
+      - ../config/traefik:/etc/traefik/dynamic:ro
+    networks:
+      edge:
+        ipv4_address: ${EDGE_PROXY_IP:?}
+    ports:
+      - "${BIND_ADDRESS:?}:${HTTP_PORT:?}:8080/tcp"
+      - "${BIND_ADDRESS:?}:${HTTPS_PORT:?}:8443/tcp"
+      - "${BIND_ADDRESS:?}:${HTTPS_PORT:?}:8443/udp"
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+    healthcheck:
+      test: [CMD, traefik, healthcheck, --ping=true, --ping.entrypoint=internal, --entrypoints.internal.address=:8082]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+secrets:
+  edge_tls_cert: { file: "${GITEON_TLS_DIR:?}/edge.crt" }
+  edge_tls_key: { file: "${GITEON_TLS_DIR:?}/edge.key" }

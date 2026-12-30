@@ -1,0 +1,47 @@
+SHELL := /bin/bash
+GITLEAKS ?= gitleaks
+SCRIPTS := $(wildcard infra/scripts/*.sh infra/config/postgres/*.sh protocol/ghic/*.sh)
+
+.PHONY: check fmt vet test scripts compose secrets audit lab-up lab-down lab-test ghic-lock
+
+check: fmt vet test scripts compose secrets
+
+fmt:
+	@out=$$(gofmt -l cmd internal tests); if [ -n "$$out" ]; then echo "run gofmt on:"; echo "$$out"; exit 1; fi
+
+vet:
+	go mod verify
+	go mod tidy -diff
+	go vet ./...
+	go vet -tags lab ./...
+
+test:
+	go test -race -count=1 ./...
+
+scripts:
+	shellcheck -x $(SCRIPTS)
+
+# Every image must be pinned by digest, and both layouts must be valid.
+compose:
+	@if grep -E '^[A-Z_]+_IMAGE=' infra/images.lock | grep -vE '@sha256:[0-9a-f]{64}$$'; then echo "not pinned by digest"; exit 1; fi
+	infra/scripts/lab.sh compose config --quiet
+	GITEON_EDGE=off GITEON_ISOLATED=yes infra/scripts/lab.sh compose config --quiet
+
+secrets:
+	$(GITLEAKS) git . --no-banner --redact
+
+# Needs the network, so it is not part of check.
+audit:
+	go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+
+lab-up:
+	infra/scripts/lab.sh up
+
+lab-down:
+	infra/scripts/lab.sh down
+
+lab-test:
+	go test -tags lab -count=1 -timeout 20m -v ./tests/lab/
+
+ghic-lock:
+	protocol/ghic/lock.sh

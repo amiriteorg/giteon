@@ -1,5 +1,48 @@
 <img src="assets/icon.svg" width="64" height="64" alt="">
 
-# giteon
+# Giteon
 
-Created in [T3 Code](https://t3.codes).
+A Git-compatible software forge that people and coding agents share. It runs on
+[Forgejo](https://forgejo.org) and adds a control plane, an HTTP/3 edge, and a contract for isolated
+builds on Hostile.
+
+**This is a development lab. Nothing is deployed.** The lab runs a private forge on your machine:
+repositories, Git over HTTPS and SSH, LFS, reviewed merges, and tested backups. There is no Giteon web
+interface, command line, CI runner, agent access or federation yet. [docs/status.md](docs/status.md)
+says what is done and how it was checked.
+
+## Run the lab
+
+You need Docker with Compose, OpenSSL and Go 1.27. On a Mac, this makes a separate VM and leaves your
+Docker setup alone:
+
+```sh
+colima start --profile giteon-lab --activate=false --ssh-config=false --cpus 4 --memory 6 --disk 40 \
+  --port-forwarder grpc --mount "$PWD:w"   # grpc forwards UDP, which HTTP/3 needs
+make lab-up
+infra/scripts/lab.sh admin yourname        # prints a one-time password
+```
+
+Open <https://git.giteon.localhost:18443>. The certificate comes from a private authority in
+`.lab/tls/ca.crt`, so a browser warns unless you trust it. `make lab-down` stops the lab and keeps its
+data.
+
+## Work on it
+
+```sh
+make check      # format, vet, unit and contract tests, shell scripts, Compose files, secrets
+make lab-test   # acceptance tests against the running lab, about four minutes
+```
+
+`make lab-test` also needs git-lfs, age, jq and a curl with HTTP/3 (`brew install git-lfs age jq curl`).
+
+| Folder | Content |
+|---|---|
+| `cmd/giteond`, `internal/` | The control plane. So far: health, readiness and the contract checks |
+| `infra/` | Compose files, edge and database setup, lab, backup and restore scripts, host preflight |
+| `protocol/ghic/` | The wire contract with Hostile. `APPROVED` holds the digest the owner approved |
+| `tests/lab/` | Acceptance tests |
+| `docs/` | [Plan](docs/docket.md), [status](docs/status.md), [decisions](docs/adr), [runbooks](docs/runbooks) |
+
+[AGPL-3.0-or-later](LICENSE), except `protocol/`, which is [Apache-2.0](protocol/LICENSE). See
+[ADR 0004](docs/adr/0004-license.md).

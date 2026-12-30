@@ -1,0 +1,100 @@
+{
+  "schema": "build-log",
+  "valid": [
+    {
+      "name": "first part",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "go test ./...\n\tok\n",
+        "next": "b2Zmc2V0OjE4",
+        "complete": false,
+        "truncated": false
+      }
+    },
+    {
+      "name": "caught up, still running",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "",
+        "next": "b2Zmc2V0OjE4",
+        "complete": false,
+        "truncated": false
+      }
+    },
+    {
+      "name": "last part",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "go test ./...\n\tok\n",
+        "complete": true,
+        "truncated": false
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "terminal escape sequence",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "\u001b[2J",
+        "next": "b2Zmc2V0OjE4",
+        "complete": false,
+        "truncated": false
+      }
+    },
+    {
+      "name": "null byte",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "a\u0000b",
+        "next": "b2Zmc2V0OjE4",
+        "complete": false,
+        "truncated": false
+      }
+    },
+    {
+      "name": "complete, but more to come",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "go test ./...\n\tok\n",
+        "next": "b2Zmc2V0OjE4",
+        "complete": true,
+        "truncated": false
+      }
+    },
+    {
+      "name": "no attempt",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "text": "go test ./...\n\tok\n",
+        "next": "b2Zmc2V0OjE4",
+        "complete": false,
+        "truncated": false
+      }
+    },
+    {
+      "name": "still running, but no place to continue",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "attempt_id": "00000009-0000-4000-8000-000000000009",
+        "text": "go test ./...\n\tok\n",
+        "complete": false,
+        "truncated": false
+      }
+    }
+  ]
+}

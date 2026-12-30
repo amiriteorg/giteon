@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Build log",
+  "description": "One part of a build's log. Logs can show source, so they need their own scope.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "build_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "attempt_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "text": {
+      "description": "At most 256 KiB as UTF-8. No control characters except tab and newline. Untrusted: escape it before showing it.",
+      "type": "string",
+      "maxLength": 262144,
+      "pattern": "^[^\\x00-\\x08\\x0b-\\x1f\\x7f]*$"
+    },
+    "next": {
+      "description": "Cursor for the next part. Absent only when complete. At the current end of a running build, text may be empty and next may equal the cursor that was sent.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,256}$"
+    },
+    "complete": {
+      "description": "The attempt has ended and this is its last part.",
+      "type": "boolean"
+    },
+    "truncated": {
+      "description": "Hostile dropped part of the log to stay within its limit.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "contract",
+    "build_id",
+    "attempt_id",
+    "text",
+    "complete",
+    "truncated"
+  ],
+  "if": {
+    "properties": {
+      "complete": {
+        "const": true
+      }
+    },
+    "required": [
+      "complete"
+    ]
+  },
+  "then": {
+    "not": {
+      "required": [
+        "next"
+      ]
+    }
+  },
+  "else": {
+    "required": [
+      "next"
+    ]
+  }
+}

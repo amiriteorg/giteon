@@ -1,0 +1,252 @@
+{
+  "schema": "deployment",
+  "valid": [
+    {
+      "name": "active",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "active",
+        "revision": 5,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "waiting for approval",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "approval_required",
+        "revision": 5,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "replaced",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "superseded",
+        "revision": 6,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "rolled back",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "rolled_back",
+        "revision": 6,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "approval denied",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "failed",
+        "revision": 5,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z",
+        "failure": {
+          "code": "approval_denied"
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "active without a generation",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "active",
+        "revision": 5,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "active without a release",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "active",
+        "revision": 5,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "replaced without a release",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "superseded",
+        "revision": 6,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "replaced without a generation",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "superseded",
+        "revision": 6,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "rolled back without a release",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "rolled_back",
+        "revision": 6,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "rolled back without a generation",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "rolled_back",
+        "revision": 6,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "build state",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "deployment_id": "0000000d-0000-4000-8000-00000000000d",
+        "request_id": "0000000e-0000-4000-8000-00000000000e",
+        "release_id": "0000000f-0000-4000-8000-00000000000f",
+        "project_id": "00000006-0000-4000-8000-000000000006",
+        "environment": "production",
+        "artifact_digest": "sha256:abababababababababababababababababababababababababababababababab",
+        "source": {
+          "object_format": "sha1",
+          "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+        },
+        "state": "succeeded",
+        "revision": 5,
+        "generation": 3,
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    }
+  ]
+}

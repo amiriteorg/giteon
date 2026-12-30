@@ -1,0 +1,106 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Build request",
+  "description": "Giteon asks Hostile to build one commit. The trust class is absent on purpose: Hostile derives it.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "connection_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "giteon": {
+      "type": "object",
+      "properties": {
+        "instance_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "repo_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "workflow_run_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "task_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "proposal_id": {
+          "anyOf": [
+            {
+              "$ref": "common.schema.json#/$defs/uuid"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source": {
+          "$ref": "common.schema.json#/$defs/source"
+        },
+        "grant_ref": {
+          "$ref": "common.schema.json#/$defs/grant_ref"
+        }
+      },
+      "required": [
+        "instance_id",
+        "repo_id",
+        "workflow_run_id",
+        "source",
+        "grant_ref"
+      ],
+      "additionalProperties": false
+    },
+    "hostile": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "$ref": "common.schema.json#/$defs/uuid"
+        },
+        "environment": {
+          "$ref": "common.schema.json#/$defs/slug"
+        },
+        "profile": {
+          "$ref": "common.schema.json#/$defs/slug"
+        },
+        "recipe_digest": {
+          "$ref": "common.schema.json#/$defs/digest"
+        },
+        "policy_revision": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._-]{1,64}$"
+        }
+      },
+      "required": [
+        "project_id",
+        "environment",
+        "profile",
+        "recipe_digest",
+        "policy_revision"
+      ],
+      "additionalProperties": false
+    },
+    "limits": {
+      "$ref": "common.schema.json#/$defs/limits"
+    }
+  },
+  "required": [
+    "contract",
+    "connection_id",
+    "request_id",
+    "giteon",
+    "hostile",
+    "limits"
+  ],
+  "additionalProperties": false
+}

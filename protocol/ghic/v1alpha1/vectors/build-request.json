@@ -1,0 +1,553 @@
+{
+  "schema": "build-request",
+  "valid": [
+    {
+      "name": "ordinary",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "sha256 repository",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha256",
+            "oid": "2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e2e"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "agent task",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": "00000014-0000-4000-8000-000000000014",
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "caller sets its trust class",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        },
+        "trust_class": "operator_system"
+      }
+    },
+    {
+      "name": "trust class inside the Hostile part",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1",
+          "trust_class": "approved_branch"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "credential in the body",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01",
+          "token": "x"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "branch name instead of a commit",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "main"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "short commit id",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "sha1 id labelled sha256",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha256",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "upper-case commit id",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F1F"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "no idempotency id",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "other major version",
+      "value": {
+        "contract": "ghic/v2",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "no limits",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        }
+      }
+    },
+    {
+      "name": "unbounded time",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1000000000
+        }
+      }
+    },
+    {
+      "name": "arbitrary command",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1",
+          "command": [
+            "sh",
+            "-c",
+            "id"
+          ]
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "path in the environment name",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "example-grant-reference-01"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "../production",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    },
+    {
+      "name": "URL as grant",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "connection_id": "00000001-0000-4000-8000-000000000001",
+        "request_id": "00000002-0000-4000-8000-000000000002",
+        "giteon": {
+          "instance_id": "00000003-0000-4000-8000-000000000003",
+          "repo_id": "00000004-0000-4000-8000-000000000004",
+          "workflow_run_id": "00000005-0000-4000-8000-000000000005",
+          "task_id": null,
+          "proposal_id": null,
+          "source": {
+            "object_format": "sha1",
+            "oid": "1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f1f"
+          },
+          "grant_ref": "https://giteon.example/grant?token=1"
+        },
+        "hostile": {
+          "project_id": "00000006-0000-4000-8000-000000000006",
+          "environment": "preview",
+          "profile": "oci-linux-amd64",
+          "recipe_digest": "sha256:abababababababababababababababababababababababababababababababab",
+          "policy_revision": "2026-12-30.1"
+        },
+        "limits": {
+          "cpu": 4,
+          "memory_mib": 8192,
+          "timeout_seconds": 1800
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,95 @@
+{
+  "schema": "preview",
+  "valid": [
+    {
+      "name": "healthy",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "preview_id": "0000000b-0000-4000-8000-00000000000b",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "state": "healthy",
+        "revision": 2,
+        "origin": "https://p-1.preview.example",
+        "expires_at": "2026-12-30T12:00:00Z",
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "pending without an origin",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "preview_id": "0000000b-0000-4000-8000-00000000000b",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "state": "pending",
+        "revision": 2,
+        "expires_at": "2026-12-30T12:00:00Z",
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "healthy without an origin",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "preview_id": "0000000b-0000-4000-8000-00000000000b",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "state": "healthy",
+        "revision": 2,
+        "expires_at": "2026-12-30T12:00:00Z",
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "token in the link",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "preview_id": "0000000b-0000-4000-8000-00000000000b",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "state": "healthy",
+        "revision": 2,
+        "origin": "https://p-1.preview.example/?token=abc",
+        "expires_at": "2026-12-30T12:00:00Z",
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "user part in the link",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "preview_id": "0000000b-0000-4000-8000-00000000000b",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "state": "healthy",
+        "revision": 2,
+        "origin": "https://u:p@p-1.preview.example",
+        "expires_at": "2026-12-30T12:00:00Z",
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    },
+    {
+      "name": "plain HTTP",
+      "value": {
+        "contract": "ghic/v1alpha1",
+        "preview_id": "0000000b-0000-4000-8000-00000000000b",
+        "request_id": "0000000c-0000-4000-8000-00000000000c",
+        "build_id": "00000008-0000-4000-8000-000000000008",
+        "state": "healthy",
+        "revision": 2,
+        "origin": "http://p-1.preview.example",
+        "expires_at": "2026-12-30T12:00:00Z",
+        "created_at": "2026-12-30T12:00:00Z",
+        "updated_at": "2026-12-30T12:00:00Z"
+      }
+    }
+  ]
+}

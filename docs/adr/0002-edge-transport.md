@@ -1,0 +1,33 @@
+# ADR 0002: Edge and transport
+
+**2026-12-30. Accepted for the lab.** Work package GIT-011.
+
+## Decision
+
+Traefik 3.8 serves HTTP/3, HTTP/2 and HTTP/1.1 on one port number. HTTP/3 ends at the edge; behind it
+is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Git has no HTTP/3.
+
+- **No early data.** A resumed TLS 1.3 connection can carry a request that an attacker may replay.
+  Traefik never accepts it over QUIC, and its tickets allow 0 bytes over TCP. Both are tested, with a
+  second server that does accept early data to show the test would notice.
+- **Request time limit of one hour.** Traefik's default of 60 seconds covers the whole request, body
+  included. In the lab it ended a slow LFS upload after 61 seconds with 502 or 504. Long limits help
+  slow attackers as well, so a public edge also needs a limit on connections per client.
+- **TLS 1.2 and later**, certificates only for known names, no HSTS until the domain is settled.
+- **Lookalike headers are dropped**, such as `X_Forwarded_For`.
+- **The access log has protocol, status and timing only.** Paths name private repositories. Forgejo's own
+  line per request is switched off for the same reason.
+- **No Docker socket.** Routes come from a file.
+
+## Notes for a real host
+
+- Don't publish an IPv6 address before UDP and TCP 443 answer on it. In the lab, Chrome tried IPv6
+  first for QUIC and did not fall back to IPv4.
+- Raise `net.core.rmem_max` and `wmem_max` as quic-go recommends. The preflight records them.
+- Open UDP 443 at the provider and on the host, then check with `curl --http3-only`. An `Alt-Svc`
+  header proves nothing.
+
+## Not measured
+
+Nothing here says HTTP/3 is faster. The comparison under delay and loss (docket, section 3.4) is still to
+do.

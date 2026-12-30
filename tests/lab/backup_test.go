@@ -1,0 +1,394 @@
+//go:build lab
+
+package lab
+
+import (
+	"archive/tar"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// GIT-013: a backup restores to an identical instance, and a damaged or foreign one is refused.
+func TestBackupAndRestore(t *testing.T) {
+	alice, bob := env.newUser(t, "alice"), env.newUser(t, "bob")
+	repo, dir := env.newRepo(t, alice, "vault")
+	const title = "remember-this-issue-title"
+	env.mustGit(t, alice, dir, "lfs", "install", "--local")
+	env.mustGit(t, alice, dir, "lfs", "track", "*.bin")
+	env.mustGit(t, alice, dir, "add", ".gitattributes")
+	env.commit(t, alice, dir, "asset.bin", strings.Repeat("large file ", 1<<16))
+	env.mustGit(t, alice, dir, "tag", "v1")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "main", "v1", "HEAD:refs/heads/topic")
+	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": title}, http.StatusCreated, nil)
+	head := strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD"))
+
+	// Three things a forge can hold that must not stop a restore: commits with a malformed time zone, as
+	// old imported history has, a file that is missing on the server, and an interrupted LFS upload.
+	damaged, damagedDir := env.newRepo(t, alice, "damaged")
+	tree := strings.TrimSpace(env.mustGit(t, alice, damagedDir, "rev-parse", "HEAD^{tree}"))
+	const who, malformed = "Old Import <old@example.invalid> 1200000000 +051800", 6
+	for i := range malformed {
+		file := filepath.Join(t.TempDir(), "commit")
+		if err := os.WriteFile(file, []byte("tree "+tree+"\nauthor "+who+"\ncommitter "+who+"\n\nimported "+itoa(i)+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		id := strings.TrimSpace(env.mustGit(t, alice, damagedDir, "hash-object", "-t", "commit", "-w", "--literally", file))
+		env.mustGit(t, alice, damagedDir, "push", "-q", "origin", id+":refs/heads/imported-"+itoa(i))
+	}
+	lost := strings.TrimSpace(env.mustGit(t, alice, damagedDir, "rev-parse", "HEAD:README.md"))
+	gone, err := env.docker(t, "exec", env.container("forgejo"), "rm", "/var/lib/gitea/git/repositories/"+damaged+".git/objects/"+lost[:2]+"/"+lost[2:])
+	must(t, gone, err)
+	partial := "/var/lib/gitea/git/lfs/tmp/upload-" + randomHex(4)
+	left, err := env.docker(t, "exec", env.container("forgejo"), "sh", "-c", "echo partial > "+partial)
+	must(t, left, err)
+	env.dockerLater(t, "exec", env.container("forgejo"), "rm", "-f", partial)
+
+	script := func(extraEnv []string, name string, args ...string) (string, error) {
+		return run(t, env.root, extraEnv, filepath.Join(env.root, "infra/scripts", name), args...)
+	}
+	// Under .lab, because the lab VM can mount files only from this repository.
+	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	backups := "GITEON_BACKUP_DIR=" + filepath.Join(state, "backups")
+	out, err := script(nil, "backup.sh", "keys")
+	must(t, out, err)
+	out, err = script([]string{backups}, "backup.sh")
+	must(t, out, err)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	backup := lines[len(lines)-1]
+	t.Log(strings.Join(lines, "\n"))
+
+	// Written after the backup, so it must not be in the restored copy.
+	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": "too late"}, http.StatusCreated, nil)
+
+	t.Run("nothing readable is stored", func(t *testing.T) {
+		entries, err := os.ReadDir(backup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range entries {
+			b, err := os.ReadFile(filepath.Join(backup, e.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if encrypted := strings.HasPrefix(string(b), "age-encryption.org/v1"); encrypted != strings.HasSuffix(e.Name(), ".age") {
+				t.Errorf("%s: encrypted = %v", e.Name(), encrypted)
+			}
+			for _, private := range []string{title, alice.name, "vault"} {
+				if strings.Contains(string(b), private) {
+					t.Errorf("%s contains %q", e.Name(), private)
+				}
+			}
+		}
+	})
+
+	restoreEnv := func(project string, more ...string) []string {
+		return append([]string{"GITEON_RESTORE_PROJECT=" + project, "GITEON_RESTORE_STATE_DIR=" + filepath.Join(state, project)}, more...)
+	}
+	t.Run("damaged and foreign backups are refused", func(t *testing.T) {
+		damage := func(file string, change func([]byte) []byte) string {
+			copyDir := filepath.Join(t.TempDir(), "copy")
+			if err := os.CopyFS(copyDir, os.DirFS(backup)); err != nil {
+				t.Fatal(err)
+			}
+			p := filepath.Join(copyDir, file)
+			b, err := os.ReadFile(p)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, change(b), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			return copyDir
+		}
+		flip := func(b []byte) []byte { b[len(b)/2] ^= 1; return b }
+		strangers := filepath.Join(state, "other-keys")
+		out, err := script([]string{"GITEON_BACKUP_KEYS_DIR=" + strangers}, "backup.sh", "keys")
+		must(t, out, err)
+
+		for name, tc := range map[string]struct {
+			dir  string
+			env  []string
+			want string
+		}{
+			"one flipped bit in the data": {damage("forgejo-data.tar.age", flip), nil, "does not match the manifest"},
+			"an edited manifest":          {damage("manifest.json", func(b []byte) []byte { return append(b, ' ') }), nil, "signature is not valid"},
+			"signed by someone else":      {backup, []string{"GITEON_BACKUP_KEYS_DIR=" + strangers}, "signature is not valid"},
+			"the wrong decryption key":    {backup, []string{"GITEON_BACKUP_IDENTITY=" + filepath.Join(strangers, "age-identity.txt")}, "no identity matched"},
+			"an existing instance":        {backup, []string{"GITEON_RESTORE_PROJECT=" + env.project}, "already exists"},
+		} {
+			out, err := script(append(restoreEnv("giteon-restore-refused"), tc.env...), "restore.sh", tc.dir)
+			if err == nil || !strings.Contains(out, tc.want) {
+				t.Errorf("%s: err = %v, output %q; want %q", name, err, out, tc.want)
+			}
+			_ = os.RemoveAll(filepath.Join(state, "giteon-restore-refused"))
+		}
+		if out, _ := env.docker(t, "volume", "ls", "-q", "--filter", "name=giteon-restore-refused"); strings.TrimSpace(out) != "" {
+			t.Errorf("a refused restore left volumes behind: %s", out)
+		}
+	})
+
+	t.Run("the restored copy is complete, usable and isolated", func(t *testing.T) {
+		const project = "giteon-restore-drill"
+		t.Cleanup(func() {
+			out, err := script([]string{"GITEON_PROJECT=" + project, "GITEON_EDGE=off", "EDGE_SUBNET=172.30.11.0/24", "EDGE_DYNAMIC_RANGE=172.30.11.128/25", "EDGE_PROXY_IP=172.30.11.2"}, "lab.sh", "destroy", "--yes")
+			if err != nil {
+				t.Logf("could not remove %s: %s", project, out)
+			}
+		})
+		out, err := script(restoreEnv(project), "restore.sh", backup)
+		must(t, out, err)
+		report := out[strings.Index(out, "{"):]
+		var result struct {
+			Result   string
+			Compared struct {
+				Tables, Refs, Files int
+				LFSObjects          int `json:"lfs_objects"`
+			}
+			Warnings []string
+		}
+		if err := json.Unmarshal([]byte(report), &result); err != nil {
+			t.Fatal(err)
+		}
+		t.Log(report)
+		if c := result.Compared; c.Tables < 50 || c.Refs < 5 || c.LFSObjects < 1 || c.Files < 10 {
+			t.Errorf("suspiciously little was compared: %+v", c)
+		}
+		// Problems of the original are all reported, and many harmless ones can't hide a serious one.
+		warnings := strings.Join(result.Warnings, "\n")
+		for _, want := range []string{damaged + ".git: missing blob " + lost, damaged + ".git: " + itoa(malformed) + " malformed objects"} {
+			if !strings.Contains(warnings, want) {
+				t.Errorf("the warnings lack %q:\n%s", want, warnings)
+			}
+		}
+		if strings.Contains(warnings, repo) {
+			t.Errorf("a sound repository is reported:\n%s", warnings)
+		}
+
+		// There are no published ports, so ask from inside. The token goes in through the environment.
+		inside := func(u *user, script string) (string, error) {
+			return env.docker(t, "exec", "-e", "AUTH=Authorization: "+u.basicToken(), "-e", "GIT_CONFIG_GLOBAL=/dev/null",
+				project+"-forgejo-1", "sh", "-euc", script)
+		}
+		const base = "http://127.0.0.1:3000/"
+		issues, err := inside(alice, `wget -qO- --header "$AUTH" `+base+`api/v1/repos/`+repo+`/issues`)
+		must(t, issues, err)
+		if !strings.Contains(issues, title) || strings.Contains(issues, "too late") {
+			t.Errorf("restored issues are not from the moment of the backup: %s", issues)
+		}
+		clone, err := inside(alice, `d=$(mktemp -d); git -c http.extraHeader="$AUTH" clone -q --mirror `+base+repo+`.git $d && git -C $d for-each-ref --format="%(refname) %(objectname)"`)
+		must(t, clone, err)
+		for _, ref := range []string{"refs/heads/main " + head, "refs/heads/topic " + head, "refs/tags/v1 " + head} {
+			if !strings.Contains(clone, ref) {
+				t.Errorf("the clone lacks %s:\n%s", ref, clone)
+			}
+		}
+		if out, err := inside(bob, `wget -qO- --header "$AUTH" `+base+`api/v1/repos/`+repo); err == nil || !strings.Contains(out, "404 Not Found") {
+			t.Errorf("an outsider reading the repository after the restore: err = %v, want a 404: %s", err, out)
+		}
+		hostKey := func(p string) string {
+			out, err := env.docker(t, "exec", p+"-forgejo-1", "sha256sum", "/var/lib/gitea/ssh/gitea.rsa")
+			return must(t, out, err)
+		}
+		if hostKey(project) != hostKey(env.project) {
+			t.Error("the SSH host key changed, so every client would see a warning")
+		}
+
+		if ports, err := env.docker(t, "port", project+"-forgejo-1"); err != nil || strings.TrimSpace(ports) != "" {
+			t.Errorf("the restored copy publishes ports: %s %v", ports, err)
+		}
+		if !hasDefaultRoute(t, env.project) {
+			t.Fatal("control: the original has no route out either, so this proves nothing")
+		}
+		if hasDefaultRoute(t, project) {
+			t.Error("the restored copy has a route out")
+		}
+	})
+
+	// The signature and the checksums are right here, so only the comparison with the original can tell.
+	t.Run("a signed backup that differs from the original is refused", func(t *testing.T) {
+		const project = "giteon-restore-differs"
+		for name, change := range map[string]func(string, []byte) ([]byte, bool){
+			"one flipped bit in a Git object": func(file string, b []byte) ([]byte, bool) {
+				if strings.Contains(file, repo+".git/objects/") && len(b) > 0 {
+					b[len(b)/2] ^= 1
+					return b, true
+				}
+				return b, false
+			},
+			"a missing file": func(file string, b []byte) ([]byte, bool) { return nil, file == "./ssh/gitea.rsa.pub" },
+		} {
+			dir := filepath.Join(state, "differs")
+			resign(t, backup, dir, filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "backup-keys"), change)
+			out, err := script(restoreEnv(project), "restore.sh", dir)
+			if err == nil || !strings.Contains(out, "the restored data differs from the original") {
+				t.Errorf("%s: err = %v: %s", name, err, out)
+			}
+			out, err = script([]string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + filepath.Join(state, project), "GITEON_EDGE=off", "EDGE_SUBNET=172.30.11.0/24", "EDGE_DYNAMIC_RANGE=172.30.11.128/25", "EDGE_PROXY_IP=172.30.11.2"}, "lab.sh", "destroy", "--yes")
+			must(t, out, err)
+			for _, d := range []string{dir, filepath.Join(state, project)} {
+				if err := os.RemoveAll(d); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}
+	})
+}
+
+func hasDefaultRoute(t *testing.T, project string) bool {
+	t.Helper()
+	out, err := env.docker(t, "exec", project+"-forgejo-1", "cat", "/proc/net/route")
+	lines := strings.Split(strings.TrimSpace(must(t, out, err)), "\n")
+	if len(lines) < 2 {
+		t.Fatalf("no routes at all in %s: %s", project, out)
+	}
+	for _, line := range lines[1:] {
+		if f := strings.Fields(line); len(f) > 1 && f[1] == "00000000" {
+			return true
+		}
+	}
+	return false
+}
+
+// resign copies a backup, changes the first file in its data archive that change accepts (nil drops the
+// file), and signs the result with the real keys.
+func resign(t *testing.T, backup, dir, keys string, change func(name string, b []byte) ([]byte, bool)) {
+	t.Helper()
+	if err := os.CopyFS(dir, os.DirFS(backup)); err != nil {
+		t.Fatal(err)
+	}
+	const archive = "forgejo-data.tar.age"
+	plain, err := exec.Command("age", "--decrypt", "--identity", filepath.Join(keys, "age-identity.txt"), filepath.Join(backup, archive)).Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	w, done := tar.NewWriter(&out), false
+	for r := tar.NewReader(bytes.NewReader(plain)); ; {
+		h, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := io.ReadAll(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !done && h.Typeflag == tar.TypeReg {
+			var changed []byte
+			if changed, done = change(h.Name, b); done {
+				if changed == nil {
+					continue
+				}
+				b = changed
+			}
+		}
+		if err := w.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Write(b); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil || !done {
+		t.Fatalf("nothing was changed (%v)", err)
+	}
+	seal := exec.Command("age", "--encrypt", "--recipients-file", filepath.Join(keys, "recipients.txt"))
+	seal.Stdin = &out
+	sealed, err := seal.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(backup, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(b, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range manifest["files"].([]any) {
+		if f := f.(map[string]any); f["name"] == archive {
+			sum := sha256.Sum256(sealed)
+			f["sha256"], f["bytes"] = hex.EncodeToString(sum[:]), len(sealed)
+		}
+	}
+	if b, err = json.Marshal(manifest); err != nil {
+		t.Fatal(err)
+	}
+	for name, content := range map[string][]byte{archive: sealed, "manifest.json": b} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(filepath.Join(dir, "manifest.json.sig")); err != nil {
+		t.Fatal(err)
+	}
+	msg, err := run(t, "", nil, "ssh-keygen", "-q", "-Y", "sign", "-n", "giteon-backup", "-f", filepath.Join(keys, "signing_key"), filepath.Join(dir, "manifest.json"))
+	must(t, msg, err)
+}
+
+// GIT-013: a backup taken while something could write is never signed.
+func TestBackupNeedsStoppedWriters(t *testing.T) {
+	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	backups := filepath.Join(state, "backups")
+	backup := func(args ...string) (string, error) {
+		return run(t, env.root, []string{"GITEON_BACKUP_DIR=" + backups}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
+	}
+	out, err := backup("keys")
+	must(t, out, err)
+
+	type result struct {
+		out string
+		err error
+	}
+	first := make(chan result, 1)
+	go func() {
+		out, err := backup()
+		first <- result{out, err}
+	}()
+	waitFor(t, "the backup to stop Forgejo", func() bool {
+		out, _ := env.docker(t, "inspect", "--format", "{{.State.Running}}", env.container("forgejo"))
+		return strings.TrimSpace(out) == "false"
+	})
+	if out, err := backup(); err == nil || !strings.Contains(out, "another backup") {
+		t.Errorf("a second backup at the same time: err = %v: %s", err, out)
+	}
+	waitFor(t, "the copy to begin", func() bool {
+		found, _ := filepath.Glob(filepath.Join(backups, "*.partial", "inventory.txt.age"))
+		return len(found) == 1
+	})
+	out, err = env.docker(t, "start", env.container("forgejo")) // what "lab.sh up" would do
+	must(t, out, err)
+	if r := <-first; r.err == nil || !strings.Contains(r.out, "was started during the copy") {
+		t.Errorf("Forgejo started during the copy, and the backup ended with err = %v: %s", r.err, r.out)
+	}
+	entries, err := os.ReadDir(backups)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".partial") {
+			t.Errorf("%s looks like a complete backup", e.Name())
+		}
+	}
+	if len(entries) != 1 {
+		t.Errorf("found %d folders, want only the incomplete one", len(entries))
+	}
+	waitFor(t, "Forgejo to come back", func() bool {
+		status, _ := env.do(t, nil, "GET", "/api/healthz", nil)
+		return status == http.StatusOK
+	})
+}

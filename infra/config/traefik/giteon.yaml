@@ -1,0 +1,36 @@
+http:
+  routers:
+    giteon:
+      rule: Host(`{{ env "GITEON_HOST" }}`)
+      entryPoints: [websecure]
+      service: giteond
+      middlewares: [baseline-headers]
+      tls: {}
+    git:
+      rule: Host(`{{ env "GIT_HOST" }}`)
+      entryPoints: [websecure]
+      service: forgejo
+      middlewares: [baseline-headers]
+      tls: {}
+  services:
+    giteond:
+      loadBalancer:
+        servers: [{ url: "http://giteond:8000" }]
+    forgejo:
+      loadBalancer:
+        servers: [{ url: "http://forgejo:3000" }]
+  middlewares:
+    baseline-headers:
+      headers:
+        contentTypeNosniff: true
+        referrerPolicy: same-origin
+        # HSTS stays off until the production domain is owned and certificate recovery is rehearsed.
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS12
+      sniStrict: true
+  certificates:
+    - certFile: /run/secrets/edge_tls_cert
+      keyFile: /run/secrets/edge_tls_key

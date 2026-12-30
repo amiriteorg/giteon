@@ -1,0 +1,180 @@
+# Giteon core: PostgreSQL, Forgejo and giteond. No public HTTP listener.
+#
+# The edge is a separate file (compose.edge.yaml), so that an existing ingress can take its place
+# without a second proxy fighting for port 443. Run through infra/scripts/lab.sh, which supplies the
+# environment files.
+name: ${GITEON_PROJECT:?}
+
+x-hardening: &hardening
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 512
+  logging:
+    driver: json-file
+    options: { max-size: 10m, max-file: "3" }
+
+services:
+  postgres:
+    <<: *hardening
+    image: ${POSTGRES_IMAGE:?}
+    # The entrypoint starts as root to own the data directory, then drops to the postgres user.
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER, SETGID, SETUID]
+    command:
+      - postgres
+      - -c
+      - shared_buffers=${POSTGRES_SHARED_BUFFERS:?}
+      - -c
+      - log_connections=off
+      - -c
+      - log_lock_waits=on
+      - -c
+      - idle_in_transaction_session_timeout=5min
+    environment:
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres_admin_password
+      POSTGRES_INITDB_ARGS: --auth-local=peer --auth-host=scram-sha-256
+    secrets: [postgres_admin_password, forgejo_db_password, giteon_db_password]
+    volumes:
+      # From version 18 the image keeps its data in a versioned directory below this path.
+      - postgres-data:/var/lib/postgresql
+      - ../config/postgres/10-roles.sh:/docker-entrypoint-initdb.d/10-roles.sh:ro
+    networks: [data]
+    shm_size: 256m
+    mem_limit: ${POSTGRES_MEMORY:?}
+    stop_grace_period: 1m
+    healthcheck:
+      # Over TCP, because the server that runs the init scripts listens on the socket only.
+      test: [CMD, pg_isready, -q, -h, 127.0.0.1, -U, postgres]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 30s
+
+  forgejo:
+    <<: *hardening
+    image: ${FORGEJO_IMAGE:?}
+    depends_on:
+      postgres: { condition: service_healthy }
+    read_only: true
+    tmpfs:
+      # app.ini is rebuilt from this file and the secrets on every start, so no database password is
+      # ever written to the data volume.
+      - /run/forgejo:uid=1000,gid=1000,mode=0700,size=1m
+      - /tmp:uid=1000,gid=1000,mode=0700,size=1g
+    environment:
+      GITEA_APP_INI: /run/forgejo/app.ini
+      FORGEJO____APP_NAME: Giteon
+      FORGEJO__server__PROTOCOL: http
+      FORGEJO__server__DOMAIN: ${GIT_HOST:?}
+      FORGEJO__server__ROOT_URL: https://${GIT_HOST:?}:${HTTPS_PORT:?}/
+      FORGEJO__server__SSH_DOMAIN: ${GIT_HOST:?}
+      FORGEJO__server__SSH_PORT: ${GIT_SSH_PORT:?}
+      FORGEJO__server__SSH_LISTEN_PORT: "2222"
+      FORGEJO__server__LFS_START_SERVER: "true"
+      FORGEJO__server__LFS_JWT_SECRET_URI: file:/run/secrets/forgejo_lfs_jwt_secret
+      FORGEJO__server__OFFLINE_MODE: "true"
+      FORGEJO__database__DB_TYPE: postgres
+      FORGEJO__database__HOST: postgres:5432
+      FORGEJO__database__NAME: forgejo
+      FORGEJO__database__USER: forgejo
+      FORGEJO__database__PASSWD__FILE: /run/secrets/forgejo_db_password
+      FORGEJO__database__SSL_MODE: disable
+      FORGEJO__security__INSTALL_LOCK: "true"
+      FORGEJO__security__SECRET_KEY_URI: file:/run/secrets/forgejo_secret_key
+      FORGEJO__security__INTERNAL_TOKEN_URI: file:/run/secrets/forgejo_internal_token
+      FORGEJO__security__DISABLE_GIT_HOOKS: "true"
+      FORGEJO__security__DISABLE_QUERY_AUTH_TOKEN: "true"
+      FORGEJO__security__GLOBAL_TWO_FACTOR_REQUIREMENT: ${FORGEJO_TWO_FACTOR:-admin}
+      # Images before v16 trust forwarded headers from any address. Trust only our edge.
+      FORGEJO__security__REVERSE_PROXY_TRUSTED_PROXIES: ${EDGE_PROXY_IP:?}/32
+      FORGEJO__security__REVERSE_PROXY_LIMIT: "1"
+      FORGEJO__oauth2__JWT_SECRET_URI: file:/run/secrets/forgejo_oauth2_jwt_secret
+      FORGEJO__service__DISABLE_REGISTRATION: "true"
+      FORGEJO__service__REQUIRE_SIGNIN_VIEW: "true"
+      FORGEJO__service__REGISTER_EMAIL_CONFIRM: "false"
+      FORGEJO__openid__ENABLE_OPENID_SIGNIN: "false"
+      FORGEJO__openid__ENABLE_OPENID_SIGNUP: "false"
+      FORGEJO__repository__DEFAULT_PRIVATE: private
+      FORGEJO__session__COOKIE_SECURE: "true"
+      FORGEJO__session__PROVIDER: db
+      # Off until an isolated runner exists (GIT-030) and a federation lab exists (GIT-050).
+      FORGEJO__actions__ENABLED: "false"
+      FORGEJO__federation__ENABLED: "false"
+      FORGEJO__mailer__ENABLED: "false"
+      FORGEJO__log__LEVEL: Info
+      # No line per request: paths name private repositories and queries can carry tokens.
+      FORGEJO__log__LOGGER_ROUTER_MODE: ""
+    secrets:
+      - forgejo_db_password
+      - forgejo_secret_key
+      - forgejo_internal_token
+      - forgejo_lfs_jwt_secret
+      - forgejo_oauth2_jwt_secret
+    volumes:
+      - forgejo-data:/var/lib/gitea
+    networks: [data, edge]
+    ports:
+      - "${BIND_ADDRESS:?}:${GIT_SSH_PORT:?}:2222/tcp"
+    mem_limit: ${FORGEJO_MEMORY:?}
+    stop_grace_period: 1m
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3000/api/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+
+  giteond:
+    <<: *hardening
+    image: ${GITEOND_IMAGE:-giteond:dev}
+    build:
+      context: ../..
+      dockerfile: infra/compose/giteond.Dockerfile
+      args:
+        GOLANG_IMAGE: ${GOLANG_IMAGE:?}
+        DISTROLESS_IMAGE: ${DISTROLESS_IMAGE:?}
+    depends_on:
+      postgres: { condition: service_healthy }
+      forgejo: { condition: service_healthy }
+    read_only: true
+    environment:
+      GITEON_LISTEN: ":8000"
+      GITEON_DB_HOST: postgres
+      GITEON_DB_NAME: giteon
+      GITEON_DB_USER: giteon
+      GITEON_DB_PASSWORD_FILE: /run/secrets/giteon_db_password
+      GITEON_FORGEJO_URL: http://forgejo:3000
+    secrets: [giteon_db_password]
+    networks: [data, edge]
+    mem_limit: ${GITEOND_MEMORY:?}
+    healthcheck:
+      test: [CMD, /giteond, healthcheck]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+networks:
+  # No route out and no published ports: the database is reachable only from this network.
+  data:
+    internal: true
+  edge:
+    ipam:
+      config:
+        - subnet: ${EDGE_SUBNET:?}
+          # Other containers get addresses from here only, so none can take the proxy's address, which
+          # Forgejo trusts for client IPs.
+          ip_range: ${EDGE_DYNAMIC_RANGE:?}
+
+volumes:
+  postgres-data:
+  forgejo-data:
+
+secrets:
+  postgres_admin_password: { file: "${GITEON_SECRETS_DIR:?}/postgres_admin_password" }
+  forgejo_db_password: { file: "${GITEON_SECRETS_DIR:?}/forgejo_db_password" }
+  giteon_db_password: { file: "${GITEON_SECRETS_DIR:?}/giteon_db_password" }
+  forgejo_secret_key: { file: "${GITEON_SECRETS_DIR:?}/forgejo_secret_key" }
+  forgejo_internal_token: { file: "${GITEON_SECRETS_DIR:?}/forgejo_internal_token" }
+  forgejo_lfs_jwt_secret: { file: "${GITEON_SECRETS_DIR:?}/forgejo_lfs_jwt_secret" }
+  forgejo_oauth2_jwt_secret: { file: "${GITEON_SECRETS_DIR:?}/forgejo_oauth2_jwt_secret" }

@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Capabilities",
+  "description": "What one side supports. Read after the connection exists and before any other call.",
+  "type": "object",
+  "properties": {
+    "contracts": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^ghic/v[0-9]+((alpha|beta)[0-9]+)?$"
+      },
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true
+    },
+    "installation_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "max_request_bytes": {
+      "type": "integer",
+      "minimum": 16384,
+      "maximum": 1048576
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/slug"
+      },
+      "maxItems": 64,
+      "uniqueItems": true
+    },
+    "features": {
+      "description": "builds, previews, deployments, logs, source-snapshot and source-git are defined. Ignore others.",
+      "type": "array",
+      "items": {
+        "$ref": "common.schema.json#/$defs/slug"
+      },
+      "maxItems": 64,
+      "uniqueItems": true
+    },
+    "event_signatures": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9+/.-]{0,63}$"
+      },
+      "contains": {
+        "const": "standard-webhooks/v1"
+      },
+      "maxItems": 16,
+      "uniqueItems": true
+    },
+    "receipt_formats": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9+/.-]{0,63}$"
+      },
+      "contains": {
+        "const": "in-toto+dsse/ed25519"
+      },
+      "maxItems": 16,
+      "uniqueItems": true
+    },
+    "max_snapshot_bytes": {
+      "description": "Giteon only: the largest source snapshot it hands out.",
+      "type": "integer",
+      "minimum": 1048576,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "contracts",
+    "installation_id",
+    "max_request_bytes",
+    "profiles",
+    "features",
+    "event_signatures",
+    "receipt_formats"
+  ]
+}

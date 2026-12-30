@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Deployment request",
+  "description": "Giteon proposes a built artifact for an environment. This creates a candidate. It cannot approve or promote it.",
+  "type": "object",
+  "properties": {
+    "contract": {
+      "$ref": "common.schema.json#/$defs/contract"
+    },
+    "connection_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "request_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "project_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "environment": {
+      "$ref": "common.schema.json#/$defs/slug"
+    },
+    "build_id": {
+      "$ref": "common.schema.json#/$defs/uuid"
+    },
+    "artifact_digest": {
+      "$ref": "common.schema.json#/$defs/digest"
+    },
+    "source": {
+      "$ref": "common.schema.json#/$defs/source"
+    },
+    "expected_generation": {
+      "description": "The environment's generation the caller last saw; 0 if nothing was ever deployed. A different current value gives 409.",
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "contract",
+    "connection_id",
+    "request_id",
+    "project_id",
+    "environment",
+    "build_id",
+    "artifact_digest",
+    "source",
+    "expected_generation"
+  ],
+  "additionalProperties": false
+}
