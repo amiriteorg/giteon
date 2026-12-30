@@ -33,7 +33,7 @@ data.
 
 ```sh
 make check      # format, vet, unit and contract tests, scripts, Compose files, alert rules, secrets; needs Docker
-make lab-test   # acceptance tests against the running lab, about 14 minutes
+make lab-test   # acceptance tests against the running lab, about 20 minutes
 ```
 
 `make check` also needs Node 20 or later, shellcheck and gitleaks. `make lab-test` needs git-lfs, age, jq,

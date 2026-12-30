@@ -6,9 +6,10 @@ is visible without signing in. Other agents reviewed the access, transport and b
 review found 11 defects, the second 6 in the fixes. For the monitoring, and for backups that are interrupted,
 the reviews found 13 and 8, and one of the server playbook and the email alerts found 9. One of the copies off
 the server found 10. For the public edge, the first found 7, and a second one of the fixes found nothing that
-had to change in them. One of the limit on signing in found 5. All are fixed, except for what the ADRs list as
-limits. The last fixes to the other parts have tests but no further review. No person has reviewed anything yet,
-and the [docket](docket.md) requires that for every package.
+had to change in them. One of the limit on signing in found 5. Signing in to Giteon was reviewed until nothing was
+left to change: five rounds found 15, 6, 6, 2 and 0. All are fixed, except for what the ADRs list as limits and one
+sign-in that has to be repeated in a rare case. The last fixes to the other parts have tests but no further review.
+No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
 | Package | State | What proves it |
 |---|---|---|
@@ -29,9 +30,9 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 26 tests passed in 941 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
-| Backup of a nearly empty lab | Writes blocked for 13 s |
-| Restore of it | 19 s. All 128 tables, every ref and every file identical |
+| Lab suite, `make lab-test` | All 30 tests passed in 1160 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Backup of a nearly empty lab | Writes blocked for 14 s |
+| Restore of it | 18 s. All 131 tables, every ref and every file identical |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |
 | Chrome 159 | 7 of 7 requests over HTTP/3 when told to require it. In ordinary visits it often chose HTTP/2 |
 
