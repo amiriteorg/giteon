@@ -480,7 +480,7 @@ func TestWebhooksCannotReachInside(t *testing.T) {
 		var hook struct{ ID int }
 		env.api(t, alice, "POST", "/repos/"+repo+"/hooks", map[string]any{"type": "forgejo", "active": true, "events": []string{"push"},
 			"config": map[string]string{"url": "http://" + target + "/metrics", "content_type": "json"}}, http.StatusCreated, &hook)
-		since := time.Now().UTC().Format(time.RFC3339)
+		since := env.logTime(t)
 		env.api(t, alice, "POST", "/repos/"+repo+"/hooks/"+strconv.Itoa(hook.ID)+"/tests", nil, http.StatusNoContent, nil)
 		waitFor(t, "Forgejo to refuse "+target, func() bool {
 			out, err := env.docker(t, "logs", "--since", since, env.container("forgejo"))

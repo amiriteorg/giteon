@@ -105,6 +105,10 @@ warnings=$(docker run --rm --network none --read-only --cap-drop ALL --user 1000
 if [ -n "$warnings" ]; then say "warning: the original already had these problems:"; say "$warnings"; fi
 
 # 6. Start the application on the restored data. Older backups lack the secrets for signing in to Giteon.
+again="GITEON_PROJECT=$GITEON_PROJECT GITEON_STATE_DIR=$GITEON_STATE_DIR GITEON_EDGE=off GITEON_ISOLATED=yes \
+EDGE_SUBNET=$EDGE_SUBNET EDGE_DYNAMIC_RANGE=$EDGE_DYNAMIC_RANGE EDGE_PROXY_IP=$EDGE_PROXY_IP $here/lab.sh up"
+trap '[ $? = 0 ] || say "The restored data is complete and identical, but does not run yet. After the repair, start it with
+$again"' EXIT
 init_secrets
 init_sign_in
 quietly compose up --detach --build --wait --wait-timeout 300 || die "the restored instance did not become healthy"

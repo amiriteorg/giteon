@@ -133,6 +133,10 @@ func (s *site) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, auth.ErrStale):
 		status, c = http.StatusBadRequest, content{Title: "That sign-in didn't finish",
 			Text: "It may have taken too long, or was started in another window.", Link: "/auth/login", Action: "Sign in again"}
+	case errors.Is(err, forge.ErrConsent):
+		status, c = http.StatusForbidden, content{Title: "Giteon needs more access",
+			Text: "You once let Giteon do less for you than it needs. In the forge's settings, under Applications, revoke Giteon's access. Then sign in here again.",
+			Link: s.publicURL + "user/settings/applications", Action: "Go to the forge's settings"}
 	case errors.Is(err, forge.ErrForbidden):
 		status, c = http.StatusForbidden, content{Title: "Your account is not ready",
 			Text: "The forge doesn't let you in yet. It may want a new password or a second factor from you.", Link: s.publicURL, Action: "Go to the forge"}

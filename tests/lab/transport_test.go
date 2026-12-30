@@ -130,7 +130,8 @@ func TestLimitPerClient(t *testing.T) {
 		out, err := run(t, "", nil, curl(t), "--cacert", env.caFile, "-sS", "--max-time", "15", "-o", "/dev/null", "-w", "%{http_code}", env.url(env.gitHost)+"/api/healthz")
 		return must(t, out, err)
 	}
-	// A form that never comes to its end.
+	// A request that never comes to its end. The forge waits for the rest of it, because the sender has an account.
+	alice := env.newUser(t, "alice")
 	begin := func() *tls.Conn {
 		t.Helper()
 		conn, err := tls.Dial("tcp", "127.0.0.1:"+env.httpsPort, &tls.Config{ServerName: env.gitHost, RootCAs: env.roots})
@@ -138,7 +139,7 @@ func TestLimitPerClient(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = conn.Close() })
-		if _, err := fmt.Fprintf(conn, "POST /login/oauth/access_token HTTP/1.1\r\nHost: %s\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 100\r\n\r\ngrant", env.gitHost); err != nil {
+		if _, err := fmt.Fprintf(conn, "POST /api/v1/markdown HTTP/1.1\r\nHost: %s\r\nAuthorization: token %s\r\nContent-Type: application/json\r\nContent-Length: 100\r\n\r\n{", env.gitHost, alice.token); err != nil {
 			t.Fatal(err)
 		}
 		return conn
@@ -381,7 +382,7 @@ func TestBrowserUsesHTTP3(t *testing.T) {
 	must(t, paused, err)
 	env.dockerLater(t, "unpause", env.container("blackbox"))
 	time.Sleep(time.Second) // the time below is in whole seconds
-	since := time.Now().UTC().Format(time.RFC3339)
+	since := env.logTime(t)
 	// Chrome resolves *.localhost to ::1 first, and the lab listens on IPv4 only.
 	out, err := run(t, "", nil, chrome, "--headless=new", "--disable-gpu", "--no-first-run",
 		"--user-data-dir="+t.TempDir(), "--host-resolver-rules=MAP *.localhost 127.0.0.1",

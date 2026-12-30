@@ -152,8 +152,9 @@ If a person or an organization has that name, set GITEON_FORGE_ACCOUNT to anothe
     jq -e --arg id "$id" --arg to "$callback" 'any(.client_id == $id and .redirect_uris == [$to])' >/dev/null; then
     return
   fi
-  # Each change makes a new secret and ends the old one, so the old file must not outlive a failure here.
-  rm -f -- "$client"
+  # Each change makes a new secret and ends the old one. After a failure here, the next try must not take the old one
+  # for good. But the file has to exist, or giteond couldn't start again after a backup.
+  printf unfinished:unfinished | store_secret giteon_oauth_client
   data=$(jq -n --arg to "$callback" '{name: "Giteon", redirect_uris: [$to], confidential_client: true}')
   id=$(printf '%s' "$apps" | jq -r 'map(select(.name == "Giteon"))[0].id // empty')
   if [ -n "$id" ]; then

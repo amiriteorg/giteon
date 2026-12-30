@@ -4,6 +4,7 @@ package lab
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"io"
@@ -70,6 +71,14 @@ func (b *browser) signInToGiteon(t *testing.T, consent bool) (status int, body s
 	if !strings.HasPrefix(to, env.url(env.gitHost)+"/login/oauth/authorize?") {
 		t.Fatalf("signing in leads to %q", to)
 	}
+	back, asked := b.authorize(t, to, consent)
+	status, _, body = b.visit(t, "GET", back, nil)
+	return status, body, asked
+}
+
+// authorize opens the forge's page for consent, and returns where that leads.
+func (b *browser) authorize(t *testing.T, to string, consent bool) (back string, asked bool) {
+	t.Helper()
 	status, back, page := b.visit(t, "GET", to, nil)
 	if status == http.StatusOK {
 		asked = true
@@ -82,8 +91,36 @@ func (b *browser) signInToGiteon(t *testing.T, consent bool) (status int, body s
 	if !strings.HasPrefix(back, env.url(env.giteonHost)+"/auth/callback?") {
 		t.Fatalf("the forge leads back to %q: %s", back, page)
 	}
-	status, _, body = b.visit(t, "GET", back, nil)
-	return status, body, asked
+	return back, asked
+}
+
+// registration returns what giteond uses to get tokens from the forge.
+func registration(t *testing.T) (id, secret string) {
+	t.Helper()
+	id, secret, _ = strings.Cut(labSecret(t, "giteon_oauth_client"), ":")
+	return id, secret
+}
+
+func labSecret(t *testing.T, name string) string {
+	t.Helper()
+	content, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "secrets", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(content)
+}
+
+// withdraw takes back the person's consent, in the forge's settings.
+func (b *browser) withdraw(t *testing.T) {
+	t.Helper()
+	_, _, body := b.visit(t, "GET", env.url(env.gitHost)+"/user/settings/applications", nil)
+	revoke := regexp.MustCompile(`/user/settings/applications/oauth2/\d+/revoke/(\d+)`).FindStringSubmatch(body)
+	if revoke == nil {
+		t.Fatal("the forge doesn't list Giteon among the person's applications")
+	}
+	if status, _, body := b.visit(t, "POST", env.url(env.gitHost)+revoke[0], url.Values{"id": {revoke[1]}}); status != http.StatusOK {
+		t.Fatalf("withdraw = %d: %s", status, body)
+	}
 }
 
 func (l *lab) giteonBrowser(t *testing.T, u *user) *browser {
@@ -161,24 +198,12 @@ func TestSignInToGiteon(t *testing.T) {
 	})
 
 	t.Run("withdrawing consent ends every session", func(t *testing.T) {
-		forge := env.webClient(t, alice)
-		withdraw := func() {
-			t.Helper()
-			page := &browser{Client: forge}
-			_, _, body := page.visit(t, "GET", env.url(env.gitHost)+"/user/settings/applications", nil)
-			revoke := regexp.MustCompile(`/user/settings/applications/oauth2/\d+/revoke/(\d+)`).FindStringSubmatch(body)
-			if revoke == nil {
-				t.Fatal("the forge doesn't list Giteon among Alice's applications")
-			}
-			if status, _, body := page.visit(t, "POST", env.url(env.gitHost)+revoke[0], url.Values{"id": {revoke[1]}}); status != http.StatusOK {
-				t.Fatalf("withdraw = %d: %s", status, body)
-			}
-		}
-		withdraw()
+		forge := &browser{Client: env.webClient(t, alice)}
+		forge.withdraw(t)
 		a.giteon(t, path, http.StatusUnauthorized)
 
 		lost := env.giteonBrowser(t, alice)
-		withdraw()
+		forge.withdraw(t)
 		again := env.giteonBrowser(t, alice)
 		again.giteon(t, path, http.StatusOK)
 		lost.giteon(t, path, http.StatusUnauthorized)
@@ -220,6 +245,30 @@ func TestSignInToGiteon(t *testing.T) {
 		c.giteon(t, "/api/v1/me", http.StatusUnauthorized)
 	})
 
+	// Anybody can send a link to the forge's page that asks for less than Giteon needs. The forge keeps to that.
+	t.Run("consent to too little", func(t *testing.T) {
+		dave := env.newUser(t, "dave")
+		id, _ := registration(t)
+		d := &browser{Client: env.webClient(t, dave)}
+		for _, scope := range []string{"read:user", "openid read:user"} {
+			d.authorize(t, env.url(env.gitHost)+"/login/oauth/authorize?"+url.Values{"client_id": {id}, "response_type": {"code"}, "state": {"x"},
+				"redirect_uri": {env.url(env.giteonHost) + "/auth/callback"}, "scope": {scope}}.Encode(), true)
+			status, body, asked := d.signInToGiteon(t, true)
+			if status == http.StatusSeeOther {
+				body = d.giteon(t, "/", http.StatusForbidden)
+			}
+			if asked || !strings.Contains(body, "revoke Giteon&#39;s access") {
+				t.Errorf("%s: = %d, asked again %v: %s", scope, status, asked, body)
+			}
+			d.withdraw(t)
+			if status, body, _ := d.signInToGiteon(t, true); status != http.StatusSeeOther {
+				t.Errorf("%s: after following the advice = %d: %s", scope, status, body)
+			}
+			d.giteon(t, "/", http.StatusOK)
+			d.withdraw(t)
+		}
+	})
+
 	t.Run("a deleted account", func(t *testing.T) {
 		b.giteon(t, "/api/v1/me", http.StatusOK)
 		env.forgejo(t, "admin", "user", "delete", "--purge", "--username", bob.name)
@@ -253,13 +302,73 @@ func TestSignInToGiteon(t *testing.T) {
 	})
 }
 
-// GIT-020: Giteon's own account in the forge can do nothing but keep its registration.
-func TestGiteonsAccountIsOrdinary(t *testing.T) {
-	token, err := os.ReadFile(filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "secrets/giteon_forge_token"))
+// GIT-020: after a break-in, one command ends whatever a thief of Giteon's secrets and of a person's tokens has.
+func TestSignOutEverybody(t *testing.T) {
+	alice := env.newUser(t, "alice")
+	b := env.giteonBrowser(t, alice)
+	id, secret := registration(t)
+	type tokens struct {
+		Access  string `json:"access_token"`
+		Refresh string `json:"refresh_token"`
+	}
+	ask := func(id, secret string, form url.Values) (int, tokens, string) {
+		t.Helper()
+		form.Set("client_id", id)
+		form.Set("client_secret", secret)
+		status, _, body := (&browser{Client: env.client()}).visit(t, "POST", env.url(env.gitHost)+"/login/oauth/access_token", form)
+		var got tokens
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatalf("= %d %s", status, body)
+		}
+		return status, got, body
+	}
+	callback := env.url(env.giteonHost) + "/auth/callback"
+	back, _ := b.authorize(t, env.url(env.gitHost)+"/login/oauth/authorize?"+url.Values{"client_id": {id}, "response_type": {"code"},
+		"state": {"x"}, "redirect_uri": {callback}}.Encode(), true)
+	returned, err := url.Parse(back)
 	if err != nil {
 		t.Fatal(err)
 	}
-	giteon := &user{name: "giteon", token: string(token)}
+	_, stolen, _ := ask(id, secret, url.Values{"grant_type": {"authorization_code"}, "code": {returned.Query().Get("code")}, "redirect_uri": {callback}})
+	giteon, thief := &user{token: labSecret(t, "giteon_forge_token")}, &user{}
+	check := func(want int) {
+		t.Helper()
+		for name, u := range map[string]*user{"Alice's token": thief, "Giteon's own token": giteon} {
+			if status, body := env.do(t, u, "GET", "/api/v1/user", nil); status != want {
+				t.Errorf("%s: %d, want %d: %s", name, status, want, body)
+			}
+		}
+		b.giteon(t, "/api/v1/me", want)
+	}
+	refresh := func(id, secret string) (int, tokens, string) {
+		return ask(id, secret, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {stolen.Refresh}})
+	}
+	status, next, body := refresh(id, secret)
+	if stolen = next; status != http.StatusOK || next.Refresh == "" {
+		t.Fatalf("control: the stolen refresh token = %d %s", status, body)
+	}
+	thief.token = stolen.Access
+	check(http.StatusOK)
+
+	out, err := run(t, env.root, nil, filepath.Join(env.root, "infra/scripts/lab.sh"), "sign-out-everybody", "--yes")
+	must(t, out, err)
+	check(http.StatusUnauthorized)
+	if status, _, body := refresh(id, secret); status != http.StatusBadRequest || !strings.Contains(body, "invalid_client") {
+		t.Errorf("the stolen refresh token with the old secret = %d %s", status, body)
+	}
+	// Even if the thief comes back for the new secret.
+	if status, _, body := refresh(registration(t)); status != http.StatusBadRequest || !strings.Contains(body, "unable to parse refresh token") {
+		t.Errorf("the stolen refresh token with the new secret = %d %s", status, body)
+	}
+	if status, body, asked := b.signInToGiteon(t, true); status != http.StatusSeeOther || !asked {
+		t.Errorf("Alice signs in again = %d, asked for consent %v: %s", status, asked, body)
+	}
+	b.giteon(t, "/api/v1/me", http.StatusOK)
+}
+
+// GIT-020: Giteon's own account in the forge can do nothing but keep its registration.
+func TestGiteonsAccountIsOrdinary(t *testing.T) {
+	giteon := &user{name: "giteon", token: labSecret(t, "giteon_forge_token")}
 	alice := env.newUser(t, "alice")
 	repo, _ := env.newRepo(t, alice, "corpus")
 	var me struct {
@@ -355,7 +464,35 @@ func TestRegistration(t *testing.T) {
 		t.Errorf("a backup without the forge's token: %v: %s", err, out)
 	}
 	up("GITEON_FORGE_ACCOUNT=giteon-app")
-	id, _ = client()
+	id, secret = client()
+
+	// The forge refuses the change halfway. giteond must still be able to start, and the next try has to finish.
+	good, err := os.ReadFile(token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	give := func(content string) {
+		t.Helper()
+		if err := errors.Join(os.Remove(token), os.WriteFile(token, []byte(content), 0o444)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	out, err = env.docker(t, "exec", project+"-forgejo-1", "forgejo", "-c", "/run/forgejo/app.ini", "admin", "user", "generate-access-token",
+		"--raw", "--username", "giteon-app", "--token-name", "reads-only", "--scopes", "read:user")
+	give(strings.TrimSpace(must(t, out, err)))
+	if out, err := script("lab.sh", []string{"GITEON_HOST=other.localhost"}, "up"); err == nil || !strings.Contains(out, "could not register Giteon") {
+		t.Errorf("control: the change was not refused: %v: %s", err, out)
+	}
+	out, err = script("backup.sh", nil)
+	must(t, out, err)
+	if after := container(); !strings.Contains(after, "healthy") {
+		t.Errorf("after a backup, giteond is %s", after)
+	}
+	give(string(good))
+	up()
+	if sameID, other := client(); sameID != id || other == secret {
+		t.Errorf("after the repair: same id %v, same secret %v", sameID == id, other == secret)
+	}
 
 	// A new forge finds the folder of an earlier one.
 	out, err = script("lab.sh", nil, "destroy", "--yes")

@@ -23,7 +23,10 @@ var (
 	// account is gone. But Forgejo says the same when it can't read its own database.
 	ErrSignedOut = errors.New("the forge does not accept the tokens")
 	ErrForbidden = errors.New("the forge forbids it")
-	ErrNotFound  = errors.New("the forge has no such thing, or does not say")
+	// ErrConsent means that the person's consent covers less than Giteon asks for. Forgejo keeps the scopes of the
+	// first time, and anybody can send people a link to its page that asks for fewer.
+	ErrConsent  = fmt.Errorf("%w: the person's consent does not cover it", ErrForbidden)
+	ErrNotFound = errors.New("the forge has no such thing, or does not say")
 	// ErrUnavailable covers everything else, from a timeout to an answer that makes no sense.
 	ErrUnavailable = errors.New("the forge did not answer as expected")
 )
@@ -84,6 +87,9 @@ func (c *Client) Exchange(ctx context.Context, code, verifier string) (user int6
 		Subject int64 `json:"sub,string"`
 	}
 	raw, _ := answer.Extra("id_token").(string)
+	if raw == "" {
+		return 0, Tokens{}, ErrConsent
+	}
 	if err := claims(raw, &id); err != nil || id.Subject <= 0 {
 		return 0, Tokens{}, fmt.Errorf("%w: token endpoint: it doesn't say who signed in", ErrUnavailable)
 	}
@@ -233,6 +239,11 @@ func (c *Client) get(ctx context.Context, access, path string, query url.Values,
 	case http.StatusUnauthorized:
 		return nil, ErrSignedOut
 	case http.StatusForbidden:
+		var why struct{ Message string }
+		_ = json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&why)
+		if strings.Contains(why.Message, "required scope") {
+			return nil, ErrConsent
+		}
 		return nil, ErrForbidden
 	case http.StatusNotFound:
 		return nil, ErrNotFound

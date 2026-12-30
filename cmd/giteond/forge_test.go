@@ -25,6 +25,7 @@ type fakeForge struct {
 	users     map[int64]string
 	members   map[int64][]int64 // who may see a repository
 	consent   map[int64]*consent
+	narrow    map[int64][]string // the scopes of a person who agreed to fewer than Giteon asks for
 	codes     map[string]code
 	access    map[string]int64
 	tokenLife time.Duration
@@ -48,7 +49,7 @@ const clientID, clientSecret = "client-id", "client-secret-5f1d"
 func newForge(t *testing.T) *fakeForge {
 	f := &fakeForge{
 		users: map[int64]string{}, members: map[int64][]int64{}, consent: map[int64]*consent{},
-		codes: map[string]code{}, access: map[string]int64{}, tokenLife: time.Hour,
+		narrow: map[int64][]string{}, codes: map[string]code{}, access: map[string]int64{}, tokenLife: time.Hour,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", func(http.ResponseWriter, *http.Request) {})
@@ -109,8 +110,9 @@ func (f *fakeForge) repository(id, user int64) map[string]any {
 		"id": id, "full_name": fmt.Sprintf("owner/repo-%d", id), "description": "a <b>description</b>", "private": true,
 		"default_branch": "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",
-		"updated_at":  "2026-12-30T12:00:00+01:00",
-		"permissions": map[string]bool{"admin": f.members[id][0] == user, "push": f.members[id][0] == user, "pull": id != 5 || f.members[id][0] == user},
+		"updated_at": "2026-12-30T12:00:00+01:00",
+		// Others may write to 4, and see only the issues of 5.
+		"permissions": map[string]bool{"admin": f.members[id][0] == user, "push": f.members[id][0] == user || id == 4, "pull": f.members[id][0] == user || id != 5},
 	}
 }
 
@@ -121,6 +123,10 @@ func (f *fakeForge) as(next func(http.ResponseWriter, *http.Request, int64)) htt
 		user, ok := f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 		if !ok {
 			answer(w, 401, map[string]any{"message": "invalid username, password or token"})
+			return
+		}
+		if f.narrow[user] != nil && strings.Contains(r.URL.Path, "/repo") {
+			answer(w, 403, map[string]any{"message": "token does not have at least one of required scope(s): [read:repository]"})
 			return
 		}
 		next(w, r, user)
@@ -191,8 +197,12 @@ func (f *fakeForge) tokens(r *http.Request) (int, map[string]any) {
 	access, refresh, id := jwt(`{"gnt":%d,"tt":0}`, c.id), jwt(`{"gnt":%d,"tt":1,"cnt":%d}`, c.id, c.counter), jwt(`{"sub":"%d"}`, user)
 	f.access[access] = user
 	f.issued = append(f.issued, access, refresh, id)
-	return 200, map[string]any{"access_token": access, "token_type": "bearer", "expires_in": int(f.tokenLife.Seconds()),
+	body := map[string]any{"access_token": access, "token_type": "bearer", "expires_in": int(f.tokenLife.Seconds()),
 		"refresh_token": refresh, "id_token": id}
+	if f.narrow[user] != nil && !slices.Contains(f.narrow[user], "openid") {
+		delete(body, "id_token")
+	}
+	return 200, body
 }
 
 func jwt(claims string, values ...any) string {
@@ -203,6 +213,7 @@ func jwt(claims string, values ...any) string {
 func (f *fakeForge) withdraw(user int64) {
 	f.set(func() {
 		delete(f.consent, user)
+		delete(f.narrow, user)
 		for token, owner := range f.access {
 			if owner == user {
 				delete(f.access, token)

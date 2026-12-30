@@ -191,7 +191,9 @@ func TestAPIContract(t *testing.T) {
 	spec := apitest.Load(t)
 	s := newServer(t)
 	people := map[string]*http.Client{"alice": s.signIn(t, alice), "bob": s.signIn(t, bob), "nobody": s.browser(t)}
-	s.forge.members[5] = []int64{alice, bob} // Bob sees the issues only
+	for _, id := range []int64{3, 4, 5} {
+		s.forge.members[id] = []int64{alice, bob}
+	}
 	covered := map[string]bool{}
 	for name, tc := range map[string]struct {
 		who, operation, path string
@@ -203,6 +205,8 @@ func TestAPIContract(t *testing.T) {
 		"list":            {"alice", "/api/v1/repos", "/api/v1/repos", 200, apitest.List, `"id":"5"`, 0},
 		"first page":      {"alice", "/api/v1/repos", "/api/v1/repos?limit=2", 200, apitest.List, `"next_cursor":"2"`, 0},
 		"repository":      {"alice", "/api/v1/repos/{id}", "/api/v1/repos/1", 200, apitest.Repository, `"permission":"admin"`, 0},
+		"read":            {"bob", "/api/v1/repos/{id}", "/api/v1/repos/3", 200, apitest.Repository, `"permission":"read"`, 0},
+		"write":           {"bob", "/api/v1/repos/{id}", "/api/v1/repos/4", 200, apitest.Repository, `"permission":"write"`, 0},
 		"issues only":     {"bob", "/api/v1/repos/{id}", "/api/v1/repos/5", 200, apitest.Repository, `"permission":"none"`, 0},
 		"not hers":        {"alice", "", "/api/v1/repos/6", 404, apitest.Error, "not_found", 0},
 		"missing":         {"alice", "", "/api/v1/repos/99", 404, apitest.Error, "not_found", 0},
@@ -280,6 +284,29 @@ func TestAccessFollowsTheForge(t *testing.T) {
 	check(true)
 	s.forge.set(func() { s.forge.members[1] = []int64{alice} })
 	check(false)
+}
+
+// Forgejo keeps the scopes that a person agreed to first, and asks with whatever scopes a link has.
+func TestNarrowConsent(t *testing.T) {
+	for name, scopes := range map[string][]string{"without a name": {"read:user"}, "without repositories": {"openid", "read:user"}} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t)
+			s.forge.narrow[alice] = scopes
+			c := s.browser(t)
+			res, body := s.request(t, c, "GET", s.start(t, c, alice))
+			if res.StatusCode == http.StatusSeeOther {
+				res, body = s.request(t, c, "GET", "/")
+			}
+			if res.StatusCode != http.StatusForbidden || !strings.Contains(body, "revoke Giteon&#39;s access") ||
+				!strings.Contains(body, s.forge.URL+"/user/settings/applications") {
+				t.Errorf("= %d %s", res.StatusCode, body)
+			}
+			s.forge.withdraw(alice)
+			s.signInWith(t, c, alice)
+			s.want(t, c, "/", 200)
+			s.want(t, c, "/api/v1/repos/1", 200)
+		})
+	}
 }
 
 func TestSignInRefuses(t *testing.T) {
@@ -575,6 +602,24 @@ func TestWithdrawnConsent(t *testing.T) {
 	}
 }
 
+// New tokens for the old consent arrive only after the person has withdrawn it and signed in again. They are worth
+// nothing, although their counter is higher.
+func TestLateTokensOfWithdrawnConsent(t *testing.T) {
+	s := newServer(t)
+	s.signIn(t, alice)
+	lost := s.signIn(t, alice)
+	s.expire(t)
+	s.forge.delays = []time.Duration{300 * time.Millisecond}
+	var wg sync.WaitGroup
+	wg.Go(func() { s.want(t, lost, "/api/v1/me", 401) })
+	waitFor(t, "the refresh", func() bool { return s.forge.get(func() int { return s.forge.refreshes }) == 1 })
+	s.forge.withdraw(alice)
+	again := s.signIn(t, alice)
+	s.want(t, again, "/api/v1/me", 200)
+	wg.Wait()
+	s.want(t, again, "/api/v1/me", 200)
+}
+
 // The same when the lost browser is asleep in the meantime.
 func TestSignInAfterWithdrawnConsent(t *testing.T) {
 	s := newServer(t)
@@ -618,6 +663,38 @@ func TestSignOut(t *testing.T) {
 	}
 }
 
+// Signing out of the last browser deletes the tokens, unless another one is just signing in.
+func TestSignOutDuringAnotherSignIn(t *testing.T) {
+	s := newServer(t)
+	last := s.signIn(t, alice)
+	tx, err := s.pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	for _, step := range []string{ // what a sign-in does, up to the moment before its end
+		"UPDATE grants SET counter = counter + 1 WHERE forge_user_id = $1",
+		"INSERT INTO sessions VALUES ('new', $1, now() + interval '1 day')",
+	} {
+		if _, err := tx.Exec(t.Context(), step, alice); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var wg sync.WaitGroup
+	wg.Go(func() { s.request(t, last, "POST", "/auth/logout") })
+	waitFor(t, "the sign-out to wait for the sign-in", func() bool {
+		return s.count(t, "pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'") > 0
+	})
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	wg.Wait()
+	s.want(t, last, "/api/v1/me", 401)
+	if grants, sessions := s.count(t, "grants"), s.count(t, "sessions"); grants != 1 || sessions != 1 {
+		t.Errorf("%d grants and %d sessions, want those of the new sign-in", grants, sessions)
+	}
+}
+
 // A browser changes hands, or somebody uses two accounts.
 func TestAnotherPersonInTheSameBrowser(t *testing.T) {
 	s := newServer(t)
@@ -650,7 +727,7 @@ func TestSessionEnds(t *testing.T) {
 	s.want(t, b, "/api/v1/me", 200)
 }
 
-// A new key signs everybody out, for good. This is what to do after a break-in, so no old session may come back when
+// A new key signs everybody out, for good. "lab.sh sign-out-everybody" relies on it, so no old session may come back when
 // its owner signs in again.
 func TestNewKey(t *testing.T) {
 	s := newServer(t)

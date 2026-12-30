@@ -16,6 +16,8 @@ usage: lab.sh <command>
   compose   run any other compose command with the lab's settings
   alert     send the owner a test alert, to see that it arrives
   admin     create a site administrator with a one-time password (add a user name)
+  sign-out-everybody
+            end every session in Giteon and every token that the forge gave to it (needs --yes)
   destroy   delete the lab's containers and data volumes (needs --yes)
 USAGE
   exit 2
@@ -118,6 +120,19 @@ case "$cmd" in
     [ -n "$name" ] || die "usage: lab.sh admin <user name>"
     compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user create --admin \
       --username "$name" --email "$name@example.invalid" --random-password --random-password-length 24 --must-change-password
+    ;;
+  sign-out-everybody)
+    # Also for somebody who has copies of the secrets. Whoever holds the token of Giteon's account can get a new
+    # secret for the registration, so the account goes too. If this stops halfway, run it again.
+    [ "${1:-}" = --yes ] || die "everybody will have to sign in and consent again; repeat with --yes"
+    if account=$(forge_api GET /user 2>/dev/null | jq -er .login); then
+      quietly compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user delete --username "$account"
+    fi
+    rm -f -- "$GITEON_SECRETS_DIR"/giteon_{forge_token,oauth_client,token_key}
+    # Forgejo signs all these tokens with this key, and makes a new one when it starts.
+    compose exec --no-TTY forgejo rm -f /var/lib/gitea/jwt/private.pem
+    quietly compose restart forgejo
+    exec "$0" up
     ;;
   destroy)
     [ "${1:-}" = --yes ] || die "this deletes every repository in $GITEON_PROJECT; repeat with --yes"
