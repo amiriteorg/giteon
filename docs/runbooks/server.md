@@ -62,7 +62,8 @@ in `inventory.yml` to another.
 If somebody may have copied Giteon's secrets, its database or a person's tokens:
 
 1. Run `giteon lab sign-out-everybody --yes`. It takes about a minute. Giteon and the forge are away for that time, and
-   everybody has to sign in to Giteon again. If it stops with an error, follow the message and run it again.
+   everybody has to sign in to Giteon again. Whoever administrates a repository that Giteon follows has to have it
+   followed again. If the command stops with an error, follow the message and run it again.
 2. What somebody did with a stolen token stays. In each repository that its owner may write to, look for deploy keys,
    webhooks, collaborators and commits that nobody knows.
 3. A server that somebody else controlled needs more: build a new one from a backup.

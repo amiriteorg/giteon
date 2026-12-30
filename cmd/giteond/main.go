@@ -19,6 +19,7 @@ import (
 	"github.com/amiriteorg/giteon/db"
 	"github.com/amiriteorg/giteon/internal/api"
 	"github.com/amiriteorg/giteon/internal/auth"
+	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/config"
 	"github.com/amiriteorg/giteon/internal/forge"
 	"github.com/amiriteorg/giteon/internal/health"
@@ -62,14 +63,17 @@ func serve(log *slog.Logger) error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	handler, people, err := routes(cfg, pool, log)
+	handler, people, followed, err := routes(cfg, pool, log)
 	if err != nil {
 		return err
 	}
+	looking := make(chan struct{})
+	go func() { followed.Run(ctx); close(looking) }()
+	defer func() { stop(); <-looking }()
 	go func() {
 		for {
-			if err := people.Sweep(ctx); err != nil && ctx.Err() == nil {
-				log.Warn("could not delete ended sessions", "error", err)
+			if err := errors.Join(people.Sweep(ctx), followed.Sweep(ctx)); err != nil && ctx.Err() == nil {
+				log.Warn("could not delete what has run out", "error", err)
 			}
 			select {
 			case <-ctx.Done():
@@ -107,16 +111,20 @@ func serve(log *slog.Logger) error {
 }
 
 // routes puts everything that giteond serves together.
-func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handler, *auth.Service, error) {
+func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handler, *auth.Service, *changes.Service, error) {
 	forgejo := forge.New(cfg.ForgejoURL, cfg.ForgejoPublicURL, cfg.OAuthClientID, cfg.OAuthClientSecret,
 		cfg.URL.JoinPath("auth/callback").String())
 	people, err := auth.New(pool, forgejo, cfg.TokenKey)
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
+	}
+	followed, err := changes.New(pool, forgejo, changes.Reader{Name: cfg.ReaderName, Token: cfg.ReaderToken}, cfg.WebhookURL.String(), cfg.TokenKey, log)
+	if err != nil {
+		return nil, nil, nil, err
 	}
 
 	app := http.NewServeMux()
-	api.Register(app, people, forgejo, log)
+	api.Register(app, people, forgejo, followed, log)
 	web.Register(app, people, forgejo, cfg.ForgejoPublicURL, log)
 
 	client := &http.Client{Timeout: 5 * time.Second}
@@ -128,7 +136,7 @@ func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handl
 	mux.Handle("/", api.Protect(app, web.ContentSecurityPolicy, log))
 	mux.Handle("/healthz", probes)
 	mux.Handle("/readyz", probes)
-	return mux, people, nil
+	return mux, people, followed, nil
 }
 
 func openDatabase(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {

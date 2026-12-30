@@ -21,6 +21,7 @@ import (
 	"github.com/amiriteorg/giteon/db"
 	"github.com/amiriteorg/giteon/internal/apitest"
 	"github.com/amiriteorg/giteon/internal/auth"
+	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/config"
 	"github.com/amiriteorg/giteon/internal/pgtest"
 )
@@ -33,12 +34,14 @@ const alice, bob = 7, 8
 // repositories 1 to 5, Bob owns 6.
 type server struct {
 	*httptest.Server
-	forge  *fakeForge
-	pool   *pgxpool.Pool
-	log    *lockedBuffer
-	config config.Config
-	people *auth.Service
-	routes http.Handler
+	forge   *fakeForge
+	pool    *pgxpool.Pool
+	log     *lockedBuffer
+	config  config.Config
+	people  *auth.Service
+	changes *changes.Service
+	routes  http.Handler
+	stop    func() // ends the part that looks at repositories
 }
 
 type lockedBuffer struct {
@@ -82,18 +85,27 @@ func newServer(t *testing.T) *server {
 	s.config = config.Config{
 		URL: parse(s.URL), ForgejoURL: parse(s.forge.URL), ForgejoPublicURL: parse(s.forge.URL),
 		OAuthClientID: clientID, OAuthClientSecret: clientSecret, TokenKey: bytes.Repeat([]byte{7}, 32),
+		ReaderName: "giteon", ReaderToken: readerToken, WebhookURL: parse(s.URL + "/internal/webhooks/forge"),
 	}
+	s.stop = func() {}
 	s.restart(t)
+	t.Cleanup(func() { s.stop() })
 	return s
 }
 
 // restart starts giteond again, with the settings as they are now.
 func (s *server) restart(t *testing.T) {
 	t.Helper()
+	s.stop()
 	var err error
-	if s.routes, s.people, err = routes(s.config, s.pool, slog.New(slog.NewJSONHandler(s.log, nil))); err != nil {
+	if s.routes, s.people, s.changes, err = routes(s.config, s.pool, slog.New(slog.NewJSONHandler(s.log, nil))); err != nil {
 		t.Fatal(err)
 	}
+	ctx, cancel := context.WithCancel(context.Background())
+	ended := make(chan struct{})
+	followed := s.changes
+	go func() { followed.Run(ctx); close(ended) }()
+	s.stop = func() { cancel(); <-ended }
 }
 
 func (s *server) browser(t *testing.T) *http.Client {
@@ -194,6 +206,11 @@ func TestAPIContract(t *testing.T) {
 	for _, id := range []int64{3, 4, 5} {
 		s.forge.members[id] = []int64{alice, bob}
 	}
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.follow(t, people["alice"], 1)
+	s.forge.push(1, "refs/heads/topic", "a1")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, people["alice"], 1, "refs/heads/topic - a1")
 	covered := map[string]bool{}
 	for name, tc := range map[string]struct {
 		who, operation, path string
@@ -208,6 +225,12 @@ func TestAPIContract(t *testing.T) {
 		"read":            {"bob", "/api/v1/repos/{id}", "/api/v1/repos/3", 200, apitest.Repository, `"permission":"read"`, 0},
 		"write":           {"bob", "/api/v1/repos/{id}", "/api/v1/repos/4", 200, apitest.Repository, `"permission":"write"`, 0},
 		"issues only":     {"bob", "/api/v1/repos/{id}", "/api/v1/repos/5", 200, apitest.Repository, `"permission":"none"`, 0},
+		"following":       {"alice", "/api/v1/repos/{id}/following", "/api/v1/repos/1/following", 200, apitest.Following, `"state":"following"`, 0},
+		"changes":         {"alice", "/api/v1/repos/{id}/changes", "/api/v1/repos/1/changes", 200, apitest.Changes, `"name":"refs/heads/topic","before":null,"after":"a1"`, 0},
+		"no new changes":  {"alice", "", "/api/v1/repos/1/changes?after=77", 200, apitest.Changes, `{"changes":[],"cursor":"77"}`, 0},
+		"odd change":      {"alice", "", "/api/v1/repos/1/changes?after=-1", 400, apitest.Error, "invalid_request", 0},
+		"not followed":    {"alice", "", "/api/v1/repos/2/changes", 409, apitest.Error, "not_followed", 0},
+		"not the code":    {"bob", "", "/api/v1/repos/5/changes", 403, apitest.Error, "forbidden", 0},
 		"not hers":        {"alice", "", "/api/v1/repos/6", 404, apitest.Error, "not_found", 0},
 		"missing":         {"alice", "", "/api/v1/repos/99", 404, apitest.Error, "not_found", 0},
 		"odd id":          {"alice", "", "/api/v1/repos/..%2fuser", 404, apitest.Error, "not_found", 0},

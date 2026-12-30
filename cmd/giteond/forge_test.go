@@ -24,6 +24,8 @@ type fakeForge struct {
 	mu        sync.Mutex
 	users     map[int64]string
 	members   map[int64][]int64 // who may see a repository
+	content   map[int64]*content
+	slow      func(path string) // called before each answer to Giteon's own account
 	consent   map[int64]*consent
 	narrow    map[int64][]string // the scopes of a person who agreed to fewer than Giteon asks for
 	codes     map[string]code
@@ -48,8 +50,8 @@ const clientID, clientSecret = "client-id", "client-secret-5f1d"
 
 func newForge(t *testing.T) *fakeForge {
 	f := &fakeForge{
-		users: map[int64]string{}, members: map[int64][]int64{}, consent: map[int64]*consent{},
-		narrow: map[int64][]string{}, codes: map[string]code{}, access: map[string]int64{}, tokenLife: time.Hour,
+		users: map[int64]string{reader: "giteon"}, members: map[int64][]int64{}, content: map[int64]*content{}, consent: map[int64]*consent{},
+		narrow: map[int64][]string{}, codes: map[string]code{}, access: map[string]int64{readerToken: reader}, tokenLife: time.Hour,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", func(http.ResponseWriter, *http.Request) {})
@@ -82,7 +84,16 @@ func newForge(t *testing.T) *fakeForge {
 		}
 		answer(w, 200, f.repository(id, user))
 	}))
+	f.registerContent(mux)
 	f.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") == "Bearer "+readerToken {
+			f.mu.Lock()
+			slow := f.slow
+			f.mu.Unlock()
+			if slow != nil {
+				slow(r.URL.Path)
+			}
+		}
 		if status := f.get(func() int { return f.status }); status != 0 {
 			answer(w, status, map[string]any{"message": "secret detail"})
 			return
@@ -108,7 +119,9 @@ func (f *fakeForge) set(change func()) {
 func (f *fakeForge) repository(id, user int64) map[string]any {
 	return map[string]any{
 		"id": id, "full_name": fmt.Sprintf("owner/repo-%d", id), "description": "a <b>description</b>", "private": true,
-		"default_branch": "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
+		"empty":             f.content[id] == nil || len(f.content[id].refs) == 0,
+		"has_pull_requests": f.content[id] == nil || !f.content[id].noPulls,
+		"default_branch":    "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",
 		"updated_at": "2026-12-30T12:00:00+01:00",
 		// Others may write to 4, and see only the issues of 5.

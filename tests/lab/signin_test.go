@@ -476,9 +476,31 @@ func TestRegistration(t *testing.T) {
 		}
 		return id, secret
 	}
+	// reader checks the token with which giteond looks at repositories: whose it is, and that it can only read.
+	reader := func(account string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(state, "secrets/giteon_reader"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, token, _ := strings.Cut(string(raw), ":")
+		if name != account {
+			t.Errorf("the reader is %s, want %s", name, account)
+		}
+		for request, want := range map[string]string{"GET repos/search": "200", "POST user/repos": "403", "GET user": "403"} {
+			method, path, _ := strings.Cut(request, " ")
+			cmd := exec.Command("docker", "--context", env.dockerContext, "exec", "-i", project+"-forgejo-1", "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+				"--config", "-", "-X", method, "http://127.0.0.1:3000/api/v1/"+path)
+			cmd.Stdin = strings.NewReader("header = \"Authorization: token " + token + "\"\n")
+			if out, err := cmd.CombinedOutput(); err != nil || string(out) != want {
+				t.Errorf("%s with the reader's token = %s (%v), want %s", request, out, err, want)
+			}
+		}
+	}
 
 	up()
 	id, secret := client()
+	reader("giteon")
 	before := container()
 	up()
 	if sameID, same := client(); sameID != id || same != secret || container() != before {
@@ -491,6 +513,17 @@ func TestRegistration(t *testing.T) {
 		t.Errorf("another address: same id %v, same secret %v, same giteond %v", sameID == id, other == secret, container() == before)
 	}
 	up()
+
+	// An installation from before GIT-021 has no reader.
+	before = container()
+	if err := os.Remove(filepath.Join(state, "secrets/giteon_reader")); err != nil {
+		t.Fatal(err)
+	}
+	up()
+	reader("giteon")
+	if container() == before {
+		t.Error("giteond has not learned the reader's new token")
+	}
 
 	// The token is lost, or the name is taken: Giteon must use neither account, and must leave everything as it runs.
 	before = container()
@@ -521,6 +554,7 @@ func TestRegistration(t *testing.T) {
 	}
 	up("GITEON_FORGE_ACCOUNT=giteon-app")
 	id, secret = client()
+	reader("giteon-app")
 
 	// The forge refuses the change halfway. giteond must still be able to start, and the next try has to finish.
 	good, err := os.ReadFile(token)

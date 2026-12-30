@@ -9,9 +9,9 @@ builds on Hostile.
 **This is in development, and nobody can register yet.** The lab runs a private forge on your machine:
 repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. The
 same setup [installs on a server](docs/runbooks/server.md). Giteon's own part is young: people sign in with their
-forge account and see their repositories, on a page and through [an API](api/openapi.yaml). There is no command
-line, CI runner, agent access or federation yet. [docs/status.md](docs/status.md) says what is done and how it
-was checked.
+forge account and see their repositories, on a page and through [an API](api/openapi.yaml), which also tells what has
+changed in them. There is no command line, CI runner, agent access or federation yet.
+[docs/status.md](docs/status.md) says what is done and how it was checked.
 
 ## Run the lab
 

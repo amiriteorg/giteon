@@ -22,7 +22,8 @@ No person has reviewed anything yet, and the [docket](docket.md) requires that f
 | GIT-013 Backup and restore | Works, runs daily on a server, with a copy that the server can't delete | `TestBackupAndRestore`, `TestOffsiteCopy`, `TestBackupNeedsStoppedWriters`, `TestInterruptedBackup` |
 | GIT-014 Monitoring | Works, alerts arrive by email, **no check from outside yet** | `TestMonitoring`, `TestAlertsArrive`, `TestProbe`, `make monitoring` for the thresholds and `make worker` for the emails. [ADR 0005](adr/0005-monitoring.md), [runbook](runbooks/alerts.md) |
 | GIT-020 Signing in, API | Done in the lab | `TestSignInToGiteon`, `TestSignOutEverybody`, `TestGiteonsAccountIsOrdinary`, `TestRegistration`, and `cmd/giteond`: `TestAPIContract`, `TestAccessFollowsTheForge`, `TestSignInRefuses`, `TestTokensStayInside`, `TestDatabaseIsNotEnough`, `TestRefresh`, `TestSlowForge`, `TestWithdrawnConsent`, `TestNarrowConsent`, `TestSignOut`. [ADR 0006](adr/0006-sign-in.md) |
-| GIT-015, 021 and later | Not started | |
+| GIT-021 Noticing changes | In progress | `TestChanges`, `TestRegistration`, and `cmd/giteond`: `TestMessages`, `TestPullRequests`, `TestPullRequestsSwitchedOff`, `TestForgeOutage`, `TestSlowLook`, `TestWhoMayFollow`. [ADR 0007](adr/0007-changes.md) |
+| GIT-015, 022 and later | Not started | |
 
 The contract's own README still says "proposed", because changing it would change the approved digest.
 

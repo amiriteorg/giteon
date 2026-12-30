@@ -102,6 +102,8 @@ services:
       # Off until an isolated runner exists (GIT-030) and a federation lab exists (GIT-050).
       FORGEJO__actions__ENABLED: "false"
       FORGEJO__federation__ENABLED: "false"
+      # Webhooks may go to public addresses, as always, and to giteond. It answers there as it answers the internet.
+      FORGEJO__webhook__ALLOWED_HOST_LIST: external,giteond
       FORGEJO__mailer__ENABLED: "false"
       FORGEJO__log__LEVEL: Info
       # No line per request: paths name private repositories and queries can carry tokens.
@@ -150,7 +152,9 @@ services:
       GITEON_FORGEJO_PUBLIC_URL: ${GIT_URL:?}
       GITEON_OAUTH_CLIENT_FILE: /run/secrets/giteon_oauth_client
       GITEON_TOKEN_KEY_FILE: /run/secrets/giteon_token_key
-    secrets: [giteon_db_password, giteon_oauth_client, giteon_token_key]
+      GITEON_READER_FILE: /run/secrets/giteon_reader
+      GITEON_WEBHOOK_URL: http://giteond:8000/internal/webhooks/forge
+    secrets: [giteon_db_password, giteon_oauth_client, giteon_token_key, giteon_reader]
     labels:
       giteon.files: ${GITEOND_FILES_SHA256:-} # giteond reads them only at the start
     networks: [data, edge]
@@ -184,6 +188,7 @@ secrets:
   giteon_db_password: { file: "${GITEON_SECRETS_DIR:?}/giteon_db_password" }
   giteon_token_key: { file: "${GITEON_SECRETS_DIR:?}/giteon_token_key" }
   giteon_oauth_client: { file: "${GITEON_SECRETS_DIR:?}/giteon_oauth_client" }
+  giteon_reader: { file: "${GITEON_SECRETS_DIR:?}/giteon_reader" }
   forgejo_secret_key: { file: "${GITEON_SECRETS_DIR:?}/forgejo_secret_key" }
   forgejo_internal_token: { file: "${GITEON_SECRETS_DIR:?}/forgejo_internal_token" }
   forgejo_lfs_jwt_secret: { file: "${GITEON_SECRETS_DIR:?}/forgejo_lfs_jwt_secret" }

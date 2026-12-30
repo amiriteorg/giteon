@@ -20,7 +20,7 @@ forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_t
 SIGNING_SECRET_NAMES="forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_token_key"
 # Given out by Forgejo, see init_sign_in. They may be missing.
 # shellcheck disable=SC2034 # used by the scripts that source this file
-FORGE_SECRET_NAMES="giteon_forge_token giteon_oauth_client"
+FORGE_SECRET_NAMES="giteon_forge_token giteon_oauth_client giteon_reader"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -75,11 +75,9 @@ compose() {
     EDGE_FILES_SHA256=$(sha256 "$GITEON_TLS_DIR/edge.crt" "$ROOT"/infra/config/traefik/* | cut -d' ' -f1 | tr '\n' -)
     export EDGE_FILES_SHA256
   fi
-  # The same for giteond.
-  if [ -s "$GITEON_SECRETS_DIR/giteon_oauth_client" ]; then
-    GITEOND_FILES_SHA256=$(cat "$GITEON_SECRETS_DIR"/giteon_{oauth_client,token_key} | sha256 | cut -d' ' -f1)
-    export GITEOND_FILES_SHA256
-  fi
+  # The same for giteond. Before init_sign_in, some of these files don't exist.
+  GITEOND_FILES_SHA256=$({ cat "$GITEON_SECRETS_DIR"/giteon_{oauth_client,token_key,reader} 2>/dev/null || true; } | sha256 | cut -d' ' -f1)
+  export GITEOND_FILES_SHA256
   if docker compose version >/dev/null 2>&1; then
     docker compose "${files[@]}" "$@"
   else
@@ -133,10 +131,14 @@ forge_users() { compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini ad
 # address too, so this is good enough for deleting them, and not for trusting them.
 own_accounts() { forge_users list 2>/dev/null | awk '$3 ~ /@giteond\.invalid$/ {print $2}'; }
 
-# Calls Forgejo's API as Giteon's own account: method, path, and JSON to send. The token goes through standard
-# input, so no process list shows it.
-forge_api() {
-  printf 'header = "Authorization: token %s"\n' "$(cat "$GITEON_SECRETS_DIR/giteon_forge_token")" |
+# Calls Forgejo's API as Giteon's own account: method, path, and JSON to send.
+forge_api() { forge_api_with "$(cat "$GITEON_SECRETS_DIR/giteon_forge_token")" "$@"; }
+
+# The same with another token. It goes through standard input, so no process list shows it.
+forge_api_with() {
+  local token=$1
+  shift
+  printf 'header = "Authorization: token %s"\n' "$token" |
     compose exec --no-TTY forgejo curl --config - --silent --show-error --fail --max-time 30 --request "$1" \
       --header 'Content-Type: application/json' ${3:+--data "$3"} "http://127.0.0.1:3000/api/v1$2"
 }
@@ -145,7 +147,7 @@ forge_api() {
 # It belongs to an ordinary account without any repository, whose password nobody knows. If this fails, the
 # giteond that was running goes on.
 init_sign_in() {
-  local created apps app id data account=${GITEON_FORGE_ACCOUNT:-giteon} callback=${GITEON_URL}auth/callback client=$GITEON_SECRETS_DIR/giteon_oauth_client
+  local created apps app id data reader account=${GITEON_FORGE_ACCOUNT:-giteon} callback=${GITEON_URL}auth/callback client=$GITEON_SECRETS_DIR/giteon_oauth_client
   quietly compose up --detach --wait --wait-timeout 300 forgejo || die "Forgejo did not start"
   # A token may also be from an earlier forge, whose data was deleted.
   if [ ! -s "$GITEON_SECRETS_DIR/giteon_forge_token" ] || ! apps=$(forge_api GET /user/applications/oauth2); then
@@ -162,6 +164,14 @@ Run lab.sh sign-out-everybody --yes, which makes both anew. Everybody then has t
     printf '%s\n' "$created" | sed -nE 's/^Access token was successfully created\.* *([0-9a-f]{40})$/\1/p' | tr -d '\n' |
       store_secret giteon_forge_token
     apps=$(forge_api GET /user/applications/oauth2) || die "Forgejo does not accept its new token"
+  fi
+  # With a second token, giteond reads the repositories that people share with this account. It never gets the first.
+  account=$(forge_api GET /user | jq -er .login) || die "Forgejo does not tell the name of Giteon's account"
+  reader=$(cat "$GITEON_SECRETS_DIR/giteon_reader" 2>/dev/null || true)
+  if [ "${reader%%:*}" != "$account" ] || ! forge_api_with "${reader#*:}" GET '/repos/search?limit=1' >/dev/null 2>&1; then
+    created=$(forge_users generate-access-token --raw --username "$account" --token-name "reader-$(random_hex 4)" --scopes read:repository) ||
+      die "Forgejo can't make a token for $account"
+    printf '%s:%s' "$account" "$created" | store_secret giteon_reader
   fi
   id=$(cut -d: -f1 "$client" 2>/dev/null || true)
   if [ -n "$id" ] && printf '%s' "$apps" |

@@ -3,6 +3,7 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -34,6 +35,9 @@ var (
 // Scopes is what a person consents to. Forgejo asks once and keeps the first answer until the person withdraws
 // it, so this has to cover what Giteon will do for them and not only what it does today.
 var scopes = []string{"openid", "read:user", "read:organization", "write:repository", "write:issue"}
+
+// All refs of a repository come in one answer, about 300 bytes for each.
+const maxAnswer = 64 << 20
 
 // Tokens act for one person.
 type Tokens struct {
@@ -167,6 +171,7 @@ type Repository struct {
 	Private       bool      `json:"private"`
 	Archived      bool      `json:"archived"`
 	Empty         bool      `json:"empty"`
+	PullRequests  bool      `json:"has_pull_requests"` // mirrors have none, and an administrator can switch them off
 	DefaultBranch string    `json:"default_branch"`
 	ObjectFormat  string    `json:"object_format_name"`
 	HTMLURL       string    `json:"html_url"`
@@ -222,20 +227,41 @@ func (c *Client) Repository(ctx context.Context, access string, id int64) (Repos
 }
 
 func (c *Client) get(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
+	return c.do(ctx, access, http.MethodGet, path, query, nil, into)
+}
+
+// send changes something. Forgejo's answer doesn't matter as long as it is a yes.
+func (c *Client) send(ctx context.Context, access, method, path string, body any) error {
+	_, err := c.do(ctx, access, method, path, nil, body, nil)
+	return err
+}
+
+func (c *Client) do(ctx context.Context, access, method, path string, query url.Values, body, into any) (http.Header, error) {
 	target := c.api.JoinPath(path)
 	target.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	var content io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		content = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target.String(), content)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+access)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, cause(err))
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
-	case http.StatusOK:
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 	case http.StatusUnauthorized:
 		return nil, ErrSignedOut
 	case http.StatusForbidden:
@@ -250,7 +276,10 @@ func (c *Client) get(ctx context.Context, access, path string, query url.Values,
 	default:
 		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(into); err != nil {
+	if into == nil {
+		return res.Header, nil
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, maxAnswer)).Decode(into); err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return res.Header, nil
