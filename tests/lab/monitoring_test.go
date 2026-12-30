@@ -113,10 +113,17 @@ func TestMonitoring(t *testing.T) {
 
 	t.Run("no alert", func(t *testing.T) {
 		var got []string
+		expected := "Watchdog"
+		// Without an address for the heartbeat, its alert is right.
+		if heartbeat, err := os.ReadFile(filepath.Join(lab, "monitoring/alerting/heartbeat_url")); err != nil {
+			t.Fatal(err)
+		} else if strings.Contains(string(heartbeat), "/not-configured") {
+			expected += "|HeartbeatFailed"
+		}
 		// Not a plain lookup, which would show alerts from before a restart for another five minutes.
 		for range 9 {
 			got = nil
-			for _, s := range query(t, env.project, `last_over_time(ALERTS{alertstate="firing", alertname!="Watchdog"}[1m])`) {
+			for _, s := range query(t, env.project, `last_over_time(ALERTS{alertstate="firing", alertname!~"`+expected+`"}[1m])`) {
 				got = append(got, s.labels["alertname"])
 			}
 			if len(got) == 0 {
