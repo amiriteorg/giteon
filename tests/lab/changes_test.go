@@ -123,7 +123,10 @@ func TestChanges(t *testing.T) {
 	env.mustGit(t, alice, dir, "push", "-q", "origin", "topic")
 	head := strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD"))
 	wait([]string{"refs/heads/topic " + after[:10] + " " + head[:10]})
-	var pull struct{ Number int64 }
+	var pull struct {
+		Number  int64
+		Created string `json:"created_at"`
+	}
 	env.api(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": "Two", "head": "topic", "base": "main"}, http.StatusCreated, &pull)
 	number := fmt.Sprint(pull.Number)
 	wait([]string{number + " - open", "refs/pull/" + number + "/head - " + head[:10]})
@@ -133,7 +136,7 @@ func TestChanges(t *testing.T) {
 	})
 	wait([]string{number + " open merged", "refs/heads/main " + after[:10] + " " + head[:10]})
 
-	// The forge lets an administrator close one with any time, and delete one. Neither has a newer time.
+	// The forge lets an administrator close one with the time of its creation, and delete one. Neither has a newer time.
 	t.Run("pull requests in the past", func(t *testing.T) {
 		look := func() {
 			t.Helper()
@@ -148,7 +151,7 @@ func TestChanges(t *testing.T) {
 		env.api(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": "Three", "head": "past", "base": "main"}, http.StatusCreated, &pull)
 		number := fmt.Sprint(pull.Number)
 		wait([]string{number + " - open", "refs/pull/" + number + "/head - " + third[:10]})
-		env.api(t, alice, "PATCH", "/repos/"+repo+"/issues/"+number, map[string]any{"state": "closed", "updated_at": "2020-01-01T00:00:00Z"}, http.StatusCreated, nil)
+		env.api(t, alice, "PATCH", "/repos/"+repo+"/issues/"+number, map[string]any{"state": "closed", "updated_at": pull.Created}, http.StatusCreated, nil)
 		look()
 		wait([]string{number + " open closed"})
 		env.api(t, alice, "DELETE", "/repos/"+repo+"/issues/"+number, nil, http.StatusNoContent, nil)
