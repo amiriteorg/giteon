@@ -16,6 +16,11 @@ inhibit_rules:
     target_matchers: ['alertname="DiskFilling"']
     equal: [device]
 
+  # Without a backup there is nothing to copy.
+  - source_matchers: ['alertname=~"BackupLate|BackupFailed"']
+    target_matchers: ['alertname="BackupNotCopied"']
+    equal: [project]
+
   # The HTTP/3 probe asks giteond, so it fails with it.
   - source_matchers: ['alertname="ServiceDown"', 'probe="giteond"']
     target_matchers: ['alertname="Http3Down"']

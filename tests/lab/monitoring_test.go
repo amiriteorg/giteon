@@ -73,7 +73,7 @@ func TestMonitoring(t *testing.T) {
 	state := filepath.Join(lab, "test-"+randomHex(4))
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 	// This backup is deleted again, so afterwards the lab must not claim to have it.
-	for _, name := range []string{"last-run", "last-success"} {
+	for _, name := range []string{"last-run", "last-success", "last-copy"} {
 		file := filepath.Join(lab, "metrics/backup-"+env.project+"-"+name+".prom")
 		before, err := os.ReadFile(file)
 		t.Cleanup(func() {
@@ -83,8 +83,8 @@ func TestMonitoring(t *testing.T) {
 			}
 		})
 	}
-	for _, args := range [][]string{{"keys"}, {}} {
-		out, err := run(t, env.root, []string{"GITEON_BACKUP_DIR=" + state}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
+	for _, args := range [][]string{{"backup.sh", "keys"}, {"backup.sh"}, {"offsite.sh", "push"}} {
+		out, err := run(t, env.root, []string{"GITEON_BACKUP_DIR=" + state, offsite(t, t.TempDir())}, filepath.Join(env.root, "infra/scripts", args[0]), args[1:]...)
 		must(t, out, err)
 	}
 	waitUpTo(t, time.Minute, "the backup to show up", func() bool {

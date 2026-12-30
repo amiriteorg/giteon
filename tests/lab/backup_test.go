@@ -10,10 +10,12 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"syscall"
 	"testing"
@@ -73,6 +75,14 @@ func TestBackupAndRestore(t *testing.T) {
 
 	// Written after the backup, so it must not be in the restored copy.
 	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": "too late"}, http.StatusCreated, nil)
+
+	// Everything below uses the copy that has been in the other storage and back.
+	storage := offsite(t, filepath.Join(state, "storage"))
+	out, err = script([]string{backups, storage}, "offsite.sh", "push")
+	must(t, out, err)
+	out, err = script([]string{storage}, "offsite.sh", "fetch", filepath.Base(backup), filepath.Join(state, "fetched"))
+	must(t, out, err)
+	backup = filepath.Join(state, "fetched", filepath.Base(backup))
 
 	t.Run("nothing readable is stored", func(t *testing.T) {
 		entries, err := os.ReadDir(backup)
@@ -485,4 +495,160 @@ func TestBackupNeedsStoppedWriters(t *testing.T) {
 		status, _ := env.do(t, nil, "GET", "/api/healthz", nil)
 		return status == http.StatusOK
 	})
+}
+
+// offsite makes a folder stand in for the storage off the host, and returns the setting for it. That the real
+// storage refuses to change or delete anything has to be tested there.
+func offsite(t *testing.T, dir string) string {
+	t.Helper()
+	config := filepath.Join(t.TempDir(), "rclone.conf")
+	write(t, config, "[offsite]\ntype = alias\nremote = "+dir+"\n")
+	return "GITEON_OFFSITE_CONFIG=" + config
+}
+
+// s3 makes a folder stand in for the storage as well, but over the protocol that the real one speaks. It
+// answers differently in places, for example for a folder that doesn't exist.
+func s3(t *testing.T, dir string) string {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(dir, "backups"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	address := l.Addr().String()
+	_ = l.Close()
+	cmd := exec.Command("rclone", "serve", "s3", "--config", "/dev/null", "--addr", address, "--auth-key", "test,test-secret", dir)
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	waitFor(t, "the storage", func() bool {
+		c, err := net.Dial("tcp", address)
+		if err == nil {
+			_ = c.Close()
+		}
+		return err == nil
+	})
+	config := filepath.Join(t.TempDir(), "rclone.conf")
+	write(t, config, "[bucket]\ntype = s3\nprovider = Other\naccess_key_id = test\nsecret_access_key = test-secret\nendpoint = http://"+address+
+		"\nno_check_bucket = true\nno_head = true\n\n[offsite]\ntype = alias\nremote = bucket:backups\n")
+	return "GITEON_OFFSITE_CONFIG=" + config
+}
+
+// GIT-013: only finished and sound backups are copied, none is replaced, and success is reported only if the copy
+// is complete.
+func TestOffsiteCopy(t *testing.T) {
+	dir := t.TempDir()
+	backups, storage, metrics := filepath.Join(dir, "backups"), filepath.Join(dir, "storage"), filepath.Join(dir, "metrics")
+	config := s3(t, storage)
+	storage = filepath.Join(storage, "backups")
+	script := func(args ...string) (string, error) {
+		return run(t, env.root, []string{"GITEON_BACKUP_DIR=" + backups, "GITEON_METRICS_DIR=" + metrics, config}, filepath.Join(env.root, "infra/scripts/offsite.sh"), args...)
+	}
+	fails := func(want string, args ...string) {
+		t.Helper()
+		if out, err := script(args...); err == nil || !strings.Contains(out, want) {
+			t.Errorf("%v: err = %v, output %q; want %q", args, err, out, want)
+		}
+	}
+	now := time.Now().UTC().Truncate(time.Second)
+	generation := func(days int, suffix string) (string, string) {
+		asOf := now.AddDate(0, 0, -days)
+		name := asOf.Format("20060102T150405Z") + "-" + suffix
+		if err := os.MkdirAll(filepath.Join(backups, name), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		data := "data of " + name
+		sum := sha256.Sum256([]byte(data))
+		write(t, filepath.Join(backups, name, "data.age"), data)
+		write(t, filepath.Join(backups, name, "manifest.json"), `{"data_as_of": "`+asOf.Format(time.RFC3339)+`", "files": [{"name": "data.age", "sha256": "`+hex.EncodeToString(sum[:])+`"}]}`)
+		return name, strconv.FormatInt(asOf.Unix(), 10)
+	}
+	reported := func(want string) {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(metrics, "backup-"+env.project+"-last-copy.prom"))
+		if line := `giteon_backup_copied_data_as_of_timestamp_seconds{project="` + env.project + `"} ` + want + "\n"; err != nil || string(b) != line {
+			t.Errorf("reported %q (%v), want %q", b, err, line)
+		}
+	}
+	stored := func(name string) string {
+		b, _ := os.ReadFile(filepath.Join(storage, name, "data.age"))
+		return string(b)
+	}
+
+	// The alert needs a value even if nothing has ever worked.
+	good := config
+	config = "GITEON_OFFSITE_CONFIG=" + filepath.Join(dir, "missing.conf")
+	fails("missing.conf is missing", "push")
+	reported("0")
+	config = good
+
+	unfinished, _ := generation(0, "ffffff.partial")
+	fails("there is no backup", "push")
+
+	expired, _ := generation(60, "cccccc")
+	missed, _ := generation(3, "aaaaaa")
+	newest, newestTime := generation(2, "bbbbbb")
+	for range 2 { // the second time there is nothing left to do
+		out, err := script("push")
+		must(t, out, err)
+	}
+	reported(newestTime)
+	for name, want := range map[string]string{newest: "data of " + newest, missed: "data of " + missed, expired: "", unfinished: ""} {
+		if got := stored(name); got != want {
+			t.Errorf("%s: the storage has %q, want %q", name, got, want)
+		}
+	}
+
+	// A file that was changed on this host does not replace the good copy, and does not hold up a new backup.
+	next, nextTime := generation(1, "dddddd")
+	write(t, filepath.Join(backups, missed, "data.age"), "changed afterwards")
+	fails("immutable file modified", "push")
+	if got := stored(missed); got != "data of "+missed {
+		t.Errorf("the good copy was replaced with %q", got)
+	}
+	reported(nextTime)
+
+	out, err := script("list")
+	must(t, out, err)
+	lines := strings.Split(strings.TrimSpace(out), "\n")
+	if len(lines) != 4 || !strings.HasSuffix(lines[1], "  "+missed) || !strings.HasSuffix(lines[3], "  "+next) {
+		t.Errorf("the list is\n%s", out)
+	}
+	out, err = script("fetch", missed, filepath.Join(dir, "fetched"))
+	must(t, out, err)
+	if b, err := os.ReadFile(filepath.Join(dir, "fetched", missed, "data.age")); err != nil || string(b) != "data of "+missed {
+		t.Errorf("fetched %q (%v), want the original", b, err)
+	}
+	fails("there is no 2026", "fetch", "20260101T000000Z-eeeeee", filepath.Join(dir, "fetched"))
+
+	// A new backup that is already damaged here.
+	broken, _ := generation(0, "eeeeee")
+	write(t, filepath.Join(backups, broken, "data.age"), "damaged")
+	fails(broken+" does not match its manifest", "push")
+	if got := stored(broken); got != "" {
+		t.Errorf("a damaged backup was copied: %q", got)
+	}
+	reported(nextTime)
+
+	// A copy that looks right by size and time, but isn't.
+	broken, _ = generation(0, "eeeeee")
+	config = offsite(t, storage)
+	if err := os.CopyFS(filepath.Join(storage, broken), os.DirFS(filepath.Join(backups, broken))); err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(storage, broken, "data.age"), strings.ToUpper("data of "+broken))
+	for _, name := range []string{"data.age", "manifest.json"} {
+		info, err := os.Stat(filepath.Join(backups, broken, name))
+		if err == nil {
+			err = os.Chtimes(filepath.Join(storage, broken, name), info.ModTime(), info.ModTime())
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	fails("the copy of "+broken+" is not complete", "push")
+	reported(nextTime)
 }

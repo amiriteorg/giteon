@@ -1,6 +1,6 @@
 # ADR 0003: Backups
 
-**2026-12-30. Accepted. The copy off the host is decided but not built.** Work package GIT-013.
+**2026-12-30. Accepted.** Work package GIT-013.
 
 ## Decision
 
@@ -28,7 +28,7 @@ of 30 days.** The lock refuses to delete or overwrite anything younger, whoever 
 
 - The server's token may only read and write objects in this one bucket. Changing the lock takes an
   administrator's token, which never goes on a server.
-- One generation a day. A lifecycle rule deletes it after the 30 days. The docket's 7 daily, 4 weekly and 6
+- One generation a day. A lifecycle rule deletes it after 31 days. The docket's 7 daily, 4 weekly and 6
   monthly copies can follow when there is data worth keeping for months.
 - Price on 2026-12-30: 10 GB free, then $0.0185 per GB and month. With 30 full copies kept, that is about
   $0.56 a month for each GB of forge data. Smaller daily steps are needed before the forge holds hundreds of GB.
@@ -36,8 +36,11 @@ of 30 days.** The lock refuses to delete or overwrite anything younger, whoever 
 - **Not covered:** whoever controls the Cloudflare account can remove the lock. The docket's second,
   separately controlled copy is still to do.
 
-It needs a bucket and a token from the owner. Before it counts as done, a test has to show that the
-server's token can't delete or replace a backup, and that a restore works from the bucket alone.
+Tried on 2026-12-30 with the server's own key: overwriting and deleting a file were refused because of the lock,
+adding and reading worked, and the bucket's rules and another bucket were out of reach. A backup was then restored
+on another machine from the bucket and the offline keys alone.
+
+`offsite.sh` makes the copy and compares it by checksum. An alert comes when the newest copy is older than 26 hours.
 
 ## Limits
 
@@ -45,5 +48,7 @@ server's token can't delete or replace a backup, and that a restore works from t
   data. Every file is read twice in that time, once for the hash and once for the copy.
 - The signing key is on the server, so someone who controls it can sign a false backup. Copies in
   storage the server can't change protect the older ones.
-- Not built yet: the copy off the host, deleting old generations and WAL archiving. Until the
-  first of these exists, losing the machine loses the backups.
+- After 31 days without a new backup, the storage is empty. The alerts come much earlier, but they come from the
+  server. Someone who controls it unnoticed for 31 days can suppress them until no good copy is left. They can also
+  add false backups, though not under an older upload time.
+- Not built yet: deleting old generations on the server, and WAL archiving. A loss can cost up to a day of work.

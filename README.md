@@ -35,8 +35,8 @@ make check      # format, vet, unit and contract tests, scripts, Compose files, 
 make lab-test   # acceptance tests against the running lab, about 14 minutes
 ```
 
-`make check` also needs Node 20 or later, shellcheck and gitleaks. `make lab-test` needs git-lfs, age, jq and a
-curl with HTTP/3 (`brew install node shellcheck gitleaks git-lfs age jq curl`).
+`make check` also needs Node 20 or later, shellcheck and gitleaks. `make lab-test` needs git-lfs, age, jq,
+rclone and a curl with HTTP/3 (`brew install node shellcheck gitleaks git-lfs age jq rclone curl`).
 
 | Folder | Content |
 |---|---|

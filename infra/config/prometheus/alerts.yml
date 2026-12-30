@@ -62,6 +62,13 @@ groups:
         labels: { severity: critical }
         annotations: { summary: "The last backup run failed" }
 
+      # 0 if there has never been one. A host without such storage has no data, and no alert.
+      - alert: BackupNotCopied
+        expr: time() - max by (project) (last_over_time(giteon_backup_copied_data_as_of_timestamp_seconds[1h])) > 26 * 3600
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "No backup from the last 26 hours has a copy off this server" }
+
       - alert: NotReporting
         expr: up == 0 or absent(up{job="probe"})
         for: 5m
