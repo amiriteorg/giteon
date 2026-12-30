@@ -3,7 +3,7 @@
 It makes a small network of namespaces with the same names and ports as a server: a router with the rules and
 with port forwarding like Docker's, one server behind it, and three clients. Each check is
 <client>:<protocol>:<address>:<port>, and the output has one line for each: the check and "answers" or "refused".
-The check "limit" counts connections instead.
+The checks "limit" and "quic" count connections instead.
 """
 
 import os
@@ -12,6 +12,7 @@ import socket
 import subprocess
 import sys
 import threading
+import time
 
 PUBLIC, PRIVATE, SERVER = "203.0.113.1", "100.64.0.1", "172.30.99.2"
 # Name of the client: its interface on the router, the router's address and its own.
@@ -103,6 +104,27 @@ def limit():
     return ", ".join(result)
 
 
+def quic():
+    """How many of 300 packets that begin a QUIC connection get through at once. They have the first bit set."""
+    def sent(client, first):
+        s = connect(client, "udp", PUBLIC, 443)
+        s.setblocking(False)
+        answers = 0
+        for i in range(400):
+            if i < 300:
+                s.send(bytes([first, 0]))
+            time.sleep(0.001)
+            try:
+                while s.recv(100):
+                    answers += 1
+            except BlockingIOError:
+                pass
+        return "about 100" if 100 <= answers <= 120 else answers
+
+    return (f"one address begins {sent('one', 0xC0)}, goes on with {sent('one', 0x40)}, another begins {sent('two', 0xC0)}, "
+            f"over TCP the first {'answers' if connect('one', 'tcp', PUBLIC, 443) else 'refused'}")
+
+
 ready = threading.Event()
 try:
     sh(f"ip netns add {PREFIX}router && ip -n {PREFIX}router link set lo up && ip -n {PREFIX}router addr add {PUBLIC}/32 dev lo")
@@ -121,7 +143,8 @@ try:
     if not ready.wait(10):
         sys.exit("the server did not start")
     for check in sys.argv[2:]:
-        print(check, limit() if check == "limit" else "answers" if connect(*check.split(":")) else "refused")
+        special = {"limit": limit, "quic": quic}.get(check)
+        print(check, special() if special else "answers" if connect(*check.split(":")) else "refused")
 finally:
     for name in ("router", "server", *CLIENTS):
         subprocess.run(["ip", "netns", "del", PREFIX + name], stderr=subprocess.DEVNULL)

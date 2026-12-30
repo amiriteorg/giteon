@@ -47,10 +47,11 @@ services:
       # LFS uploads on slow links.
       - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=${EDGE_READ_TIMEOUT:-3600s}
       - --entrypoints.websecure.transport.respondingtimeouts.idletimeout=180s
-      # Used by the routes only with EDGE_CERT_RESOLVER=public. The authority checks a name by connecting to
-      # port 443, so there is no DNS password on this host.
+      # For EDGE_CERT_RESOLVER=public. The authority checks a name by connecting to port 443, so there is no DNS
+      # password on this host. Traefik uses and renews all that is in the file, even if no route asks for it, so
+      # without a resolver it has to be another file.
       - --certificatesresolvers.public.acme.tlschallenge=true
-      - --certificatesresolvers.public.acme.storage=/certificates/acme.json
+      - --certificatesresolvers.public.acme.storage=/certificates/${EDGE_CERT_RESOLVER:-none}.json
       - --certificatesresolvers.public.acme.keytype=EC256
       - --certificatesresolvers.public.acme.caserver=${ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
       - --certificatesresolvers.public.acme.profile=${ACME_PROFILE:-}

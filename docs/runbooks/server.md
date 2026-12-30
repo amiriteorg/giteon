@@ -72,7 +72,8 @@ This needs the owner's approval of its own. Then:
 5. From another network, check that `curl --http3-only https://<name>/healthz` works, and that no other port answers.
    Then set up the [check from outside](alerts.md).
 
-To close it again, set `giteon_open: false` and run the playbook.
+To close it again, set `giteon_open: false` and run the playbook. Connections that are open end only when Giteon
+restarts, near the end of the run. If the run fails before that, `giteon lab down` ends them.
 
 ## Limits
 

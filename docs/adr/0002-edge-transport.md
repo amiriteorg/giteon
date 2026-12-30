@@ -13,11 +13,17 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
 - **Request time limit of one hour.** Traefik's default of 60 seconds covers the whole request, body
   included. In the lab it ended a slow LFS upload after 61 seconds with 502 or 504. Long limits help
   slow attackers as well, so one address gets 100 requests at a time for each of the two names, and then the
-  status 429. On a server, the firewall also stops an address at 200 connections, because a connection
-  without a request can last as long. Neither helps against an attack from many addresses.
+  status 429. On a server, the firewall also stops an address at 200 TCP connections, because a connection
+  without a request can last as long.
+- **HTTP/3 has a weaker limit.** The firewall can't count its connections, because one UDP port can carry any
+  number of them, and each costs Traefik about 80 KB. So it limits how fast an address can begin new ones, to
+  about 5 a second. One that keeps them all in use still gets to 1 GB in less than an hour, and then Traefik
+  starts again.
+- **What the limits don't stop:** an attack from many addresses, and somebody who forges packets from another
+  address to use up its 200 connections. With HTTP/3 the forger gains little, because clients fall back to TCP.
 - **Public certificates from Let's Encrypt**, only on a server that is open. The authority checks a name by
-  connecting to port 443, so there is no DNS password on the server. Traefik asks when it starts, and again 30
-  days before a certificate ends. If the first request fails, it doesn't ask again until it is restarted.
+  connecting to port 443, so there is no DNS password on the server. Traefik asks when it starts. By its
+  source, it also looks every day, and renews 30 days before a certificate ends. If the first request fails, it doesn't ask again until it is restarted.
 - **TLS 1.2 and later**, certificates only for known names, no HSTS until the domain is settled.
 - **Lookalike headers are dropped**, such as `X_Forwarded_For`.
 - **The access log has protocol, status and timing only.** Paths name private repositories. Forgejo's own

@@ -25,7 +25,7 @@
           - not is_open or giteon_public_address in ansible_facts.all_ipv4_addresses
     # Otherwise the authority would check them elsewhere, and after a few failures it refuses for a while.
     - name: Look up the names
-      ansible.builtin.command: getent ahosts {{ item }}
+      ansible.builtin.command: getent --no-addrconfig ahosts {{ item }} # also IPv6 that this server doesn't use
       loop: ["{{ giteon_host }}", "{{ git_host }}"]
       changed_when: false
       register: names
@@ -51,7 +51,11 @@
     - name: Create the folder for more firewall rules
       ansible.builtin.file: { path: /etc/nftables.d, state: directory, mode: "0755" }
     - name: Keep everyone else away from containers
-      ansible.builtin.template: { src: ../templates/containers.nft.j2, dest: /etc/nftables.d/containers.nft, mode: "0644" }
+      ansible.builtin.template:
+        src: ../templates/containers.nft.j2
+        dest: /etc/nftables.d/containers.nft
+        mode: "0644"
+        validate: nft --check --file %s # or the next start would load no rules at all, not even the host's own
     - name: Load these rules at every start
       ansible.builtin.lineinfile:
         path: /etc/nftables.conf

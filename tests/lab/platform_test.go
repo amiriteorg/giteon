@@ -53,7 +53,7 @@ func TestPublishedPorts(t *testing.T) {
 }
 
 // GIT-011: the server's firewall in front of the containers, closed and open. An open one refuses everything but
-// the public ports, and an address with too many connections. The rules never touch the VM's own network.
+// the public ports, and what is too much from one address. The rules never touch the VM's own network.
 func TestContainerFirewall(t *testing.T) {
 	profile, ok := strings.CutPrefix(env.dockerContext, "colima-")
 	if !ok {
@@ -64,39 +64,42 @@ func TestContainerFirewall(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-	const private = `private:tcp:100.64.0.1:443 answers
-private:tcp:100.64.0.1:3000 answers
+	private := []string{"private:tcp:100.64.0.1:443", "private:tcp:100.64.0.1:3000"}
+	public := []string{"one:tcp:203.0.113.1:80", "one:tcp:203.0.113.1:443", "one:tcp:203.0.113.1:2222", "one:udp:203.0.113.1:443"}
+	others := []string{"one:udp:203.0.113.1:80", "one:tcp:203.0.113.1:3000", "one:tcp:172.30.99.2:8443"}
+	const limits = `limit one address gets 200, the same over HTTP/3 answers, another address answers, afterwards answers
+quic one address begins about 100, goes on with 300, another begins about 100, over TCP the first answers
 `
-	for open, want := range map[string]string{
-		"false": private + `one:tcp:203.0.113.1:80 refused
-one:tcp:203.0.113.1:443 refused
-one:tcp:203.0.113.1:2222 refused
-one:udp:203.0.113.1:443 refused
-one:tcp:203.0.113.1:3000 refused
-one:tcp:172.30.99.2:8443 refused
-`,
-		"true": private + `limit one address gets 200, the same over HTTP/3 refused, another address answers, afterwards answers
-one:tcp:203.0.113.1:80 answers
-one:tcp:203.0.113.1:443 answers
-one:tcp:203.0.113.1:2222 answers
-one:udp:203.0.113.1:443 answers
-one:udp:203.0.113.1:80 refused
-one:tcp:203.0.113.1:3000 refused
-one:tcp:172.30.99.2:8443 refused
-`,
-	} {
+	check := func(rules string, answers, refused []string, more string) {
+		t.Helper()
+		want := strings.Join(answers, " answers\n") + " answers\n"
+		if refused != nil {
+			want += strings.Join(refused, " refused\n") + " refused\n"
+		}
+		want += more
+		args := []string{"ssh", "--profile", profile, "--", "sudo", "python3", filepath.Join(env.root, "tests/lab/firewall.py"), rules}
+		for line := range strings.Lines(want) {
+			args = append(args, strings.Fields(line)[0])
+		}
+		out, err := run(t, dir, nil, "colima", args...)
+		if must(t, out, err); out != want {
+			t.Errorf("%s, got\n%swant\n%s", filepath.Base(rules), out, want)
+		}
+	}
+	// Control: without any rules, everything answers.
+	none := filepath.Join(dir, "none.nft")
+	write(t, none, "")
+	check(none, slices.Concat(private, public, others), nil, "")
+	for _, open := range []string{"false", "true"} {
 		rules := filepath.Join(dir, open+".nft")
 		out, err := run(t, dir, nil, "ansible", "localhost", "--connection", "local", "--module-name", "template",
 			"--args", "src="+filepath.Join(env.root, "infra/ansible/templates/containers.nft.j2")+" dest="+rules,
 			"--extra-vars", `{"is_open": `+open+`, "giteon_private_interface": "private0", "giteon_public_address": "203.0.113.1", "git_ssh_port": 2222}`)
 		must(t, out, err)
-		args := []string{"ssh", "--profile", profile, "--", "sudo", "python3", filepath.Join(env.root, "tests/lab/firewall.py"), rules}
-		for line := range strings.Lines(want) {
-			args = append(args, strings.Fields(line)[0])
-		}
-		out, err = run(t, dir, nil, "colima", args...)
-		if must(t, out, err); out != want {
-			t.Errorf("open: %s, got\n%swant\n%s", open, out, want)
+		if open == "true" {
+			check(rules, slices.Concat(private, public), others, limits)
+		} else {
+			check(rules, private, slices.Concat(public, others), "")
 		}
 	}
 }
@@ -217,8 +220,8 @@ func TestCertificateRenewal(t *testing.T) {
 	fingerprint("git.second.localhost")
 }
 
-// GIT-011: with a public authority, here Pebble in its place, the edge gets its certificates by itself, renews
-// one that is about to end, and keeps one that isn't.
+// GIT-011: with a public authority, here Pebble in its place, the edge gets its certificates by itself. When it
+// starts, it renews one that is about to end, and keeps one that isn't. Closed again, it goes back to its own.
 func TestPublicCertificate(t *testing.T) {
 	project := "giteon-lab-acme-" + randomHex(3)
 	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
@@ -228,11 +231,12 @@ func TestPublicCertificate(t *testing.T) {
 		"GITEON_COMPOSE_OVERRIDE=" + filepath.Join(env.root, "tests/lab/acme.compose.yaml"),
 		"HTTP_PORT=18081", "HTTPS_PORT=" + port,
 		"EDGE_SUBNET=172.30.13.0/24", "EDGE_DYNAMIC_RANGE=172.30.13.128/25", "EDGE_PROXY_IP=172.30.13.2",
-		"EDGE_CERT_RESOLVER=public", "ACME_SERVER=https://pebble:14000/dir",
+		"ACME_SERVER=https://pebble:14000/dir",
 	}
+	resolver := "public"
 	lab := func(profile string, args ...string) {
 		t.Helper()
-		out, err := run(t, env.root, append(vars, "ACME_PROFILE="+profile), filepath.Join(env.root, "infra/scripts/lab.sh"), args...)
+		out, err := run(t, env.root, append(vars, "ACME_PROFILE="+profile, "EDGE_CERT_RESOLVER="+resolver), filepath.Join(env.root, "infra/scripts/lab.sh"), args...)
 		must(t, out, err)
 	}
 	t.Cleanup(func() {
@@ -304,7 +308,7 @@ func TestPublicCertificate(t *testing.T) {
 	if _, err := served("other.localhost"); err == nil || !strings.Contains(err.Error(), "unrecognized name") {
 		t.Errorf("a name that isn't ours: %v", err)
 	}
-	if got := strings.TrimSpace(traefik("stat", "-c", "%a %u", "/certificates/acme.json")); got != "600 65532" {
+	if got := strings.TrimSpace(traefik("stat", "-c", "%a %u", "/certificates/public.json")); got != "600 65532" {
 		t.Errorf("the file with the private keys has mode and owner %s", got)
 	}
 
@@ -316,6 +320,22 @@ func TestPublicCertificate(t *testing.T) {
 	time.Sleep(10 * time.Second)
 	if now := wait("the same certificates", 80*day, 91*day); !slices.Equal(now, renewed) {
 		t.Errorf("certificates with 90 days left were replaced: %v, then %v", renewed, now)
+	}
+
+	// Closed again: only the lab's own certificate, for both names.
+	public := roots
+	resolver, roots = "", x509.NewCertPool()
+	own, err := os.ReadFile(filepath.Join(state, "tls/ca.crt"))
+	if err != nil || !roots.AppendCertsFromPEM(own) {
+		t.Fatalf("no lab CA: %v", err)
+	}
+	start("default")
+	wait("the lab's own certificate", 50*day, 61*day)
+	// And open once more, with the certificates from before.
+	resolver, roots = "public", public
+	start("default")
+	if now := wait("the public certificates", 80*day, 91*day); !slices.Equal(now, renewed) {
+		t.Errorf("the public certificates were replaced: %v, then %v", renewed, now)
 	}
 }
 
