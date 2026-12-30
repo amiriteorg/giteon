@@ -158,7 +158,7 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, changes.ErrBusy):
 		status, code, message = http.StatusConflict, "busy", "Somebody else is changing this at the moment. Try again."
 	case errors.Is(err, changes.ErrLostCursor):
-		status, code, message = http.StatusGone, "cursor_lost", "Some changes may be missing after this cursor. Read the current state, then go on without a cursor."
+		status, code, message = http.StatusGone, "cursor_lost", "Some changes may be missing after this cursor. Get a new one by asking without a cursor, and then read the current state."
 	case errors.Is(err, forge.ErrSignedOut):
 		status, code, message = http.StatusUnauthorized, "unauthenticated", "Sign in first."
 	case errors.Is(err, forge.ErrForbidden):

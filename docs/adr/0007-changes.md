@@ -3,11 +3,10 @@
 **2026-12-30. Proposed.** Work package GIT-021.
 
 ## Decision
-
 Builds, agents and the website need to know when something changes in a repository. **A message from Forgejo is only a
-hint.** Giteon then asks Forgejo for the current state, compares it with what it saw last, and writes down the difference.
-It also looks every ten minutes without a hint. So a message that comes twice, in the wrong order or never makes no
-difference, except for how long it takes.
+hint.** Giteon then asks Forgejo for the current state, compares it with what it saw last, and writes down the
+difference. It also looks every ten minutes without a hint. So a message that comes twice, in the wrong order or never
+makes no difference, except for how long it takes.
 
 The docket asked for an inbox and an outbox of messages, and a place for those that can't be handled. No message has to
 be kept here, so there is no inbox. What can't be handled is a repository, and the API shows it as `stuck`. The outbox
@@ -23,8 +22,14 @@ comes with GIT-029, when Giteon has somebody to send messages to.
 - **One look at a time for each repository.** If a message arrives during a look, another look follows. If a look takes
   longer than two minutes, its result is thrown away.
 - **After a failure, Giteon tries again**, after ten seconds at first and once an hour in the end. After five failures
-  the API says `stuck`, with the reason. After 30 days without an answer it forgets the repository. A look during which
-  giteond died is a failure too, so that no repository can end it again and again.
+  the API says `stuck`, with the reason. It forgets a repository that hasn't been shared with it for 30 days. A look
+  during which giteond died is a failure too, and a message doesn't shorten the pause after it. Only an administrator
+  of the repository can, by following it again.
+- **Pull requests that can't be read don't hide the branches.** Anybody who may read a public repository can open one,
+  with a text as long as they like. Giteon then still notices branches and tags, and the API says `late` with the
+  problem `pull_requests`.
+- **Only four people at a time can read a long answer of the forge**, one of more than 256 KiB. Anybody else has to
+  wait. Users decide how long some answers are, and could use up giteond's memory otherwise.
 - **Everybody who reads changes keeps a place in the list**, by the last answer's cursor. So nothing is missed after an
   outage of the reader either, for 90 days. A cursor also names the list. If the database was restored or the repository
   was not followed for a while, Giteon refuses older cursors with `cursor_lost`, because it can't know what is missing.
@@ -37,8 +42,8 @@ comes with GIT-029, when Giteon has somebody to send messages to.
 - It tries to deliver each message once. If nobody answers, the message is gone.
 - `GET /repos/{owner}/{repo}/git/refs` returns all branches, tags and heads of pull requests in one answer, as they were
   at one moment. Lists in pages can miss one that moves in between.
-- A repository without any ref answers that request with 404. One without a branch is `empty`, but can have tags. The list
-  of pull requests is a 404 in both cases, and if pull requests are switched off, as they are for mirrors.
+- A repository without any ref answers that request with 404. One without a branch is `empty`, but can have tags. The
+  list of pull requests is a 404 in both cases, and if pull requests are switched off, as they are for mirrors.
 - Its JSON replaces what isn't UTF-8 in the name of a ref. Two such names can become the same.
 
 ## Limits
@@ -48,13 +53,16 @@ comes with GIT-029, when Giteon has somebody to send messages to.
   issues come when something needs them.
 - Whoever may read the code also sees that a pull request with a certain number was opened, closed or merged, even if
   their team may not read pull requests. The title and everything else stay with Forgejo.
-- The first look reads all pull requests, 50 at a time. If that takes longer than a minute, it fails. We haven't
-  tried a repository of that size.
+- The first look reads all pull requests, 50 at a time. In the lab that took 0.4 seconds for each 50, and Giteon stops
+  after 40 seconds. So it can't follow the pull requests of a repository with more than about 4,000, only its branches
+  and tags. We haven't tried one of that size.
 - If Giteon's account in the forge is replaced, as after `lab.sh sign-out-everybody`, or gets another name, an
   administrator has to follow each repository again. The API shows `not_shared` until then for a private one. Giteon
   can still read a public one, but no messages, so it notices changes within ten minutes and shows `no_messages`.
-- An answer of the forge may have 8 MiB. That is enough for some 28,000 branches, tags and pull requests in a repository.
-  Beyond that the API shows `too_large`.
+- An answer of the forge may have 8 MiB. That is enough for some 28,000 branches, tags and pull requests in a
+  repository. Beyond that the API shows `too_large`.
+- giteond refuses messages of more than 1 MiB, such as one about a pull request with a very long text. It notices that
+  change within ten minutes.
 - Refs whose names aren't UTF-8 are left out.
 - Users can point their own webhooks at giteond. It answers them as it answers anybody on the internet.
 

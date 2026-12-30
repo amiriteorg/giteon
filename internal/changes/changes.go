@@ -5,6 +5,7 @@
 package changes
 
 import (
+	"cmp"
 	"context"
 	"crypto/cipher"
 	"crypto/hmac"
@@ -53,14 +54,19 @@ const (
 	// A look may take this long. After the lease, another one begins.
 	patience = time.Minute
 	lease    = 2 * patience
+	// Reading the pull requests must leave some of that for the refs.
+	pullPatience = 40 * time.Second
 	// So many failures in a row are more than a restart of the forge.
 	stuckAfter = 5
 	// Pull requests can get a time that is a bit older than what was seen already: one begins earlier, and is written
 	// later. Anything else that is older, somebody has set by hand. All are read once a day, for those.
 	overlap, readAll = 5 * time.Minute, 24 * time.Hour
-	// How long changes are kept, and a repository that the forge no longer shows.
+	// How long changes are kept, and a repository that is no longer shared with Giteon.
 	keepChanges, keepLost = 90 * 24 * time.Hour, 30 * 24 * time.Hour
 	lookers               = 4
+
+	// Only the pull requests couldn't be read.
+	pullProblem = "pull_requests"
 
 	// The time of the next try. It counts from the number of failures before this one.
 	later = "now() + least(interval '1 hour', interval '10 seconds' * 2 ^ least(failures, 20)) * (0.9 + random() * 0.2)"
@@ -172,9 +178,10 @@ func (s *Service) Receive(ctx context.Context, repository int64, body []byte, si
 	return s.hint(ctx, repository)
 }
 
-// hint has somebody look soon.
+// hint has somebody look soon. If the last look has ended giteond, a message must not bring the next one forward.
 func (s *Service) hint(ctx context.Context, repository int64) error {
-	_, err := s.db.Exec(ctx, "UPDATE followed SET hints = hints + 1, due_at = now() WHERE repository_id = $1", repository)
+	_, err := s.db.Exec(ctx, `UPDATE followed SET hints = hints + 1, due_at = CASE WHEN problem = 'interrupted' THEN due_at ELSE now() END
+		WHERE repository_id = $1`, repository)
 	select {
 	case s.wake <- struct{}{}:
 	default: // enough of them are awake
@@ -212,7 +219,7 @@ func (s *Service) Status(ctx context.Context, repository int64) (Status, error) 
 		return st, err
 	}
 	switch {
-	case failures >= stuckAfter:
+	case failures >= stuckAfter && st.Problem != pullProblem:
 		st.State = "stuck"
 	case failures > 0:
 		st.State = "late"
@@ -352,9 +359,17 @@ func (s *Service) next(ctx context.Context) (found bool, err error) {
 
 type state struct {
 	refs  []forge.Ref
-	pulls []forge.PullRequest // those that may have changed
-	gone  []string            // the numbers of deleted pull requests
-	all   bool                // every pull request was looked at
+	pulls pulls
+}
+
+// pulls is what a look has found out about pull requests. If it couldn't read all that it wanted, the rest still counts.
+type pulls struct {
+	read   map[int64]forge.PullRequest // those that may have changed
+	gone   []int64                     // deleted
+	all    bool                        // every one was looked at
+	err    error                       // the forge's answer couldn't be used
+	allErr bool                        // that was while reading all of them
+	waits  bool                        // it should read all of them, but that has failed before, and it is too early to try again
 }
 
 func (s *Service) look(ctx context.Context, repository int64) (now state, err error) {
@@ -364,61 +379,93 @@ func (s *Service) look(ctx context.Context, repository int64) (now state, err er
 	}
 	// The pull requests first. A merge moves the branch too, so whoever reads that a pull request was merged also finds
 	// the new commit among the changes, or before them.
-	if !r.Empty && r.PullRequests { // otherwise Forgejo says that there is nothing, not even a list
-		if err := s.lookAtPulls(ctx, r, &now); err != nil {
-			return now, err
-		}
+	if r.Empty || !r.PullRequests { // then Forgejo says that there is nothing, not even a list
+		now.pulls.all = true
+	} else if now.pulls, err = s.lookAtPulls(ctx, r); err != nil {
+		return now, err
 	}
+	// Anybody who may open a pull request can make the list too long to read. That must not hide the branches.
 	now.refs, err = s.forge.Refs(ctx, s.reader.Token, r)
 	return now, err
 }
 
-func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository, now *state) error {
-	var newest, read *time.Time
-	err := s.db.QueryRow(ctx, `SELECT (SELECT max(updated_at) FROM pull_requests WHERE repository_id = $1), pulls_read_at
-		FROM followed WHERE repository_id = $1`, r.ID).Scan(&newest, &read)
+// lookAtPulls returns an error only if the database has one.
+func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pulls, err error) {
+	var newest, readAt *time.Time
+	var tooEarly bool
+	err = s.db.QueryRow(ctx, `SELECT (SELECT max(updated_at) FROM pull_requests WHERE repository_id = $1), pulls_read_at,
+		coalesce(pulls_wait > now(), false) FROM followed WHERE repository_id = $1`, r.ID).Scan(&newest, &readAt, &tooEarly)
 	if err != nil {
-		return err
+		return now, err
 	}
-	missing, err := known(ctx, s.db, "SELECT number::text, state FROM pull_requests WHERE repository_id = $1", r.ID)
+	old, err := knownPulls(ctx, s.db, r.ID)
 	if err != nil {
-		return err
+		return now, err
 	}
-	see := func(list []forge.PullRequest) {
-		now.pulls = append(now.pulls, list...)
-		for _, p := range list {
-			delete(missing, strconv.FormatInt(p.Number, 10))
+	ctx, cancel := context.WithTimeout(ctx, pullPatience)
+	defer cancel()
+	now.read = map[int64]forge.PullRequest{}
+	if readAt != nil {
+		since := time.Time{}
+		if newest != nil {
+			since = newest.Add(-overlap)
 		}
-	}
-	if newest != nil && read != nil && time.Since(*read) < readAll {
-		list, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, newest.Add(-overlap))
+		list, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, since)
 		if err != nil {
-			return err
+			now.err = err
+			return now, nil
 		}
-		see(list)
-		fresh := map[int64]bool{}
+		count := len(old)
 		for _, p := range list {
-			fresh[p.Number] = true
+			if _, again := now.read[p.Number]; !again && old[p.Number] == "" {
+				count++
+			}
+			now.read[p.Number] = p
 		}
-		if len(missing)+len(fresh) == total {
-			return nil
+		// Otherwise some were deleted, or are missing here.
+		if count == total && time.Since(*readAt) < readAll {
+			return now, nil
 		}
-		// Some were deleted, or are missing here.
 	}
+	if tooEarly {
+		now.waits = true
+		return now, nil
+	}
+	if now.err = s.readAllPulls(ctx, r, old, &now); now.err != nil {
+		now.allErr = true
+	}
+	return now, nil
+}
+
+func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[int64]string, now *pulls) error {
 	list, _, err := s.forge.PullRequests(ctx, s.reader.Token, r, time.Time{})
 	if err != nil {
 		return err
 	}
-	see(list)
+	missing := map[int64]bool{}
+	for number := range old {
+		missing[number] = true
+	}
+	for number := range now.read {
+		missing[number] = true
+	}
+	for _, p := range list {
+		delete(missing, p.Number)
+		now.read[p.Number] = p // the last answer counts
+	}
 	// These were deleted, or have changed while we read.
 	for number := range missing {
 		p, err := s.forge.PullRequest(ctx, s.reader.Token, r, number)
 		if errors.Is(err, forge.ErrNotFound) {
-			now.gone = append(now.gone, number)
+			delete(now.read, number)
+			if old[number] != "" {
+				now.gone = append(now.gone, number)
+			}
 		} else if err != nil {
+			now.gone = nil
 			return err
 		} else {
-			now.pulls = append(now.pulls, p)
+			now.read[number] = p
 		}
 	}
 	now.all = true
@@ -427,15 +474,20 @@ func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository, now *stat
 
 // store writes the new state and the changes, all or nothing.
 func (s *Service) store(ctx context.Context, repository, hints int64, until time.Time, now state) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var first bool
+	var failures int
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var first, firstPulls bool
 		// If a message has arrived in the meantime, it may be about something that this look has missed.
-		err := tx.QueryRow(ctx, `UPDATE followed SET leased_until = NULL, failures = 0, problem = NULL,
-			due_at = CASE WHEN hints = $3 THEN now() + $4::interval * (0.9 + random() * 0.2) ELSE now() END, checked_at = now(),
-			pulls_read_at = CASE WHEN $5 THEN now() ELSE pulls_read_at END
-			FROM (SELECT checked_at IS NULL AS first FROM followed WHERE repository_id = $1 FOR UPDATE) AS before
-			WHERE repository_id = $1 AND leased_until = $2 RETURNING before.first`,
-			repository, until, hints, interval, now.all).Scan(&first)
+		err := tx.QueryRow(ctx, `UPDATE followed SET leased_until = NULL, checked_at = now(),
+			failures = CASE WHEN $5 THEN failures + 1 WHEN $6 THEN failures ELSE 0 END,
+			problem = CASE WHEN $5 OR $6 THEN $9 END,
+			due_at = CASE WHEN hints <> $3 THEN now() ELSE least(now() + $4::interval * (0.9 + random() * 0.2),
+				CASE WHEN $5 THEN `+later+` WHEN $6 THEN pulls_wait END) END,
+			pulls_read_at = CASE WHEN $7 THEN now() ELSE pulls_read_at END,
+			pulls_wait = CASE WHEN $8 THEN `+later+` WHEN $5 OR $6 THEN pulls_wait END
+			FROM (SELECT checked_at IS NULL AS first, pulls_read_at IS NULL AS first_pulls FROM followed WHERE repository_id = $1 FOR UPDATE) AS before
+			WHERE repository_id = $1 AND leased_until = $2 RETURNING before.first, before.first_pulls, failures`,
+			repository, until, hints, interval, now.pulls.err != nil, now.pulls.waits, now.pulls.all, now.pulls.allErr, pullProblem).Scan(&first, &firstPulls, &failures)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errOvertaken
 		} else if err != nil {
@@ -443,39 +495,40 @@ func (s *Service) store(ctx context.Context, repository, hints int64, until time
 		}
 		batch := &pgx.Batch{}
 		change := func(kind, name string, before, after *string) {
-			if !first { // everything is new at the first look, but nothing has changed
+			// Everything is new at the first look, but nothing has changed.
+			if kind == "ref" && !first || kind == "pull_request" && !firstPulls {
 				batch.Queue("INSERT INTO changes (repository_id, kind, name, before, after) VALUES ($1, $2, $3, $4, $5)", repository, kind, name, before, after)
 			}
 		}
 
-		pulls, err := known(ctx, tx, "SELECT number::text, state FROM pull_requests WHERE repository_id = $1", repository)
+		old, err := knownPulls(ctx, tx, repository)
 		if err != nil {
 			return err
 		}
-		slices.SortFunc(now.pulls, func(a, b forge.PullRequest) int { return a.UpdatedAt.Compare(b.UpdatedAt) })
-		for _, p := range now.pulls {
+		byTime := func(a, b forge.PullRequest) int {
+			return cmp.Or(a.UpdatedAt.Compare(b.UpdatedAt), cmp.Compare(a.Number, b.Number))
+		}
+		for _, p := range slices.SortedFunc(maps.Values(now.pulls.read), byTime) {
 			state, name := p.State, strconv.FormatInt(p.Number, 10)
 			if p.Merged {
 				state = "merged"
 			}
-			old, seen := pulls[name]
-			if !seen {
+			if before, seen := old[p.Number]; !seen {
 				change("pull_request", name, nil, &state)
-			} else if old != state {
-				change("pull_request", name, &old, &state)
+			} else if before != state {
+				change("pull_request", name, &before, &state)
 			}
-			pulls[name] = state // the same one can be on two pages
 			batch.Queue(`INSERT INTO pull_requests (repository_id, number, state, updated_at) VALUES ($1, $2, $3, $4)
 				ON CONFLICT (repository_id, number) DO UPDATE SET state = excluded.state, updated_at = excluded.updated_at`, repository, p.Number, state, p.UpdatedAt)
 		}
-
-		for _, name := range now.gone {
-			old := pulls[name]
-			change("pull_request", name, &old, nil)
-			batch.Queue("DELETE FROM pull_requests WHERE repository_id = $1 AND number = $2::text::bigint", repository, name)
+		slices.Sort(now.pulls.gone)
+		for _, number := range now.pulls.gone {
+			before := old[number]
+			change("pull_request", strconv.FormatInt(number, 10), &before, nil)
+			batch.Queue("DELETE FROM pull_requests WHERE repository_id = $1 AND number = $2", repository, number)
 		}
 
-		refs, err := known(ctx, tx, "SELECT name, object_id FROM refs WHERE repository_id = $1", repository)
+		refs, err := known[string](ctx, tx, "SELECT name, object_id FROM refs WHERE repository_id = $1", repository)
 		if err != nil {
 			return err
 		}
@@ -501,7 +554,13 @@ func (s *Service) store(ctx context.Context, repository, hints int64, until time
 		}
 		return tx.SendBatch(ctx, batch).Close()
 	})
+	if err == nil && now.pulls.err != nil && worthALine(failures) {
+		s.log.Warn("could not read the pull requests of a repository", "repository", repository, "failures", failures, "error", now.pulls.err)
+	}
+	return err
 }
+
+func worthALine(failures int) bool { return failures == 1 || failures == stuckAfter }
 
 // failed gives the repository back, and has somebody try again later.
 func (s *Service) failed(ctx context.Context, repository, hints int64, until time.Time, cause error) error {
@@ -522,18 +581,20 @@ func (s *Service) failed(ctx context.Context, repository, hints int64, until tim
 	} else if err != nil {
 		return err
 	}
-	if failures == 1 || failures == stuckAfter {
+	if worthALine(failures) {
 		s.log.Warn("could not look at a repository", "repository", repository, "failures", failures, "error", cause)
 	}
 	return nil
 }
 
-// Sweep deletes old changes, and repositories that the forge has not shown for a long time.
+// Sweep deletes old changes, and repositories that nobody has shared for a long time. If the time for the next look has
+// passed, it isn't certain that they still aren't: giteond, or the forge, was away.
 func (s *Service) Sweep(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, "DELETE FROM changes WHERE seen_at < now() - $1::interval", keepChanges); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(ctx, "DELETE FROM followed WHERE failures > 0 AND coalesce(checked_at, followed_at) < now() - $1::interval", keepLost)
+	_, err := s.db.Exec(ctx, `DELETE FROM followed WHERE problem = 'not_shared' AND due_at > now() AND leased_until IS NULL
+		AND coalesce(checked_at, followed_at) < now() - $1::interval`, keepLost)
 	return err
 }
 
@@ -541,15 +602,21 @@ type querier interface {
 	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
 }
 
-func known(ctx context.Context, db querier, query string, repository int64) (map[string]string, error) {
+func known[K comparable](ctx context.Context, db querier, query string, repository int64) (map[K]string, error) {
 	rows, err := db.Query(ctx, query, repository)
 	if err != nil {
 		return nil, err
 	}
-	found := map[string]string{}
-	var name, value string
-	_, err = pgx.ForEachRow(rows, []any{&name, &value}, func() error { found[name] = value; return nil })
+	found := map[K]string{}
+	var key K
+	var value string
+	_, err = pgx.ForEachRow(rows, []any{&key, &value}, func() error { found[key] = value; return nil })
 	return found, err
+}
+
+// knownPulls returns the states of the pull requests by their numbers.
+func knownPulls(ctx context.Context, db querier, repository int64) (map[int64]string, error) {
+	return known[int64](ctx, db, "SELECT number, state FROM pull_requests WHERE repository_id = $1", repository)
 }
 
 func number(repository int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(repository)) }

@@ -180,16 +180,18 @@ components:
         state:
           enum: [waiting, following, late, stuck]
           description: >-
-            Waiting: the first look has not ended yet. Late: something is wrong, so changes appear later. Stuck: five or
-            more looks have failed in a row. Giteon goes on trying, once an hour.
+            Waiting: the first look has not ended yet. Late: something is wrong, so some changes appear later. Stuck:
+            five or more looks have failed in a row. Giteon goes on trying, once an hour.
         problem:
-          enum: [not_shared, no_messages, too_large, interrupted, unavailable]
+          enum: [not_shared, no_messages, pull_requests, too_large, interrupted, unavailable]
           description: >-
             Not_shared: Giteon's own account can't read the repository any more. An administrator of the repository can
             follow it again. No_messages: Giteon can't check the forge's messages any more, so it only looks every ten
-            minutes. Following it again repairs that too. Too_large: the repository has too many branches, tags and pull
-            requests, about 28,000. Interrupted: Giteon itself ended during the last look. Unavailable: the forge does
-            not answer.
+            minutes. Following it again repairs that too. Pull_requests: Giteon notices branches and tags, but can't read
+            all pull requests. One of them may have a text of more than a million characters, which an administrator of
+            the repository can shorten, or there are more than about 4,000. Too_large: the repository has too many
+            branches, tags and pull requests, about 28,000. Interrupted: Giteon itself ended during the last look.
+            Unavailable: the forge does not answer.
         checked_at: { type: string, format: date-time, description: When Giteon last saw the repository }
       required: [state]
       additionalProperties: false

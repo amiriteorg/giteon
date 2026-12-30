@@ -33,7 +33,7 @@ type PullRequest struct {
 // replaces what isn't, so two of them can look the same.
 func (c *Client) Refs(ctx context.Context, access string, r Repository) ([]Ref, error) {
 	var refs []Ref
-	_, err := c.get(ctx, access, "repos/"+r.FullName+"/git/refs", nil, &refs)
+	_, err := c.getList(ctx, access, "repos/"+r.FullName+"/git/refs", nil, &refs)
 	if r.Empty && errors.Is(err, ErrNotFound) { // it means that there is no branch, but there can be tags
 		return nil, nil
 	} else if err != nil {
@@ -58,8 +58,8 @@ func (p PullRequest) check() error {
 }
 
 // PullRequest returns one, or ErrNotFound.
-func (c *Client) PullRequest(ctx context.Context, access string, r Repository, number string) (p PullRequest, err error) {
-	if _, err = c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+number, nil, &p); err == nil {
+func (c *Client) PullRequest(ctx context.Context, access string, r Repository, number int64) (p PullRequest, err error) {
+	if _, err = c.getList(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &p); err == nil {
 		err = p.check()
 	}
 	return p, err
@@ -71,7 +71,7 @@ func (c *Client) PullRequests(ctx context.Context, access string, r Repository, 
 	const limit = 50
 	for page := 1; ; page++ {
 		var list []PullRequest
-		header, err := c.get(ctx, access, "repos/"+r.FullName+"/pulls", url.Values{"state": {"all"}, "sort": {"recentupdate"},
+		header, err := c.getList(ctx, access, "repos/"+r.FullName+"/pulls", url.Values{"state": {"all"}, "sort": {"recentupdate"},
 			"page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(limit)}}, &list)
 		if err != nil {
 			return nil, 0, err

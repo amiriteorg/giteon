@@ -38,9 +38,16 @@ var (
 // it, so this has to cover what Giteon will do for them and not only what it does today.
 var scopes = []string{"openid", "read:user", "read:organization", "write:repository", "write:issue"}
 
-// All refs of a repository come in one answer, about 300 bytes for each, so this is enough for some 28,000. A user can
-// make many more, and Giteon has to hold several answers at a time.
-const maxAnswer = 8 << 20
+// Users decide how long many answers are, and giteond has little memory. An answer can need several times its length.
+const (
+	// So many people can ask for a small answer that it isn't worth counting them. One of 50 repositories is about this long.
+	smallAnswer = 256 << 10
+	// For anything longer, somebody has to wait until fewer than largeAtOnce others read one.
+	maxAnswer, largeAtOnce, largeWait = 2 << 20, 4, 5 * time.Second
+	// For those that look at repositories, who are few. All refs come in one answer, about 300 bytes for each, so this is
+	// enough for some 28,000.
+	maxList = 8 << 20
+)
 
 // Tokens act for one person.
 type Tokens struct {
@@ -57,6 +64,7 @@ type Client struct {
 	api   *url.URL
 	oauth oauth2.Config
 	http  *http.Client
+	large chan struct{} // has one for everybody who reads a large answer
 }
 
 // New returns a client. Browsers reach the forge at public, giteond at internal. Sign-ins return to callback.
@@ -75,6 +83,7 @@ func New(internal, public *url.URL, clientID, clientSecret, callback string) *Cl
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		large: make(chan struct{}, largeAtOnce),
 	}
 }
 
@@ -230,16 +239,21 @@ func (c *Client) Repository(ctx context.Context, access string, id int64) (Repos
 }
 
 func (c *Client) get(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
-	return c.do(ctx, access, http.MethodGet, path, query, nil, into)
+	return c.do(ctx, access, http.MethodGet, path, query, nil, into, maxAnswer)
+}
+
+// getList is for a list that can be long, and only for those that look at repositories.
+func (c *Client) getList(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
+	return c.do(ctx, access, http.MethodGet, path, query, nil, into, maxList)
 }
 
 // send changes something. Forgejo's answer doesn't matter as long as it is a yes.
 func (c *Client) send(ctx context.Context, access, method, path string, body any) error {
-	_, err := c.do(ctx, access, method, path, nil, body, nil)
+	_, err := c.do(ctx, access, method, path, nil, body, nil, 0)
 	return err
 }
 
-func (c *Client) do(ctx context.Context, access, method, path string, query url.Values, body, into any) (http.Header, error) {
+func (c *Client) do(ctx context.Context, access, method, path string, query url.Values, body, into any, limit int64) (http.Header, error) {
 	target := c.api.JoinPath(path)
 	target.RawQuery = query.Encode()
 	var content io.Reader
@@ -282,11 +296,29 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 	if into == nil {
 		return res.Header, nil
 	}
-	limited := &io.LimitedReader{R: res.Body, N: maxAnswer}
-	if err := json.NewDecoder(limited).Decode(into); err != nil && limited.N <= 0 {
-		return nil, ErrTooLarge
-	} else if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	return res.Header, c.read(ctx, res.Body, limit, into)
+}
+
+func (c *Client) read(ctx context.Context, body io.Reader, limit int64, into any) error {
+	start, err := io.ReadAll(io.LimitReader(body, smallAnswer))
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return res.Header, nil
+	if len(start) == smallAnswer && limit == maxAnswer {
+		select {
+		case c.large <- struct{}{}:
+			defer func() { <-c.large }()
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+		case <-time.After(largeWait):
+			return fmt.Errorf("%w: too many read large answers", ErrUnavailable)
+		}
+	}
+	rest := &io.LimitedReader{R: body, N: limit - int64(len(start))}
+	if err := json.NewDecoder(io.MultiReader(bytes.NewReader(start), rest)).Decode(into); err != nil && rest.N <= 0 {
+		return ErrTooLarge
+	} else if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return nil
 }

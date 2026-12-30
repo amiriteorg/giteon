@@ -33,6 +33,9 @@ type content struct {
 	calls int // how often somebody asked for the refs
 	// Somebody has switched pull requests off, or the repository is a mirror.
 	noPulls bool
+	// This page of the pull requests can't be read, and how often somebody has tried.
+	failPage string
+	failed   int
 }
 
 // ours returns the hooks that send messages to Giteon.
@@ -55,6 +58,11 @@ type pull struct {
 	state   string
 	merged  bool
 	updated time.Time
+	text    string
+}
+
+func (p pull) answer() map[string]any {
+	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
@@ -93,6 +101,11 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			return
 		}
 		w.Header().Set("X-Total-Count", strconv.Itoa(len(c.pulls)))
+		if c.failPage != "" && r.FormValue("page") == c.failPage {
+			c.failed++
+			answer(w, 502, nil)
+			return
+		}
 		if r.FormValue("state") != "all" || r.FormValue("sort") != "recentupdate" {
 			answer(w, 422, nil)
 			return
@@ -102,14 +115,14 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		limit, _ := strconv.Atoi(r.FormValue("limit"))
 		list := []any{}
 		for _, p := range sorted[min(len(sorted), (page-1)*limit):min(len(sorted), page*limit)] {
-			list = append(list, map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated})
+			list = append(list, p.answer())
 		}
 		answer(w, 200, list)
 	})
 	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		for _, p := range c.pulls {
 			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {
-				answer(w, 200, map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated})
+				answer(w, 200, p.answer())
 				return
 			}
 		}
@@ -331,7 +344,7 @@ func TestPullRequests(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	s.forge.set(func() {
 		for n := range int64(120) { // three pages
-			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{n + 1, "open", false, at.Add(time.Duration(n) * time.Minute)})
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: n + 1, state: "open", updated: at.Add(time.Duration(n) * time.Minute)})
 		}
 	})
 	s.follow(t, c, 1)
@@ -343,7 +356,7 @@ func TestPullRequests(t *testing.T) {
 		p[2].state, p[2].merged, p[2].updated = "closed", true, at.Add(300*time.Minute)
 		p[119].state = "closed" // in the same second as its last change
 		s.forge.content[1].refs["refs/heads/main"] = "b2"
-		s.forge.content[1].pulls = append(p, pull{121, "open", false, at.Add(301 * time.Minute)})
+		s.forge.content[1].pulls = append(p, pull{number: 121, state: "open", updated: at.Add(301 * time.Minute)})
 	})
 	s.tell(t, 1, "")
 	s.waitForChanges(t, c, 1, "120 open closed", "3 open merged", "121 - open", "refs/heads/main a1 b2")
@@ -394,13 +407,168 @@ func TestForgeOutage(t *testing.T) {
 	if body := s.waitForState(t, c, 1, "late"); !strings.Contains(body, `"problem":"not_shared"`) {
 		t.Errorf("no reason: %s", body)
 	}
-	s.exec(t, "UPDATE followed SET checked_at = now() - interval '31 days'")
-	if err := s.changes.Sweep(t.Context()); err != nil {
-		t.Fatal(err)
+	sweep := func(left int, what string) {
+		t.Helper()
+		if err := s.changes.Sweep(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if n := s.count(t, "followed"); n != left {
+			t.Errorf("%s: %d repositories are left, want %d", what, n, left)
+		}
 	}
-	if n := s.count(t, "followed") + s.count(t, "refs") + s.count(t, "changes"); n != 0 {
-		t.Errorf("%d rows are left of a repository that Giteon hasn't seen for a month", n)
+	s.exec(t, "UPDATE followed SET checked_at = now() - interval '29 days'")
+	sweep(1, "not shared for 29 days")
+	s.stop() // or it would look again
+	s.exec(t, "UPDATE followed SET checked_at = now() - interval '31 days', due_at = now() - interval '1 minute'")
+	sweep(1, "giteond was away for a month")
+	s.exec(t, "UPDATE followed SET due_at = now() + interval '1 hour', problem = 'too_large'")
+	sweep(1, "too large for a month")
+	s.exec(t, "UPDATE followed SET problem = 'unavailable'")
+	sweep(1, "the forge was away for a month")
+	s.exec(t, "UPDATE followed SET problem = 'not_shared'")
+	sweep(0, "not shared for a month")
+	if n := s.count(t, "refs") + s.count(t, "changes"); n != 0 {
+		t.Errorf("%d rows are left", n)
 	}
+}
+
+// Whoever may open a pull request can make one that is too long to read. The branches still have to be noticed.
+func TestPullRequestThatIsTooLong(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	long := strings.Repeat("<", 1_500_000) // six bytes for each in JSON
+	for repository := range int64(2) {
+		s.forge.push(repository+1, "refs/heads/main", "a1")
+		s.forge.set(func() {
+			s.forge.content[repository+1].pulls = []pull{{number: 1, state: "open", updated: at}}
+		})
+	}
+	s.forge.set(func() { s.forge.content[2].pulls[0].text = long })
+	s.follow(t, c, 1)
+	s.forge.set(func() {
+		s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: 2, state: "open", updated: at.Add(time.Hour), text: long})
+	})
+	s.tell(t, 1, "")
+	if res, body := s.request(t, c, "PUT", "/api/v1/repos/2/following"); res.StatusCode != 200 { // here it is there from the start
+		t.Fatalf("follow = %d %s", res.StatusCode, body)
+	}
+	for repository := range int64(2) {
+		s.waitForState(t, c, repository+1, "late")
+		s.forge.push(repository+1, "refs/heads/release", "b2")
+		s.tell(t, repository+1, "")
+		s.waitForChanges(t, c, repository+1, "refs/heads/release - b2")
+		if body := s.waitForState(t, c, repository+1, "late"); !strings.Contains(body, `"problem":"pull_requests"`) {
+			t.Errorf("no reason: %s", body)
+		}
+	}
+	s.exec(t, "UPDATE followed SET failures = 9") // that isn't stuck, because the branches are noticed
+	s.waitForState(t, c, 1, "late")
+
+	s.forge.set(func() { // an administrator shortens both
+		s.forge.content[1].pulls[1].text, s.forge.content[2].pulls[0].text = "", ""
+		s.forge.content[2].pulls = append(s.forge.content[2].pulls, pull{number: 2, state: "open", updated: at.Add(time.Hour)})
+	})
+	s.exec(t, "UPDATE followed SET pulls_wait = now() WHERE pulls_wait IS NOT NULL")
+	s.due(t)
+	s.waitForState(t, c, 1, "following")
+	s.waitForState(t, c, 2, "following")
+	s.waitForChanges(t, c, 1, "refs/heads/release - b2", "2 - open")
+	s.waitForChanges(t, c, 2, "refs/heads/release - b2") // nobody knows when the others began
+	s.forge.set(func() {
+		s.forge.content[2].pulls[1].state, s.forge.content[2].pulls[1].updated = "closed", at.Add(2*time.Hour)
+	})
+	s.tell(t, 2, "")
+	s.waitForChanges(t, c, 2, "refs/heads/release - b2", "2 open closed")
+}
+
+// Reading all pull requests once a day is an extra. If it fails, the rest goes on, and it isn't tried at each message.
+func TestReadingAllPullRequestsFails(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	s.forge.set(func() {
+		for n := range int64(60) {
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: n + 1, state: "open", updated: at.Add(time.Duration(n) * time.Hour)})
+		}
+	})
+	s.follow(t, c, 1)
+	s.forge.set(func() {
+		s.forge.content[1].failPage = "2"
+		s.forge.content[1].pulls[0].state = "closed" // with the old time, so only reading all of them finds it
+		s.forge.content[1].pulls[59].state, s.forge.content[1].pulls[59].updated = "closed", at.Add(70*time.Hour)
+	})
+	s.exec(t, "UPDATE followed SET pulls_read_at = now() - interval '25 hours'")
+	s.tell(t, 1, "")
+	want := []string{"60 open closed"}
+	s.waitForChanges(t, c, 1, want...)
+	if body := s.waitForState(t, c, 1, "late"); !strings.Contains(body, `"problem":"pull_requests"`) {
+		t.Errorf("no reason: %s", body)
+	}
+	if n := s.count(t, "followed WHERE pulls_wait BETWEEN now() + interval '5 s' AND now() + interval '12 s' AND due_at < now() + interval '12 s'"); n != 1 {
+		t.Error("the next try is not in about ten seconds")
+	}
+	s.exec(t, "UPDATE followed SET pulls_wait = now() + interval '1 minute'")
+	s.tell(t, 1, "") // a message must not have it wait for longer
+	s.quiet(t)
+	if n := s.count(t, "followed WHERE due_at = pulls_wait"); n != 1 {
+		t.Error("the next look is not when reading all is due")
+	}
+	s.exec(t, "UPDATE followed SET pulls_wait = now() + interval '1 hour'")
+	tries := func() int { return s.forge.get(func() int { return s.forge.content[1].failed }) }
+	before := tries()
+	for n := range 3 {
+		s.forge.push(1, "refs/heads/main", fmt.Sprint("b", n))
+		s.tell(t, 1, "")
+		want = append(want, "refs/heads/main "+[]string{"a1", "b0", "b1"}[n]+" "+fmt.Sprint("b", n))
+		s.waitForChanges(t, c, 1, want...)
+	}
+	if n := tries() - before; before == 0 || n != 0 {
+		t.Errorf("Giteon has tried to read all %d times before the time came, and %d times then", n, before)
+	}
+	s.waitForState(t, c, 1, "late")
+	s.forge.set(func() { s.forge.content[1].failPage = "" })
+	s.exec(t, "UPDATE followed SET pulls_wait = now()")
+	s.due(t)
+	s.waitForState(t, c, 1, "following")
+	s.waitForChanges(t, c, 1, append(want, "1 open closed")...)
+}
+
+// After a deletion, Giteon reads some pull requests twice. The second answer is the newer one, even in the same second.
+func TestPullRequestChangesBetweenTwoReads(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	s.forge.set(func() {
+		for n := range int64(40) {
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: n + 1, state: "open", updated: at.Add(time.Duration(n) * 5 * time.Second)})
+		}
+	})
+	s.follow(t, c, 1)
+	var reads atomic.Int32
+	s.forge.set(func() {
+		s.forge.content[1].pulls = append(s.forge.content[1].pulls[1:], pull{number: 41, state: "open", updated: at.Add(time.Hour)})
+		s.forge.slow = func(path string) {
+			if strings.HasSuffix(path, "/pulls") && reads.Add(1) == 2 {
+				s.forge.set(func() {
+					s.forge.content[1].pulls = s.forge.content[1].pulls[:39] // the new one is deleted
+					for n := range s.forge.content[1].pulls {
+						s.forge.content[1].pulls[n].state = "closed"
+					}
+				})
+			}
+		}
+	})
+	s.tell(t, 1, "")
+	var want []string
+	for n := range 39 {
+		want = append(want, fmt.Sprintf("%d open closed", n+2))
+	}
+	s.waitForChanges(t, c, 1, append(want, "1 open -")...)
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, append(want, "1 open -")...)
 }
 
 // A message that arrives during a look may be about something that the look has missed. And a look that takes too long
@@ -448,7 +616,7 @@ func TestSlowLook(t *testing.T) {
 		s.exec(t, "UPDATE followed SET leased_until = now() - interval '1 second', due_at = now()") // two minutes later
 		waitFor(t, "the end of the lease", func() bool { return s.count(t, "followed WHERE leased_until IS NULL") == 1 })
 		s.forge.push(1, "refs/heads/main", "b2")
-		s.tell(t, 1, "")
+		s.due(t) // the pause after it is over
 		s.waitForChanges(t, c, 1, "refs/heads/main a1 b2")
 		s.forge.push(1, "refs/heads/main", "OLD") // what the slow one will get
 		release()
@@ -539,8 +707,9 @@ func TestEmptyRepository(t *testing.T) {
 	s.tell(t, 1, "")
 	s.waitForChanges(t, c, 1, "refs/tags/v1 - a1")
 	s.forge.push(1, "refs/heads/main", "a1")
+	s.forge.set(func() { s.forge.content[1].pulls = []pull{{number: 1, state: "open", updated: time.Now()}} })
 	s.tell(t, 1, "")
-	s.waitForChanges(t, c, 1, "refs/tags/v1 - a1", "refs/heads/main - a1")
+	s.waitForChanges(t, c, 1, "refs/tags/v1 - a1", "1 - open", "refs/heads/main - a1")
 }
 
 // Pull requests can change without a newer time, and be deleted.
@@ -555,7 +724,7 @@ func TestPullRequestsInThePast(t *testing.T) {
 	}
 	s.forge.set(func() {
 		for n := range int64(60) {
-			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{n + 1, "open", false, at.Add(time.Duration(n) * time.Hour)})
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: n + 1, state: "open", updated: at.Add(time.Duration(n) * time.Hour)})
 		}
 	})
 	s.follow(t, c, 1)
@@ -586,7 +755,7 @@ func TestPullRequestMovesDuringALook(t *testing.T) {
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
 	s.forge.set(func() {
 		for n := range int64(60) {
-			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{n + 1, "open", false, at.Add(time.Duration(n) * time.Hour)})
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: n + 1, state: "open", updated: at.Add(time.Duration(n) * time.Hour)})
 		}
 	})
 	s.follow(t, c, 1)
@@ -645,6 +814,8 @@ func TestLookThatNeverEnds(t *testing.T) {
 	if body := s.waitForState(t, c, 1, "stuck"); !strings.Contains(body, `"problem":"interrupted"`) {
 		t.Errorf("no reason: %s", body)
 	}
+	s.tell(t, 1, "")
+	time.Sleep(3 * time.Second) // longer than the pause between two searches for work
 	if n := s.looks() - before; n != 0 {
 		t.Errorf("Giteon has looked %d times without a pause", n)
 	}

@@ -160,6 +160,31 @@ func TestChanges(t *testing.T) {
 		env.mustGit(t, alice, dir, "reset", "-q", "--hard", "HEAD~")
 	})
 
+	t.Run("a pull request that is too long", func(t *testing.T) {
+		env.mustGit(t, alice, dir, "push", "-q", "origin", "topic:refs/heads/long")
+		wait([]string{"refs/heads/long - " + head[:10]})
+		env.commit(t, alice, dir, "four.txt", "4")
+		fourth := strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD"))
+		env.mustGit(t, alice, dir, "push", "-q", "origin", "topic:refs/heads/long")
+		wait([]string{"refs/heads/long " + head[:10] + " " + fourth[:10]})
+		// In the forge's JSON, each of these needs six bytes.
+		env.api(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": "Long", "head": "long", "base": "main", "body": strings.Repeat("<", 1_500_000)}, http.StatusCreated, nil)
+		number := fmt.Sprint(pull.Number + 1) // the answer is too long for this test too
+		// The forge's message about it has the same text, so giteond refuses that too.
+		sql(fmt.Sprintf("UPDATE followed SET due_at = now() WHERE repository_id = %d", made.ID)) // ten minutes later
+		wait([]string{"refs/pull/" + number + "/head - " + fourth[:10]})
+		if body := waitForState("late"); !strings.Contains(body, `"pull_requests"`) {
+			t.Errorf("the reason is missing: %s", body)
+		}
+		env.api(t, alice, "PATCH", "/repos/"+repo+"/pulls/"+number, map[string]any{"body": "short"}, http.StatusCreated, nil)
+		sql(fmt.Sprintf("UPDATE followed SET due_at = now(), pulls_wait = NULL WHERE repository_id = %d", made.ID))
+		wait([]string{number + " - open"})
+		waitForState("following")
+		env.mustGit(t, alice, dir, "push", "-q", "origin", ":refs/heads/long")
+		env.mustGit(t, alice, dir, "reset", "-q", "--hard", "HEAD~")
+		wait([]string{"refs/heads/long " + fourth[:10] + " -", number + " open closed"})
+	})
+
 	t.Run("messages are lost", func(t *testing.T) {
 		out, err := env.docker(t, "stop", env.container("giteond"))
 		must(t, out, err)
