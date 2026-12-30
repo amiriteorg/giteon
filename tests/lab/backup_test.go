@@ -231,19 +231,16 @@ func TestBackupAndRestore(t *testing.T) {
 			},
 			"a missing file": func(file string, b []byte) ([]byte, bool) { return nil, file == "./ssh/gitea.rsa.pub" },
 		} {
-			dir := filepath.Join(state, "differs")
+			// New folders each time: the lab VM can take a second to notice that a deleted path is back.
+			dir := filepath.Join(state, "differs-"+randomHex(2))
 			resign(t, backup, dir, filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "backup-keys"), change)
-			out, err := script(restoreEnv(project), "restore.sh", dir)
+			restored := "GITEON_RESTORE_STATE_DIR=" + dir + "-restored"
+			out, err := script(restoreEnv(project, restored), "restore.sh", dir)
 			if err == nil || !strings.Contains(out, "the restored data differs from the original") {
 				t.Errorf("%s: err = %v: %s", name, err, out)
 			}
-			out, err = script([]string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + filepath.Join(state, project), "GITEON_EDGE=off", "EDGE_SUBNET=172.30.11.0/24", "EDGE_DYNAMIC_RANGE=172.30.11.128/25", "EDGE_PROXY_IP=172.30.11.2"}, "lab.sh", "destroy", "--yes")
+			out, err = script([]string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + dir + "-restored", "GITEON_EDGE=off", "EDGE_SUBNET=172.30.11.0/24", "EDGE_DYNAMIC_RANGE=172.30.11.128/25", "EDGE_PROXY_IP=172.30.11.2"}, "lab.sh", "destroy", "--yes")
 			must(t, out, err)
-			for _, d := range []string{dir, filepath.Join(state, project)} {
-				if err := os.RemoveAll(d); err != nil {
-					t.Fatal(err)
-				}
-			}
 		}
 	})
 }
