@@ -2,9 +2,9 @@ SHELL := /bin/bash
 GITLEAKS ?= gitleaks
 SCRIPTS := $(wildcard infra/scripts/*.sh infra/config/postgres/*.sh protocol/ghic/*.sh)
 
-.PHONY: check fmt vet test scripts compose monitoring secrets audit lab-up lab-down lab-test ghic-lock
+.PHONY: check fmt vet test worker scripts compose monitoring secrets audit lab-up lab-down lab-test ghic-lock
 
-check: fmt vet test scripts compose monitoring secrets
+check: fmt vet test worker scripts compose monitoring secrets
 
 fmt:
 	@out=$$(gofmt -l cmd internal tests); if [ -n "$$out" ]; then echo "run gofmt on:"; echo "$$out"; exit 1; fi
@@ -17,6 +17,10 @@ vet:
 
 test:
 	go test -race -count=1 ./...
+
+# The program that turns alerts into email.
+worker:
+	node --test infra/alert-mail/lib.test.mjs
 
 scripts:
 	shellcheck -x $(SCRIPTS)

@@ -19,7 +19,7 @@ func main() {
 		}
 		body, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 		if err == nil {
-			err = out.Encode(map[string]any{"path": r.URL.Path, "body": json.RawMessage(body)})
+			err = out.Encode(map[string]any{"path": r.URL.Path, "authorization": r.Header.Get("Authorization"), "body": json.RawMessage(body)})
 		}
 		if err != nil {
 			log.Print(err)
