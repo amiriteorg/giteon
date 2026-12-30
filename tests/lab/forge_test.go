@@ -397,6 +397,7 @@ func TestPasswordGuessing(t *testing.T) {
 		return strings.TrimSpace(must(t, out, err))
 	}
 	signedIn := env.webClient(t, alice)
+	time.Sleep(7 * time.Second) // that may have been the last of the ten; every six seconds there is one more
 	if got := attempt("/user/settings/account", "wrong"); got == "429" {
 		t.Errorf("control: below the limit, the form for a new password = %s", got)
 	}
