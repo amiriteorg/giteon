@@ -340,6 +340,32 @@ func resign(t *testing.T, backup, dir, keys string, change func(name string, b [
 	must(t, msg, err)
 }
 
+// GIT-013: whoever starts a backup may lose the connection. The script then can't write to the terminal any
+// more, and still has to start the service again and report the failure.
+func TestBackupWithLostConnection(t *testing.T) {
+	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	vars := []string{"GITEON_BACKUP_DIR=" + state, "GITEON_METRICS_DIR=" + state}
+	script := filepath.Join(env.root, "infra/scripts/backup.sh")
+	out, err := run(t, env.root, vars, script, "keys")
+	must(t, out, err)
+	// head leaves after the first line, "stopping writers". The status is the script's.
+	out, err = run(t, env.root, vars, "bash", "-c", `"$0" 2>&1 | head -n 1; exit "${PIPESTATUS[0]}"`, script)
+	if err == nil || strings.TrimSpace(out) != "stopping writers" {
+		t.Fatalf("err = %v: %s", err, out)
+	}
+	if status, _ := env.do(t, nil, "GET", "/api/healthz", nil); status != http.StatusOK {
+		t.Errorf("Forgejo answers %d after the script has ended", status)
+	}
+	report, err := os.ReadFile(filepath.Join(state, "backup-"+env.project+"-last-run.prom"))
+	if err != nil || !strings.Contains(string(report), `giteon_backup_last_run_success{project="`+env.project+`"} 0`) {
+		t.Errorf("the failed run is reported as %q (%v)", report, err)
+	}
+	if left, _ := filepath.Glob(filepath.Join(filepath.Dir(state), "*.backup-lock")); len(left) != 0 {
+		t.Errorf("the lock is still there: %v", left)
+	}
+}
+
 // GIT-013: a backup taken while something could write is never signed.
 func TestBackupNeedsStoppedWriters(t *testing.T) {
 	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))

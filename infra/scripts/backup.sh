@@ -72,22 +72,29 @@ report() {
 }
 
 stopped=no
+complete=no
 finish() {
   local status=$?
+  # Nothing may cut this short: no signal, and no message that can't be written because the terminal is gone.
+  trap '' HUP INT PIPE TERM
+  set +e
   if [ "$stopped" = yes ]; then
     say "starting the service again"
     quietly compose start --wait forgejo giteond || { say "error: the service did not come back; run lab.sh up"; status=1; }
   fi
   if [ -d "$work" ]; then say "incomplete backup left in $work"; fi
+  rmdir "$lock"
+  # bash 3.2 keeps text that it could not write, and would put it into the report. This throws it away.
+  printf '\n' >/dev/null
+  # Not taken from the status, which can be 0 after a signal.
   report last-run <<METRICS
 giteon_backup_last_run_timestamp_seconds{project="$GITEON_PROJECT"} $(date -u +%s)
-giteon_backup_last_run_success{project="$GITEON_PROJECT"} $([ "$status" = 0 ] && echo 1 || echo 0)
+giteon_backup_last_run_success{project="$GITEON_PROJECT"} $([ "$complete" = yes ] && echo 1 || echo 0)
 METRICS
-  rmdir "$lock"
   exit "$status"
 }
 trap finish EXIT
-trap 'exit 130' INT TERM
+trap 'exit 130' HUP INT PIPE TERM
 (umask 077 && mkdir -p "$work")
 
 # Which containers can write, whether they run, and when they last started.
@@ -144,6 +151,7 @@ jq -n --arg generation "$generation" --arg project "$GITEON_PROJECT" --argjson f
     inventory_sha256: $inventory, files: $files}' >"$work/manifest.json"
 ssh-keygen -q -Y sign -n giteon-backup -f "$KEYS/signing_key" "$work/manifest.json" 2>/dev/null
 mv "$work" "$DEST/$generation"
+complete=yes
 report last-success <<METRICS
 giteon_backup_data_as_of_timestamp_seconds{project="$GITEON_PROJECT"} $quiesced_from
 giteon_backup_write_downtime_seconds{project="$GITEON_PROJECT"} $((quiesced_to - quiesced_from))
