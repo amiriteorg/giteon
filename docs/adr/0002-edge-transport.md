@@ -16,9 +16,10 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
   status 429. On a server, the firewall also stops an address at 200 TCP connections, because a connection
   without a request can last as long.
 - **HTTP/3 has a weaker limit.** The firewall can't count its connections, because one UDP port can carry any
-  number of them, and each costs Traefik about 80 KB. So it limits how fast an address can begin new ones, to
-  about 5 a second. One that keeps them all in use still gets to 1 GB in less than an hour, and then Traefik
-  starts again.
+  number of them, and each costs Traefik about 80 KB. So it limits how fast an address can begin new ones: at most
+  about 5 a second, or 3 for an ordinary client, after about 30 at once. Whoever gets none can use TCP. An address
+  that keeps them all in use still gets to 1 GB in less than an hour, and then Traefik starts again. If the network
+  card or the host of a virtual server joins UDP packets, the firewall counts them as one, and it goes faster.
 - **What the limits don't stop:** an attack from many addresses, and somebody who forges packets from another
   address to use up its 200 connections. With HTTP/3 the forger gains little, because clients fall back to TCP.
 - **Public certificates from Let's Encrypt**, only on a server that is open. The authority checks a name by
