@@ -8,7 +8,7 @@ anything yet, and the [docket](docket.md) requires that for every package.
 | Package | State | What proves it |
 |---|---|---|
 | GIT-000 Inventory, architecture | Decided | [ADR 0000](adr/0000-architecture-trust-hosting.md). Server C does not exist yet. The preflight playbook works on Debian 13 and Ubuntu 26.04. |
-| GIT-001 Repository, CI, licenses | Done locally, [license](adr/0004-license.md) chosen | `make check`, `make audit`. The GitHub workflow has never run, because there is no remote. |
+| GIT-001 Repository, CI, licenses | Done | `make check` and `make audit`, here and in the GitHub workflow. [License](adr/0004-license.md) |
 | GIT-009 Contract with Hostile | **Approved by the owner for both projects** | `TestApproved`, `TestLock`, `TestSchemaVectors`, `TestStates`, `TestOpenAPI`, `TestEventSignatures`, `TestTokenClaims`, `TestReceipts`, `TestSourceSnapshot`, `TestBuildSequence`. Hostile's agent checked it with its own verifier and copied it unchanged. |
 | GIT-010 Core services | Done in the lab | `TestPublishedPorts`, `TestDatabaseIsolation`, `TestSecretsStayInFiles`, `TestDataSurvivesRecreation`, `TestProjectNameIsFixed` |
 | GIT-011 Edge | Done in the lab | `TestNegotiatedProtocols`, `TestBrowserUsesHTTP3`, `TestFallbackWhenUDPIsBlocked`, `TestNoEarlyData`, `TestSlowUploadIsNotCutOff`, `TestEdgeTelemetry`, `TestCertificateRenewal` |
