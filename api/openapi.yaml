@@ -1,0 +1,119 @@
+openapi: 3.1.0
+info:
+  title: Giteon API
+  version: 0.1.0
+  description: |
+    For people who are signed in, in a browser. Access for programs and agents comes with GIT-040.
+    Every answer about a repository comes from the forge, asked as the person who sent the request.
+security: [{ session: [] }]
+paths:
+  /api/v1/me:
+    get:
+      operationId: getMe
+      summary: The person who is signed in
+      responses:
+        "200":
+          description: The person
+          content: { application/json: { schema: { $ref: "#/components/schemas/Person" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos:
+    get:
+      operationId: listRepositories
+      summary: The repositories that this person owns, was invited to, or reaches through a team
+      description: >-
+        In the order in which they were made. When repositories are added or removed while somebody reads the
+        list, a page can repeat or skip one.
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 30 }
+        - name: cursor
+          in: query
+          description: The next_cursor of the page before. Its content may change, so don't build one.
+          schema: { type: string }
+      responses:
+        "200":
+          description: One page
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  repositories: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Repository" } }
+                  next_cursor: { type: string, description: Absent on the last page. }
+                required: [repositories]
+                additionalProperties: false
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos/{id}:
+    get:
+      operationId: getRepository
+      summary: One repository
+      description: A repository that this person may not see gives the same answer as one that doesn't exist.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/Id" }
+      responses:
+        "200":
+          description: The repository
+          content: { application/json: { schema: { $ref: "#/components/schemas/Repository" } } }
+        default: { $ref: "#/components/responses/Error" }
+components:
+  securitySchemes:
+    session:
+      type: apiKey
+      in: cookie
+      name: __Host-giteon-session
+      description: Set by signing in at /auth/login. Requests from another site's pages can't change anything.
+  responses:
+    Error:
+      description: >-
+        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 500 internal, 503 unavailable
+      headers:
+        X-Request-Id: { schema: { type: string, format: uuid } }
+      content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
+  schemas:
+    Id: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
+    Person:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string, minLength: 1, description: The account's name. It can change; the id can't. }
+        full_name: { type: string }
+      required: [id, name, full_name]
+      additionalProperties: false
+    Repository:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string, pattern: "^[^/]+/[^/]+$", description: The owner and the name. They can change; the id can't. }
+        description: { type: string }
+        private: { type: boolean }
+        archived: { type: boolean }
+        empty: { type: boolean }
+        default_branch: { type: string }
+        object_format: { enum: [sha1, sha256] }
+        permission:
+          enum: [none, read, write, admin]
+          description: What this person may do with the code. None if they see other parts only, such as the issues.
+        web_url: { type: string, format: uri }
+        clone_url: { type: string, format: uri }
+        ssh_url: { type: string }
+        updated_at: { type: string, format: date-time }
+      required: [id, name, description, private, archived, empty, default_branch, object_format, permission, web_url, clone_url, ssh_url, updated_at]
+      additionalProperties: false
+    Error:
+      description: The same form as in the contract with Hostile. The message is fixed text and names nothing private.
+      type: object
+      properties:
+        error:
+          type: object
+          properties:
+            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, internal, unavailable] }
+            message: { type: string, maxLength: 500 }
+            correlation_id: { type: string, format: uuid, description: The same as X-Request-Id }
+          required: [code, message, correlation_id]
+          additionalProperties: false
+      required: [error]
+      additionalProperties: false

@@ -20,6 +20,19 @@ http:
       service: forgejo
       middlewares: [sign-in, per-client, baseline-headers]
       tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
+    # Both make Forgejo check a client's secret, which is slow on purpose, also for nonsense from anybody.
+    oauth:
+      rule: Host(`{{ env "GIT_HOST" }}`) && Method(`POST`) && PathPrefix(`/login/oauth/`)
+      entryPoints: [websecure]
+      service: forgejo
+      middlewares: [oauth, per-client, baseline-headers]
+      tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
+    callback:
+      rule: Host(`{{ env "GITEON_HOST" }}`) && PathPrefix(`/auth/callback`)
+      entryPoints: [websecure]
+      service: giteond
+      middlewares: [oauth, per-client, baseline-headers]
+      tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
   services:
     giteond:
       loadBalancer:
@@ -41,6 +54,13 @@ http:
         average: 1
         period: 1m
         burst: 10
+        sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
+    # The same for 30 requests, then one in ten seconds.
+    oauth:
+      rateLimit:
+        average: 1
+        period: 10s
+        burst: 30
         sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
     baseline-headers:
       headers:

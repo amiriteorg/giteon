@@ -318,6 +318,14 @@ func waitUpTo(t *testing.T, limit time.Duration, what string, done func() bool) 
 	t.Fatalf("gave up waiting for %s", what)
 }
 
+// logTime returns the time for "docker logs --since", by the clock that also stamps the logs. The one of this machine
+// can be a little ahead, and then a line is missed.
+func (l *lab) logTime(t *testing.T) string {
+	t.Helper()
+	out, err := l.docker(t, "exec", l.container("forgejo"), "date", "-u", "+%Y-%m-%dT%H:%M:%SZ")
+	return strings.TrimSpace(must(t, out, err))
+}
+
 // waitForBranch waits until the forge has recorded a push. Git accepts it first.
 func (l *lab) waitForBranch(t *testing.T, u *user, repo, branch, sha string) {
 	t.Helper()
@@ -334,17 +342,20 @@ func (l *lab) webClient(t *testing.T, u *user) *http.Client {
 	c := l.client()
 	c.Jar, _ = cookiejar.New(nil)
 	form := url.Values{"user_name": {u.name}, "password": {u.password}}
-	status := 0
-	// All tests share an address, and the edge allows it ten attempts in a minute.
-	waitUpTo(t, 75*time.Second, "a chance to sign in", func() bool {
+	post := func() int {
 		res, err := c.PostForm(l.url(l.gitHost)+"/user/login", form)
 		if err != nil {
 			t.Fatal(err)
 		}
 		res.Body.Close()
-		status = res.StatusCode
-		return status != http.StatusTooManyRequests
-	})
+		return res.StatusCode
+	}
+	status := post()
+	if status == http.StatusTooManyRequests {
+		// All tests share an address, and the edge allows it ten attempts. After a quiet minute there are ten again.
+		time.Sleep(62 * time.Second)
+		status = post()
+	}
 	if status != http.StatusSeeOther {
 		t.Fatalf("sign-in as %s = %d", u.name, status)
 	}

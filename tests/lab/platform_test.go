@@ -108,7 +108,7 @@ quic one address begins about 100, goes on with 300, another begins about 100, o
 // volume, nor in the logs.
 func TestSecretsStayInFiles(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "secrets", "*"))
-	if err != nil || len(files) < 8 {
+	if err != nil || len(files) < 11 {
 		t.Fatalf("found %d secret files (%v)", len(files), err)
 	}
 	places := map[string]string{}
@@ -124,6 +124,13 @@ func TestSecretsStayInFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 		secret := strings.TrimSpace(string(b))
+		if _, only, ok := strings.Cut(secret, ":"); ok { // the client's id is public, and in the database
+			secret = only
+			f = filepath.Join(t.TempDir(), filepath.Base(f))
+			if err := os.WriteFile(f, []byte(secret), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		for place, text := range places {
 			if strings.Contains(text, secret) {
 				t.Errorf("%s shows up in %s", filepath.Base(f), place)

@@ -8,9 +8,10 @@ builds on Hostile.
 
 **This is in development, and nobody can register yet.** The lab runs a private forge on your machine:
 repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. The
-same setup [installs on a server](docs/runbooks/server.md). There is no Giteon web interface, command line, CI
-runner, agent access or federation yet. [docs/status.md](docs/status.md) says what is done and how it was
-checked.
+same setup [installs on a server](docs/runbooks/server.md). Giteon's own part is young: people sign in with their
+forge account and see their repositories, on a page and through [an API](api/openapi.yaml). There is no command
+line, CI runner, agent access or federation yet. [docs/status.md](docs/status.md) says what is done and how it
+was checked.
 
 ## Run the lab
 
@@ -24,15 +25,15 @@ make lab-up
 infra/scripts/lab.sh admin yourname        # prints a one-time password
 ```
 
-Open <https://git.giteon.localhost:18443>. The certificate comes from a private authority in
+Open <https://git.giteon.localhost:18443> for the forge and <https://giteon.localhost:18443> for Giteon. The certificate comes from a private authority in
 `.lab/tls/ca.crt`, so a browser warns unless you trust it. `make lab-down` stops the lab and keeps its
 data.
 
 ## Work on it
 
 ```sh
-make check      # format, vet, unit and contract tests, scripts, Compose files, alert rules, secrets
-make lab-test   # acceptance tests against the running lab, about 14 minutes
+make check      # format, vet, unit and contract tests, scripts, Compose files, alert rules, secrets; needs Docker
+make lab-test   # acceptance tests against the running lab, about 20 minutes
 ```
 
 `make check` also needs Node 20 or later, shellcheck and gitleaks. `make lab-test` needs git-lfs, age, jq,
@@ -40,7 +41,8 @@ rclone, Ansible and a curl with HTTP/3 (`brew install node shellcheck gitleaks g
 
 | Folder | Content |
 |---|---|
-| `cmd/giteond`, `internal/` | The control plane. So far: health, readiness and the contract checks |
+| `cmd/giteond`, `internal/` | The control plane: signing in, the API, the pages, and the contract checks |
+| `api/`, `db/` | The description of the API, and the schema of Giteon's own database |
 | `cmd/giteon-probe` | Checks an instance from another machine |
 | `infra/` | Compose files, edge, database and monitoring setup, lab, backup and restore scripts, server playbooks |
 | `infra/alert-mail/` | The Cloudflare Worker that turns alerts into email |

@@ -3,10 +3,12 @@
 package config
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 )
 
@@ -18,7 +20,14 @@ type Config struct {
 	DBName     string
 	DBUser     string
 	DBPassword string
-	ForgejoURL *url.URL
+
+	URL              *url.URL // where browsers reach giteond
+	ForgejoURL       *url.URL // where giteond reaches Forgejo
+	ForgejoPublicURL *url.URL // where browsers reach it
+
+	OAuthClientID     string // Giteon's registration with Forgejo
+	OAuthClientSecret string
+	TokenKey          []byte // encrypts people's Forgejo tokens in the database
 }
 
 // Load reads and validates the configuration. It reports every problem at once.
@@ -39,27 +48,51 @@ func Load(getenv func(string) string) (Config, error) {
 	c.DBName = required("GITEON_DB_NAME")
 	c.DBUser = required("GITEON_DB_USER")
 
-	if path := required("GITEON_DB_PASSWORD_FILE"); path != "" {
+	secret := func(key string) string {
+		path := required(key)
+		if path == "" {
+			return ""
+		}
 		b, err := os.ReadFile(path)
-		switch {
-		case err != nil:
-			errs = append(errs, fmt.Errorf("GITEON_DB_PASSWORD_FILE: %w", err))
-		case strings.TrimSpace(string(b)) == "":
-			errs = append(errs, errors.New("GITEON_DB_PASSWORD_FILE: file is empty"))
-		default:
-			c.DBPassword = strings.TrimSpace(string(b))
+		v := strings.TrimSpace(string(b))
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", key, err))
+		} else if v == "" {
+			errs = append(errs, fmt.Errorf("%s: file is empty", key))
+		}
+		return v
+	}
+	c.DBPassword = secret("GITEON_DB_PASSWORD_FILE")
+	if raw := secret("GITEON_OAUTH_CLIENT_FILE"); raw != "" {
+		var ok bool
+		if c.OAuthClientID, c.OAuthClientSecret, ok = strings.Cut(raw, ":"); !ok {
+			errs = append(errs, errors.New("GITEON_OAUTH_CLIENT_FILE must hold <client id>:<client secret>"))
+		}
+	}
+	if raw := secret("GITEON_TOKEN_KEY_FILE"); raw != "" {
+		var err error
+		if c.TokenKey, err = hex.DecodeString(raw); err != nil || len(c.TokenKey) != 32 {
+			errs = append(errs, errors.New("GITEON_TOKEN_KEY_FILE must hold 64 hexadecimal digits"))
 		}
 	}
 
-	if raw := required("GITEON_FORGEJO_URL"); raw != "" {
-		u, err := url.Parse(raw)
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.User != nil {
-			// The value is not echoed: a URL with credentials in it would end up in the log.
-			errs = append(errs, errors.New("GITEON_FORGEJO_URL must be an http(s) URL without credentials"))
-		} else {
-			c.ForgejoURL = u
+	address := func(key string, schemes ...string) *url.URL {
+		raw := required(key)
+		if raw == "" {
+			return nil
 		}
+		u, err := url.Parse(raw)
+		if err != nil || !slices.Contains(schemes, u.Scheme) || u.Host == "" || u.User != nil {
+			// The value is not echoed: a URL with credentials in it would end up in the log.
+			errs = append(errs, fmt.Errorf("%s must be a URL with %s and without credentials", key, strings.Join(schemes, " or ")))
+			return nil
+		}
+		return u
 	}
+	// Browsers accept the session cookie over HTTPS only.
+	c.URL = address("GITEON_URL", "https")
+	c.ForgejoPublicURL = address("GITEON_FORGEJO_PUBLIC_URL", "https")
+	c.ForgejoURL = address("GITEON_FORGEJO_URL", "http", "https")
 	return c, errors.Join(errs...)
 }
 

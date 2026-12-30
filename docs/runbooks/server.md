@@ -55,6 +55,18 @@ giteon offsite list           # the backups that have a copy off the server
 
 After a restart of the server, `giteon.service` brings everything up again, also if a backup was interrupted.
 
+Leave the forge's account `giteon` alone. People can sign in to Giteon because it exists
+([ADR 0006](../adr/0006-sign-in.md)). If a person or an organization already has that name, set `giteon_forge_account`
+in `inventory.yml` to another.
+
+If somebody may have copied Giteon's secrets, its database or a person's tokens:
+
+1. Run `giteon lab sign-out-everybody --yes`. It takes about a minute. Giteon and the forge are away for that time, and
+   everybody has to sign in to Giteon again. If it stops with an error, follow the message and run it again.
+2. What somebody did with a stolen token stays. In each repository that its owner may write to, look for deploy keys,
+   webhooks, collaborators and commits that nobody knows.
+3. A server that somebody else controlled needs more: build a new one from a backup.
+
 Settings are in `/etc/giteon/giteon.env`. Data, secrets and backups are in `/var/lib/giteon`, which only root
 can open.
 

@@ -22,7 +22,7 @@ unset GITEON_SECRETS_DIR GITEON_TLS_DIR GITEON_METRICS_DIR GITEON_MONITORING_DIR
 
 KEYS=${GITEON_BACKUP_KEYS_DIR:-$source_state/backup-keys}
 IDENTITY=${GITEON_BACKUP_IDENTITY:-$KEYS/age-identity.txt}
-need docker age jq ssh-keygen
+need docker age jq openssl ssh-keygen
 started=$(date -u +%s)
 
 # 1. Trust nothing in the folder until its signature and checksums hold.
@@ -104,7 +104,14 @@ warnings=$(docker run --rm --network none --read-only --cap-drop ALL --user 1000
     done') || die "could not check the repositories"
 if [ -n "$warnings" ]; then say "warning: the original already had these problems:"; say "$warnings"; fi
 
-# 6. Start the application on the restored data.
+# 6. Start the application on the restored data. Older backups lack the secrets for signing in to Giteon.
+again="GITEON_ENV_FILE=$ENV_FILE FORGEJO_IMAGE=$FORGEJO_IMAGE POSTGRES_IMAGE=$POSTGRES_IMAGE \
+GITEON_PROJECT=$GITEON_PROJECT GITEON_STATE_DIR=$GITEON_STATE_DIR GITEON_EDGE=off GITEON_ISOLATED=yes \
+EDGE_SUBNET=$EDGE_SUBNET EDGE_DYNAMIC_RANGE=$EDGE_DYNAMIC_RANGE EDGE_PROXY_IP=$EDGE_PROXY_IP $here/lab.sh up"
+trap '[ $? = 0 ] || say "The restored data is complete and identical, but does not run yet. After the repair, start it with
+$again"' EXIT
+init_secrets
+init_sign_in
 quietly compose up --detach --build --wait --wait-timeout 300 || die "the restored instance did not become healthy"
 finished=$(date -u +%s)
 jq -n --slurpfile m "$backup/manifest.json" --arg project "$GITEON_PROJECT" --argjson seconds $((finished - started)) \

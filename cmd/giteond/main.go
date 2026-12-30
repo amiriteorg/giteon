@@ -1,4 +1,4 @@
-// Command giteond is Giteon's control plane. So far it serves health and readiness only.
+// Command giteond is Giteon's control plane: signing in, the API, the pages, health and readiness.
 package main
 
 import (
@@ -16,8 +16,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/amiriteorg/giteon/db"
+	"github.com/amiriteorg/giteon/internal/api"
+	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/config"
+	"github.com/amiriteorg/giteon/internal/forge"
 	"github.com/amiriteorg/giteon/internal/health"
+	"github.com/amiriteorg/giteon/internal/web"
 )
 
 func main() {
@@ -54,15 +59,28 @@ func serve(log *slog.Logger) error {
 		return err
 	}
 	defer pool.Close()
-
-	client := &http.Client{Timeout: 5 * time.Second}
-	checks := map[string]health.Check{
-		"database": pool.Ping,
-		"forge":    forgeCheck(client, cfg.ForgejoURL),
+	if err := db.Migrate(ctx, pool); err != nil {
+		return fmt.Errorf("database: %w", err)
 	}
+	handler, people, err := routes(cfg, pool, log)
+	if err != nil {
+		return err
+	}
+	go func() {
+		for {
+			if err := people.Sweep(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("could not delete ended sessions", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           http.MaxBytesHandler(health.Handler(checks, 3*time.Second, log), 1<<20),
+		Handler:           http.MaxBytesHandler(handler, 1<<20),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -86,6 +104,31 @@ func serve(log *slog.Logger) error {
 		return fmt.Errorf("shutdown: %w", err)
 	}
 	return nil
+}
+
+// routes puts everything that giteond serves together.
+func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handler, *auth.Service, error) {
+	forgejo := forge.New(cfg.ForgejoURL, cfg.ForgejoPublicURL, cfg.OAuthClientID, cfg.OAuthClientSecret,
+		cfg.URL.JoinPath("auth/callback").String())
+	people, err := auth.New(pool, forgejo, cfg.TokenKey)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	app := http.NewServeMux()
+	api.Register(app, people, forgejo, log)
+	web.Register(app, people, forgejo, cfg.ForgejoPublicURL, log)
+
+	client := &http.Client{Timeout: 5 * time.Second}
+	probes := health.Handler(map[string]health.Check{
+		"database": pool.Ping,
+		"forge":    forgeCheck(client, cfg.ForgejoURL),
+	}, 3*time.Second, log)
+	mux := http.NewServeMux()
+	mux.Handle("/", api.Protect(app, web.ContentSecurityPolicy, log))
+	mux.Handle("/healthz", probes)
+	mux.Handle("/readyz", probes)
+	return mux, people, nil
 }
 
 func openDatabase(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {

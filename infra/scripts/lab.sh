@@ -16,29 +16,11 @@ usage: lab.sh <command>
   compose   run any other compose command with the lab's settings
   alert     send the owner a test alert, to see that it arrives
   admin     create a site administrator with a one-time password (add a user name)
+  sign-out-everybody
+            end every session in Giteon and every token that the forge gave to it (needs --yes)
   destroy   delete the lab's containers and data volumes (needs --yes)
 USAGE
   exit 2
-}
-
-init_secrets() {
-  local name
-  (umask 077 && mkdir -p "$GITEON_SECRETS_DIR")
-  # The folder is private to the owner. The files inside are readable by all, because each container
-  # runs as its own user and sees only the files mounted into it.
-  chmod 700 "$STATE_DIR" "$GITEON_SECRETS_DIR"
-  # A backup leaves the Grafana password out, because a restored copy has no Grafana.
-  for name in $SECRET_NAMES grafana_admin_password; do
-    if [ ! -s "$GITEON_SECRETS_DIR/$name" ]; then
-      case "$name" in
-        # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
-        *_jwt_secret) openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' ;;
-        *) random_hex 32 | tr -d '\n' ;;
-      esac >"$GITEON_SECRETS_DIR/$name"
-      say "created secret $name"
-    fi
-    chmod 444 "$GITEON_SECRETS_DIR/$name"
-  done
 }
 
 init_tls() {
@@ -108,7 +90,7 @@ NOWHERE=http://127.0.0.1:9/not-configured
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
-need docker openssl
+need docker jq openssl
 case "$cmd" in
   init) init_secrets; init_tls; init_monitoring ;;
   up)
@@ -116,6 +98,7 @@ case "$cmd" in
     init_tls
     init_monitoring
     compose config --quiet
+    init_sign_in
     compose up --detach --build --wait --wait-timeout 300
     say "ready: $GIT_URL (CA: $GITEON_TLS_DIR/ca.crt)"
     if monitored; then say "dashboard: http://$GRAFANA_BIND_ADDRESS:$GRAFANA_PORT/ (user admin, password in $GITEON_SECRETS_DIR/grafana_admin_password)"; fi
@@ -137,6 +120,29 @@ case "$cmd" in
     [ -n "$name" ] || die "usage: lab.sh admin <user name>"
     compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user create --admin \
       --username "$name" --email "$name@example.invalid" --random-password --random-password-length 24 --must-change-password
+    ;;
+  sign-out-everybody)
+    # Also against somebody who has copies of the secrets. If this stops halfway, run it again.
+    [ "${1:-}" = --yes ] || die "everybody will have to sign in and consent again; repeat with --yes"
+    quietly compose up --detach --wait --wait-timeout 300 forgejo || die "Forgejo did not start, and nothing has changed"
+    # Forgejo signs the tokens for Giteon with this key, and makes a new one when it starts.
+    compose exec --no-TTY forgejo rm -f /var/lib/gitea/jwt/private.pem
+    for name in $SIGNING_SECRET_NAMES; do make_secret "$name"; done
+    quietly compose stop giteond forgejo
+    quietly compose start --wait forgejo || die "Forgejo did not start again"
+    # Whoever has the token of such an account can get new secrets for its registration, and people have consented to
+    # that. So the accounts go, and "up" makes a new one.
+    accounts=$(own_accounts) || die "Forgejo does not list its accounts"
+    # An administrator may have changed the address of the current one, but its token tells. curl ends with 22 if
+    # Forgejo refuses the token; any other failure is no answer.
+    current=$(forge_api GET /user 2>/dev/null) || [ $? = 22 ] || die "Forgejo does not answer"
+    current=$(printf '%s' "$current" | jq -r .login)
+    kept=
+    for name in $(printf '%s\n' "$accounts" "$current" | sort -u); do quietly forge_users delete --username "$name" || kept="$kept $name"; done
+    [ -z "$kept" ] || die "Forgejo does not delete$kept, which looks like an account of Giteon's own. Don't leave it at this:
+whoever has its token can still act as other people. If it owns packages, delete them. If an organization has it as a
+member, remove it there. If it is a person's, change its email address. Then run this again. Giteon stays off until then."
+    exec "$0" up
     ;;
   destroy)
     [ "${1:-}" = --yes ] || die "this deletes every repository in $GITEON_PROJECT; repeat with --yes"
