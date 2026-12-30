@@ -63,6 +63,14 @@ work=$DEST/$generation.partial
 
 seal() { age --encrypt --recipients-file "$KEYS/recipients.txt" --output "$work/$1"; }
 
+# For the alerts about late and failed backups. Neither file holds more than times and sizes. A problem
+# here must not turn a good backup into a failed one.
+report() {
+  local file=$GITEON_METRICS_DIR/backup-$GITEON_PROJECT-$1.prom
+  { mkdir -p "$GITEON_METRICS_DIR" && cat >"$file.new" && chmod 644 "$file.new" && mv -f "$file.new" "$file"; } ||
+    say "warning: could not write $file"
+}
+
 stopped=no
 finish() {
   local status=$?
@@ -71,6 +79,10 @@ finish() {
     quietly compose start --wait forgejo giteond || { say "error: the service did not come back; run lab.sh up"; status=1; }
   fi
   if [ -d "$work" ]; then say "incomplete backup left in $work"; fi
+  report last-run <<METRICS
+giteon_backup_last_run_timestamp_seconds{project="$GITEON_PROJECT"} $(date -u +%s)
+giteon_backup_last_run_success{project="$GITEON_PROJECT"} $([ "$status" = 0 ] && echo 1 || echo 0)
+METRICS
   rmdir "$lock"
   exit "$status"
 }
@@ -132,5 +144,10 @@ jq -n --arg generation "$generation" --arg project "$GITEON_PROJECT" --argjson f
     inventory_sha256: $inventory, files: $files}' >"$work/manifest.json"
 ssh-keygen -q -Y sign -n giteon-backup -f "$KEYS/signing_key" "$work/manifest.json" 2>/dev/null
 mv "$work" "$DEST/$generation"
+report last-success <<METRICS
+giteon_backup_data_as_of_timestamp_seconds{project="$GITEON_PROJECT"} $quiesced_from
+giteon_backup_write_downtime_seconds{project="$GITEON_PROJECT"} $((quiesced_to - quiesced_from))
+giteon_backup_size_bytes{project="$GITEON_PROJECT"} $(jq '[.files[].bytes] | add' "$DEST/$generation/manifest.json")
+METRICS
 say "backup complete; writes were blocked for $((quiesced_to - quiesced_from))s"
 printf '%s\n' "$DEST/$generation"

@@ -1,0 +1,38 @@
+# ADR 0005: Monitoring
+
+**2026-12-30. Accepted for the lab.** Work package GIT-014.
+
+## Decision
+
+Prometheus collects, Alertmanager sends, Grafana shows. A small command, `giteon-probe`, checks from another
+machine. The rules are in `infra/config/prometheus/alerts.yml`, and the
+[runbook](../runbooks/alerts.md) says what to do about each.
+
+- **Checks go the way a client goes:** through the edge, by host name, with the certificate verified. One
+  check may use nothing but HTTP/3, because browsers hide its failure by falling back.
+- **Few alerts.** Each one asks for something to be done. An alert that only follows from another is held
+  back.
+- **A backup's pause raises nothing** as long as it is shorter than two minutes. A longer one looks like an
+  outage, and then backups have to change.
+- **Silence is an alarm.** One alert is always active and calls an address every few minutes. A service
+  outside this machine has to notice when the calls stop.
+- **Only Grafana has a port,** on an address that is never public. It keeps nothing: the dashboard comes
+  from this repository.
+- **No private data.** The metrics have service names, status codes and times, but no paths, users or
+  repositories. The addresses that alerts go to contain tokens, so they are files, not settings.
+- **Restored copies are not monitored.** Their alerts would look like those of the real instance.
+
+## Limits
+
+- Where alerts go is not decided. Until the two addresses are set, `lab.sh up` warns that nothing is sent.
+- Alerts are sent from the machine they are about. If it is down, only the missing heartbeat or
+  `giteon-probe` tells.
+- Prometheus and the SSH check share a network with Forgejo, which can therefore reach them. They hold no
+  secrets and can change nothing.
+- The backup alert reads what the backup script reported. It does not notice that a backup was deleted
+  later, or that it can't be restored.
+- The first error of its kind after a restart is not counted, because Prometheus only sees increases.
+- Not covered: the database's own metrics, the share of HTTP/3 (Traefik's metrics leave the protocol out;
+  its access log has it), and queues of runners, which don't exist yet.
+- With a shared edge (`GITEON_EDGE=off`), the checks and the edge's metrics have to be pointed at that edge.
+  This is not built.

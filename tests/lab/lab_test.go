@@ -31,6 +31,7 @@ type lab struct {
 	root, project, dockerContext string
 	giteonHost, gitHost          string
 	httpPort, httpsPort, sshPort string
+	grafanaPort                  string
 	caFile                       string
 	roots                        *x509.CertPool
 }
@@ -64,7 +65,8 @@ func mustLoad() *lab {
 		root: root, project: vars["GITEON_PROJECT"], dockerContext: os.Getenv("DOCKER_CONTEXT"),
 		giteonHost: vars["GITEON_HOST"], gitHost: vars["GIT_HOST"],
 		httpPort: vars["HTTP_PORT"], httpsPort: vars["HTTPS_PORT"], sshPort: vars["GIT_SSH_PORT"],
-		caFile: filepath.Join(state, "tls/ca.crt"), roots: x509.NewCertPool(),
+		grafanaPort: vars["GRAFANA_PORT"],
+		caFile:      filepath.Join(state, "tls/ca.crt"), roots: x509.NewCertPool(),
 	}
 	if l.dockerContext == "" {
 		l.dockerContext = "colima-giteon-lab"
@@ -300,7 +302,12 @@ func (l *lab) api(t *testing.T, u *user, method, path string, body any, want int
 
 func waitFor(t *testing.T, what string, done func() bool) {
 	t.Helper()
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+	waitUpTo(t, 15*time.Second, what, done)
+}
+
+func waitUpTo(t *testing.T, limit time.Duration, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(limit); time.Now().Before(deadline); time.Sleep(limit / 150) {
 		if done() {
 			return
 		}

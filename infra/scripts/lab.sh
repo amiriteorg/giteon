@@ -1,5 +1,5 @@
 #!/bin/bash
-# Runs the local lab: PostgreSQL, Forgejo, giteond and the HTTP/3 edge.
+# Runs the local lab: PostgreSQL, Forgejo, giteond, the HTTP/3 edge and the monitoring.
 set -euo pipefail
 # shellcheck source=infra/scripts/lib.sh
 . "$(dirname -- "$0")/lib.sh"
@@ -26,7 +26,8 @@ init_secrets() {
   # The folder is private to the owner. The files inside are readable by all, because each container
   # runs as its own user and sees only the files mounted into it.
   chmod 700 "$STATE_DIR" "$GITEON_SECRETS_DIR"
-  for name in $SECRET_NAMES; do
+  # A backup leaves the Grafana password out, because a restored copy has no Grafana.
+  for name in $SECRET_NAMES grafana_admin_password; do
     if [ ! -s "$GITEON_SECRETS_DIR/$name" ]; then
       case "$name" in
         # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
@@ -43,7 +44,7 @@ init_tls() {
   (umask 077 && mkdir -p "$GITEON_TLS_DIR")
   chmod 700 "$GITEON_TLS_DIR"
   if [ -s "$GITEON_TLS_DIR/edge.crt" ] &&
-    openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -checkend 604800 >/dev/null &&
+    openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -checkend $((21 * 86400)) >/dev/null &&
     openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -text | grep -q "DNS:$GIT_HOST"; then
     return
   fi
@@ -71,17 +72,42 @@ init_tls() {
   say "created lab CA and edge certificate"
 }
 
+# What to probe, and where alerts go. Both are used without a restart.
+init_monitoring() {
+  local name targets=$GITEON_MONITORING_DIR/targets alerting=$GITEON_MONITORING_DIR/alerting
+  mkdir -p "$targets" "$alerting" "$GITEON_METRICS_DIR"
+  chmod 755 "$targets" "$alerting" "$GITEON_METRICS_DIR"
+  # Through the edge, under the names that clients use.
+  cat >"$targets/probes.json.new" <<JSON
+[
+  {"targets": ["https://traefik:8443/readyz"], "labels": {"probe": "giteond", "__param_module": "https", "__param_hostname": "$GITEON_HOST"}},
+  {"targets": ["https://traefik:8443/api/healthz"], "labels": {"probe": "forge", "__param_module": "https", "__param_hostname": "$GIT_HOST"}},
+  {"targets": ["https://traefik:8443/healthz"], "labels": {"probe": "http3", "__param_module": "http3", "__param_hostname": "$GITEON_HOST"}},
+  {"targets": ["forgejo:2222"], "labels": {"probe": "git-ssh", "__param_module": "ssh"}}
+]
+JSON
+  mv -f "$targets/probes.json.new" "$targets/probes.json"
+  for name in webhook_url heartbeat_url; do
+    [ -s "$alerting/$name" ] || printf '%s\n' "$NOWHERE" >"$alerting/$name"
+    chmod 644 "$alerting/$name"
+    [ "$(cat "$alerting/$name")" != "$NOWHERE" ] || say "warning: alerts go nowhere until $alerting/$name holds a URL"
+  done
+}
+NOWHERE=http://127.0.0.1:9/not-configured
+
 cmd=${1:-}
 [ $# -gt 0 ] && shift
 need docker openssl
 case "$cmd" in
-  init) init_secrets; init_tls ;;
+  init) init_secrets; init_tls; init_monitoring ;;
   up)
     init_secrets
     init_tls
+    init_monitoring
     compose config --quiet
     compose up --detach --build --wait --wait-timeout 300
     say "ready: https://$GIT_HOST:$HTTPS_PORT/ (CA: $GITEON_TLS_DIR/ca.crt)"
+    if monitored; then say "dashboard: http://$GRAFANA_BIND_ADDRESS:$GRAFANA_PORT/ (user admin, password in $GITEON_SECRETS_DIR/grafana_admin_password)"; fi
     ;;
   down) compose down ;;
   status) compose ps ;;

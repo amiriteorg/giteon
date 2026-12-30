@@ -1,0 +1,67 @@
+# docs/runbooks/alerts.md says what to do about each of these. tests/alerts/ tests the thresholds.
+groups:
+  - name: giteon
+    rules:
+      - alert: ServiceDown
+        expr: probe_success{probe!="http3"} == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.probe }} does not answer" }
+
+      - alert: Http3Down
+        expr: probe_success{probe="http3"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "HTTP/3 does not work, so clients fall back to HTTP/2" }
+
+      # The window is short so that the pause of a backup is forgotten before the alert would start.
+      - alert: ErrorRateHigh
+        expr: |
+          sum by (service) (rate(traefik_service_requests_total{code=~"5.."}[2m]))
+            / sum by (service) (rate(traefik_service_requests_total[2m])) > 0.05
+          and sum by (service) (increase(traefik_service_requests_total{code=~"5.."}[2m])) >= 5
+        for: 3m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $value | humanizePercentage }} of the requests to {{ $labels.service }} fail" }
+
+      # One disk is often mounted in several places.
+      - alert: DiskFilling
+        expr: max by (device) (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.7
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "{{ $labels.device }} is {{ $value | humanizePercentage }} full" }
+
+      - alert: DiskAlmostFull
+        expr: max by (device) (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.8
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "{{ $labels.device }} is {{ $value | humanizePercentage }} full" }
+
+      - alert: CertificateExpiring
+        expr: min by (probe) (probe_ssl_earliest_cert_expiry) - time() < 14 * 86400
+        labels: { severity: critical }
+        annotations: { summary: "The certificate that {{ $labels.probe }} sees expires in {{ $value | humanizeDuration }}" }
+
+      - alert: BackupLate
+        expr: |
+          time() - max(giteon_backup_data_as_of_timestamp_seconds) > 26 * 3600
+          or absent(giteon_backup_data_as_of_timestamp_seconds)
+        labels: { severity: critical }
+        annotations: { summary: "There is no backup from the last 26 hours" }
+
+      - alert: BackupFailed
+        expr: giteon_backup_last_run_success == 0
+        labels: { severity: critical }
+        annotations: { summary: "The last backup run failed" }
+
+      - alert: NotReporting
+        expr: up == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "No data from {{ $labels.job }}, so its alerts are blind" }
+
+      # Always on. Whoever receives it can tell that alerts still get through.
+      - alert: Watchdog
+        expr: vector(1)
+        labels: { severity: none }
+        annotations: { summary: "Alerting works" }

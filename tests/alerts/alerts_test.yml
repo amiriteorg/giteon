@@ -1,0 +1,143 @@
+# promtool test rules. Each test has a control next to it: a value just inside the limit raises nothing.
+rule_files: [../../infra/config/prometheus/alerts.yml]
+evaluation_interval: 15s
+
+tests:
+  - name: a healthy instance raises nothing but the watchdog
+    interval: 15s
+    input_series:
+      - { series: 'up{job="edge"}', values: "1x480" }
+      - { series: 'probe_success{probe="giteond"}', values: "1x480" }
+      - { series: 'probe_success{probe="http3"}', values: "1x480" }
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="200",method="GET"}', values: "0+30x480" }
+      - { series: 'node_filesystem_size_bytes{device="/dev/a",mountpoint="/"}', values: "100x480" }
+      - { series: 'node_filesystem_avail_bytes{device="/dev/a",mountpoint="/"}', values: "31x480" }
+      - { series: 'probe_ssl_earliest_cert_expiry{probe="giteond"}', values: "1217000x480" } # 14 days after the last check
+      - { series: 'giteon_backup_data_as_of_timestamp_seconds{project="p"}', values: "0x480" }
+      - { series: 'giteon_backup_last_run_success{project="p"}', values: "1x480" }
+    promql_expr_test:
+      - expr: count by (alertname) (ALERTS)
+        eval_time: 2h
+        exp_samples: [{ labels: '{alertname="Watchdog"}', value: 1 }]
+
+  - name: a service that stops answering
+    interval: 15s
+    input_series:
+      - { series: 'probe_success{probe="forge"}', values: "1x4 0x40" }
+      - { series: 'probe_success{probe="http3"}', values: "1x4 0x40" }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: ServiceDown }
+      - eval_time: 3m30s
+        alertname: ServiceDown
+        exp_alerts: [{ exp_labels: { probe: forge, severity: critical }, exp_annotations: { summary: forge does not answer } }]
+      - { eval_time: 6m, alertname: Http3Down }
+      - eval_time: 6m30s
+        alertname: Http3Down
+        exp_alerts:
+          - exp_labels: { probe: http3, severity: warning }
+            exp_annotations: { summary: "HTTP/3 does not work, so clients fall back to HTTP/2" }
+
+  # Forgejo: 10% of the requests fail. giteond: 4% do.
+  - name: failing requests
+    interval: 15s
+    input_series:
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="200"}', values: "0+18x40" }
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="502"}', values: "0+2x40" }
+      - { series: 'traefik_service_requests_total{service="giteond@file",code="200"}', values: "0+96x40" }
+      - { series: 'traefik_service_requests_total{service="giteond@file",code="502"}', values: "0+4x40" }
+    alert_rule_test:
+      - { eval_time: 3m, alertname: ErrorRateHigh }
+      - eval_time: 6m
+        alertname: ErrorRateHigh
+        exp_alerts:
+          - exp_labels: { service: forgejo@file, severity: critical }
+            exp_annotations: { summary: 10% of the requests to forgejo@file fail }
+
+  # Every request fails for 45 seconds, as while a backup copies the data.
+  - name: the pause of a backup
+    interval: 15s
+    input_series:
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="200"}', values: "0+20x20 400x3 400+20x40" }
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="502"}', values: "0x20 20+20x2 60x41" }
+      - { series: 'probe_success{probe="forge"}', values: "1x20 0x2 1x41" }
+    promql_expr_test:
+      # Control: the error rate was over the limit.
+      - { expr: 'count(ALERTS{alertname="ErrorRateHigh", alertstate="pending"})', eval_time: 6m, exp_samples: [{ labels: "{}", value: 1 }] }
+      - { expr: 'max_over_time(ALERTS{alertname=~"ErrorRateHigh|ServiceDown", alertstate="firing"}[15m])', eval_time: 15m }
+
+  # One failed request out of two is no outage.
+  - name: errors without traffic
+    interval: 15s
+    input_series:
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="200"}', values: "0 1x40" }
+      - { series: 'traefik_service_requests_total{service="forgejo@file",code="502"}', values: "0 1x40" }
+    promql_expr_test:
+      - { expr: 'max_over_time(ALERTS{alertname="ErrorRateHigh"}[10m])', eval_time: 10m }
+
+  - name: disks
+    interval: 15s
+    input_series:
+      - { series: 'node_filesystem_size_bytes{device="/dev/a",mountpoint="/"}', values: "100x20" }
+      - { series: 'node_filesystem_avail_bytes{device="/dev/a",mountpoint="/"}', values: "30x20" }
+      - { series: 'node_filesystem_size_bytes{device="/dev/b",mountpoint="/b"}', values: "100x20" }
+      - { series: 'node_filesystem_avail_bytes{device="/dev/b",mountpoint="/b"}', values: "29x20" }
+      - { series: 'node_filesystem_size_bytes{device="/dev/c",mountpoint="/c"}', values: "100x20" }
+      - { series: 'node_filesystem_avail_bytes{device="/dev/c",mountpoint="/c"}', values: "19x20" }
+      - { series: 'node_filesystem_size_bytes{device="/dev/c",mountpoint="/c/again"}', values: "100x20" }
+      - { series: 'node_filesystem_avail_bytes{device="/dev/c",mountpoint="/c/again"}', values: "19x20" }
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: DiskFilling
+        exp_alerts:
+          - { exp_labels: { device: /dev/b, severity: warning }, exp_annotations: { summary: /dev/b is 71% full } }
+          - { exp_labels: { device: /dev/c, severity: warning }, exp_annotations: { summary: /dev/c is 81% full } }
+      - eval_time: 3m
+        alertname: DiskAlmostFull
+        exp_alerts: [{ exp_labels: { device: /dev/c, severity: critical }, exp_annotations: { summary: /dev/c is 81% full } }]
+
+  - name: a certificate that was not renewed
+    interval: 1h
+    input_series:
+      - { series: 'probe_ssl_earliest_cert_expiry{probe="giteond"}', values: "1296000x48" } # 15 days
+    alert_rule_test:
+      - { eval_time: 24h, alertname: CertificateExpiring }
+      - eval_time: 25h
+        alertname: CertificateExpiring
+        exp_alerts:
+          - exp_labels: { probe: giteond, severity: critical }
+            exp_annotations: { summary: The certificate that giteond sees expires in 13d 23h 0m 0s }
+
+  - name: a late backup
+    interval: 1h
+    input_series:
+      - { series: 'giteon_backup_data_as_of_timestamp_seconds{project="p"}', values: "0x30" }
+    alert_rule_test:
+      - { eval_time: 26h, alertname: BackupLate }
+      - eval_time: 27h
+        alertname: BackupLate
+        exp_alerts: [{ exp_labels: { severity: critical }, exp_annotations: { summary: There is no backup from the last 26 hours } }]
+
+  - name: no backup at all, and a failed run
+    interval: 15s
+    input_series:
+      - { series: 'giteon_backup_last_run_success{project="p"}', values: "1x4 0x4" }
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: BackupLate
+        exp_alerts: [{ exp_labels: { severity: critical }, exp_annotations: { summary: There is no backup from the last 26 hours } }]
+      - { eval_time: 1m, alertname: BackupFailed }
+      - eval_time: 2m
+        alertname: BackupFailed
+        exp_alerts: [{ exp_labels: { project: p, severity: critical }, exp_annotations: { summary: The last backup run failed } }]
+
+  - name: a source that stops reporting
+    interval: 15s
+    input_series:
+      - { series: 'up{job="host"}', values: "0x40" }
+    alert_rule_test:
+      - { eval_time: 4m45s, alertname: NotReporting }
+      - eval_time: 5m
+        alertname: NotReporting
+        exp_alerts:
+          - exp_labels: { job: host, severity: warning }
+            exp_annotations: { summary: "No data from host, so its alerts are blind" }

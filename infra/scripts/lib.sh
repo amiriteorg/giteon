@@ -9,6 +9,8 @@ IMAGES_FILE=$ROOT/infra/images.lock
 
 export GITEON_SECRETS_DIR=${GITEON_SECRETS_DIR:-$STATE_DIR/secrets}
 export GITEON_TLS_DIR=${GITEON_TLS_DIR:-$STATE_DIR/tls}
+export GITEON_MONITORING_DIR=${GITEON_MONITORING_DIR:-$STATE_DIR/monitoring}
+export GITEON_METRICS_DIR=${GITEON_METRICS_DIR:-$STATE_DIR/metrics}
 
 # shellcheck disable=SC2034 # used by the scripts that source this file
 SECRET_NAMES="postgres_admin_password forgejo_db_password giteon_db_password forgejo_secret_key
@@ -42,12 +44,22 @@ if [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] &&
   export DOCKER_CONTEXT=colima-giteon-lab
 fi
 
+# A restored copy is never monitored: its alerts would look like those of the real instance.
+monitored() { [ "${GITEON_MONITORING:-off}" = on ] && [ "${GITEON_ISOLATED:-no}" != yes ]; }
+
 # The project is named explicitly, because COMPOSE_PROJECT_NAME would otherwise win over the name that the
 # scripts check before they delete anything.
 compose() {
   local files=(--project-name "$GITEON_PROJECT" -f "$ROOT/infra/compose/compose.yaml")
   if [ "${GITEON_EDGE:-on}" = on ]; then files+=(-f "$ROOT/infra/compose/compose.edge.yaml"); fi
   if [ "${GITEON_ISOLATED:-no}" = yes ]; then files+=(-f "$ROOT/infra/compose/compose.isolated.yaml"); fi
+  if monitored; then
+    files+=(-f "$ROOT/infra/compose/compose.monitoring.yaml")
+    MONITORING_CONFIG_SHA256=$(cd "$ROOT/infra/config" &&
+      find prometheus alertmanager blackbox grafana -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | sha256 | cut -d' ' -f1)
+    export MONITORING_CONFIG_SHA256
+  fi
+  if [ -n "${GITEON_COMPOSE_OVERRIDE:-}" ]; then files+=(-f "$GITEON_COMPOSE_OVERRIDE"); fi # for tests
   # A new certificate has to recreate the edge, which reads it only at the start.
   if [ -s "$GITEON_TLS_DIR/edge.crt" ]; then
     EDGE_CERT_SHA256=$(sha256 "$GITEON_TLS_DIR/edge.crt" | cut -d' ' -f1)

@@ -52,12 +52,13 @@ func TestBackupAndRestore(t *testing.T) {
 	must(t, left, err)
 	env.dockerLater(t, "exec", env.container("forgejo"), "rm", "-f", partial)
 
-	script := func(extraEnv []string, name string, args ...string) (string, error) {
-		return run(t, env.root, extraEnv, filepath.Join(env.root, "infra/scripts", name), args...)
-	}
 	// Under .lab, because the lab VM can mount files only from this repository.
 	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	// These backups are deleted again, so the lab's monitoring must not count them.
+	script := func(extraEnv []string, name string, args ...string) (string, error) {
+		return run(t, env.root, append([]string{"GITEON_METRICS_DIR=" + filepath.Join(state, "metrics")}, extraEnv...), filepath.Join(env.root, "infra/scripts", name), args...)
+	}
 	backups := "GITEON_BACKUP_DIR=" + filepath.Join(state, "backups")
 	out, err := script(nil, "backup.sh", "keys")
 	must(t, out, err)
@@ -345,7 +346,7 @@ func TestBackupNeedsStoppedWriters(t *testing.T) {
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
 	backups := filepath.Join(state, "backups")
 	backup := func(args ...string) (string, error) {
-		return run(t, env.root, []string{"GITEON_BACKUP_DIR=" + backups}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
+		return run(t, env.root, []string{"GITEON_BACKUP_DIR=" + backups, "GITEON_METRICS_DIR=" + state}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
 	}
 	out, err := backup("keys")
 	must(t, out, err)
@@ -386,6 +387,14 @@ func TestBackupNeedsStoppedWriters(t *testing.T) {
 	}
 	if len(entries) != 1 {
 		t.Errorf("found %d folders, want only the incomplete one", len(entries))
+	}
+	// What the alerts read: a failed run, and no backup.
+	report, err := os.ReadFile(filepath.Join(state, "backup-"+env.project+"-last-run.prom"))
+	if err != nil || !strings.Contains(string(report), `giteon_backup_last_run_success{project="`+env.project+`"} 0`) {
+		t.Errorf("the failed run is reported as %q (%v)", report, err)
+	}
+	if _, err := os.Stat(filepath.Join(state, "backup-"+env.project+"-last-success.prom")); !os.IsNotExist(err) {
+		t.Errorf("a failed run reported a backup (%v)", err)
 	}
 	waitFor(t, "Forgejo to come back", func() bool {
 		status, _ := env.do(t, nil, "GET", "/api/healthz", nil)

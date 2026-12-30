@@ -16,10 +16,12 @@ import (
 
 func itoa(n int) string { return strconv.Itoa(n) }
 
-// GIT-010: only the edge and Git SSH are published, on loopback, and the database not at all.
+// GIT-010, GIT-014: only the edge, Git SSH and Grafana are published, on loopback. The database and the rest
+// of the monitoring are not published at all.
 func TestPublishedPorts(t *testing.T) {
 	want := map[string]map[string]bool{
-		"postgres": {}, "giteond": {},
+		"postgres": {}, "giteond": {}, "prometheus": {}, "alertmanager": {}, "blackbox": {}, "node-exporter": {},
+		"grafana": {"3000/tcp=127.0.0.1:" + env.grafanaPort: true},
 		"forgejo": {"2222/tcp=127.0.0.1:" + env.sshPort: true},
 		"traefik": {"8080/tcp=127.0.0.1:" + env.httpPort: true, "8443/tcp=127.0.0.1:" + env.httpsPort: true, "8443/udp=127.0.0.1:" + env.httpsPort: true},
 	}
@@ -49,11 +51,11 @@ func TestPublishedPorts(t *testing.T) {
 // volume, nor in the logs.
 func TestSecretsStayInFiles(t *testing.T) {
 	files, err := filepath.Glob(filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "secrets", "*"))
-	if err != nil || len(files) < 7 {
+	if err != nil || len(files) < 8 {
 		t.Fatalf("found %d secret files (%v)", len(files), err)
 	}
 	places := map[string]string{}
-	for _, service := range []string{"postgres", "forgejo", "giteond", "traefik"} {
+	for _, service := range []string{"postgres", "forgejo", "giteond", "traefik", "grafana", "prometheus", "alertmanager"} {
 		out, err := env.docker(t, "inspect", env.container(service))
 		places["docker inspect "+service] = must(t, out, err)
 		out, err = env.docker(t, "logs", env.container(service))
