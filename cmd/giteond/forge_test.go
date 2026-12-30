@@ -30,8 +30,9 @@ type fakeForge struct {
 	tokenLife time.Duration
 	refreshes int
 	consents  int
-	status    int           // answers everything with this status, if set
-	delay     time.Duration // before a refresh is answered
+	issued    []string        // every token so far
+	status    int             // answers everything with this status, if set
+	delays    []time.Duration // how long each of the next token requests waits for its answer, after the work is done
 }
 
 // Forgejo counts the refresh tokens of a person and an application together, so only the last one works.
@@ -109,7 +110,7 @@ func (f *fakeForge) repository(id, user int64) map[string]any {
 		"default_branch": "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",
 		"updated_at":  "2026-12-30T12:00:00+01:00",
-		"permissions": map[string]bool{"admin": f.members[id][0] == user, "push": f.members[id][0] == user, "pull": true},
+		"permissions": map[string]bool{"admin": f.members[id][0] == user, "push": f.members[id][0] == user, "pull": id != 5 || f.members[id][0] == user},
 	}
 }
 
@@ -127,26 +128,38 @@ func (f *fakeForge) as(next func(http.ResponseWriter, *http.Request, int64)) htt
 }
 
 func (f *fakeForge) token(w http.ResponseWriter, r *http.Request) {
-	refuse := func(code string) { answer(w, 400, map[string]any{"error": code, "error_description": "refused"}) }
-	if r.PostFormValue("client_id") != clientID || r.PostFormValue("client_secret") != clientSecret {
-		refuse("invalid_client")
-		return
-	}
-	var user int64
-	if r.PostFormValue("grant_type") == "refresh_token" {
-		time.Sleep(time.Duration(f.get(func() int { return int(f.delay) })))
-	}
 	f.mu.Lock()
-	defer f.mu.Unlock()
+	status, body := f.tokens(r)
+	var delay time.Duration
+	if len(f.delays) > 0 {
+		delay, f.delays = f.delays[0], f.delays[1:]
+	}
+	f.mu.Unlock()
+	time.Sleep(delay)
+	answer(w, status, body)
+}
+
+// The codes and descriptions are those of Forgejo 15.0.15.
+func (f *fakeForge) tokens(r *http.Request) (int, map[string]any) {
+	refuse := func(code, description string) (int, map[string]any) {
+		return 400, map[string]any{"error": code, "error_description": description}
+	}
+	known := r.PostFormValue("client_id") == clientID && r.PostFormValue("client_secret") == clientSecret
+	var user int64
 	switch r.PostFormValue("grant_type") {
 	case "authorization_code":
-		c, ok := f.codes[r.PostFormValue("code")]
-		delete(f.codes, r.PostFormValue("code"))
-		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
-		if !ok || c.challenge != base64.RawURLEncoding.EncodeToString(sum[:]) {
-			refuse("unauthorized_client")
-			return
+		if !known {
+			return refuse("unauthorized_client", "invalid client secret")
 		}
+		c, ok := f.codes[r.PostFormValue("code")]
+		if !ok {
+			return refuse("unauthorized_client", "client is not authorized")
+		}
+		sum := sha256.Sum256([]byte(r.PostFormValue("code_verifier")))
+		if c.challenge != base64.RawURLEncoding.EncodeToString(sum[:]) {
+			return refuse("unauthorized_client", "failed PKCE code challenge")
+		}
+		delete(f.codes, r.PostFormValue("code"))
 		user = c.user
 		if f.consent[user] == nil {
 			f.consents++
@@ -154,22 +167,36 @@ func (f *fakeForge) token(w http.ResponseWriter, r *http.Request) {
 		}
 	case "refresh_token":
 		f.refreshes++
-		var counter int
-		_, _ = fmt.Sscanf(r.PostFormValue("refresh_token"), "refresh-%d-%d", &user, &counter)
-		if c := f.consent[user]; c == nil {
-			refuse("invalid_grant")
-			return
-		} else if c.counter != counter {
-			refuse("unauthorized_client")
-			return
+		if !known {
+			return refuse("invalid_client", "invalid client secret")
+		}
+		var id, counter int
+		if payload := strings.Split(r.PostFormValue("refresh_token"), "."); len(payload) == 3 {
+			raw, _ := base64.RawURLEncoding.DecodeString(payload[1])
+			_, _ = fmt.Sscanf(string(raw), `{"gnt":%d,"tt":1,"cnt":%d}`, &id, &counter)
+		}
+		for owner, c := range f.consent {
+			if c.id == id {
+				user = owner
+			}
+		}
+		if user == 0 {
+			return refuse("invalid_grant", "grant does not exist")
+		} else if f.consent[user].counter != counter {
+			return refuse("unauthorized_client", "token was already used")
 		}
 	}
-	f.consent[user].counter++
-	claims := base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, `{"gnt":%d,"tt":0}`, f.consent[user].id))
-	token := "header." + claims + "." + rand.Text()
-	f.access[token] = user
-	answer(w, 200, map[string]any{"access_token": token, "token_type": "bearer", "expires_in": int(f.tokenLife.Seconds()),
-		"refresh_token": fmt.Sprintf("refresh-%d-%d", user, f.consent[user].counter)})
+	c := f.consent[user]
+	c.counter++
+	access, refresh, id := jwt(`{"gnt":%d,"tt":0}`, c.id), jwt(`{"gnt":%d,"tt":1,"cnt":%d}`, c.id, c.counter), jwt(`{"sub":"%d"}`, user)
+	f.access[access] = user
+	f.issued = append(f.issued, access, refresh, id)
+	return 200, map[string]any{"access_token": access, "token_type": "bearer", "expires_in": int(f.tokenLife.Seconds()),
+		"refresh_token": refresh, "id_token": id}
+}
+
+func jwt(claims string, values ...any) string {
+	return "header." + base64.RawURLEncoding.EncodeToString(fmt.Appendf(nil, claims, values...)) + "." + rand.Text()
 }
 
 // withdraw ends a person's consent, as they can do in Forgejo's settings.
@@ -193,7 +220,7 @@ func (f *fakeForge) authorize(t *testing.T, user int64, location string) string 
 	}
 	q := u.Query()
 	if u.Path != "/login/oauth/authorize" || q.Get("client_id") != clientID || q.Get("code_challenge_method") != "S256" ||
-		q.Get("scope") != "read:user read:organization write:repository write:issue" {
+		q.Get("scope") != "openid read:user read:organization write:repository write:issue" {
 		t.Fatalf("sign-in goes to %s", location)
 	}
 	c := rand.Text()

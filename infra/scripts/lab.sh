@@ -123,8 +123,6 @@ case "$cmd" in
     [ "${1:-}" = --yes ] || die "this deletes every repository in $GITEON_PROJECT; repeat with --yes"
     case "$GITEON_PROJECT" in giteon-lab|giteon-restore*) ;; *) die "refusing: $GITEON_PROJECT is not a lab" ;; esac
     compose down --volumes --remove-orphans
-    # The next forge gives out new ones.
-    rm -f -- "$GITEON_SECRETS_DIR/giteon_forge_token" "$GITEON_SECRETS_DIR/giteon_oauth_client"
     ;;
   *) usage ;;
 esac

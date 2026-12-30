@@ -3,26 +3,24 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"io"
 	"log/slog"
-	"maps"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
 	"net/url"
-	"os"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-	"github.com/santhosh-tekuri/jsonschema/v6"
-	"go.yaml.in/yaml/v3"
 
 	"github.com/amiriteorg/giteon/db"
+	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/config"
 	"github.com/amiriteorg/giteon/internal/pgtest"
 )
@@ -35,9 +33,12 @@ const alice, bob = 7, 8
 // repositories 1 to 5, Bob owns 6.
 type server struct {
 	*httptest.Server
-	forge *fakeForge
-	pool  *pgxpool.Pool
-	log   *lockedBuffer
+	forge  *fakeForge
+	pool   *pgxpool.Pool
+	log    *lockedBuffer
+	config config.Config
+	people *auth.Service
+	routes http.Handler
 }
 
 type lockedBuffer struct {
@@ -51,6 +52,13 @@ func (b *lockedBuffer) Write(p []byte) (int, error) {
 	return b.Buffer.Write(p)
 }
 
+func (b *lockedBuffer) take() string {
+	b.Lock()
+	defer b.Unlock()
+	defer b.Reset()
+	return b.String()
+}
+
 func newServer(t *testing.T) *server {
 	t.Helper()
 	s := &server{forge: newForge(t), pool: pgtest.New(t), log: &lockedBuffer{}}
@@ -59,8 +67,7 @@ func newServer(t *testing.T) *server {
 		s.forge.members[id+1] = []int64{alice}
 	}
 	s.forge.members[6] = []int64{bob}
-	var handler http.Handler
-	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { handler.ServeHTTP(w, r) }))
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.routes.ServeHTTP(w, r) }))
 	t.Cleanup(s.Close)
 	parse := func(raw string) *url.URL {
 		u, err := url.Parse(raw)
@@ -72,15 +79,21 @@ func newServer(t *testing.T) *server {
 	if err := db.Migrate(t.Context(), s.pool); err != nil {
 		t.Fatal(err)
 	}
-	var err error
-	handler, err = routes(config.Config{
+	s.config = config.Config{
 		URL: parse(s.URL), ForgejoURL: parse(s.forge.URL), ForgejoPublicURL: parse(s.forge.URL),
 		OAuthClientID: clientID, OAuthClientSecret: clientSecret, TokenKey: bytes.Repeat([]byte{7}, 32),
-	}, s.pool, slog.New(slog.NewJSONHandler(s.log, nil)))
-	if err != nil {
+	}
+	s.restart(t)
+	return s
+}
+
+// restart starts giteond again, with the settings as they are now.
+func (s *server) restart(t *testing.T) {
+	t.Helper()
+	var err error
+	if s.routes, s.people, err = routes(s.config, s.pool, slog.New(slog.NewJSONHandler(s.log, nil))); err != nil {
 		t.Fatal(err)
 	}
-	return s
 }
 
 func (s *server) browser(t *testing.T) *http.Client {
@@ -123,15 +136,35 @@ func (s *server) want(t *testing.T, c *http.Client, path string, status int) str
 	return body
 }
 
+// start begins a sign-in and returns the address with which the forge sends the browser back.
+func (s *server) start(t *testing.T, c *http.Client, user int64) string {
+	t.Helper()
+	res, _ := s.request(t, c, "GET", "/auth/login")
+	return s.forge.authorize(t, user, res.Header.Get("Location"))
+}
+
 // signIn returns a browser in which the person is signed in.
 func (s *server) signIn(t *testing.T, user int64) *http.Client {
 	t.Helper()
 	c := s.browser(t)
-	res, _ := s.request(t, c, "GET", "/auth/login")
-	res, body := s.request(t, c, "GET", s.forge.authorize(t, user, res.Header.Get("Location")))
+	s.signInWith(t, c, user)
+	return c
+}
+
+func (s *server) signInWith(t *testing.T, c *http.Client, user int64) {
+	t.Helper()
+	res, body := s.request(t, c, "GET", s.start(t, c, user))
 	if res.StatusCode != http.StatusSeeOther || res.Header.Get("Location") != "/" {
 		t.Fatalf("sign-in = %d: %s", res.StatusCode, body)
 	}
+}
+
+// cookies copies what one browser holds for giteond into a new one.
+func (s *server) cookies(t *testing.T, from *http.Client) *http.Client {
+	t.Helper()
+	u, _ := url.Parse(s.URL)
+	c := s.browser(t)
+	c.Jar.SetCookies(u, from.Jar.Cookies(u))
 	return c
 }
 
@@ -150,55 +183,36 @@ func (s *server) count(t *testing.T, table string) (n int) {
 	return n
 }
 
-// expire makes a person's access token old enough to be replaced.
+// expire makes everybody's access token old enough to be replaced, as after an hour.
 func (s *server) expire(t *testing.T) { s.exec(t, "UPDATE grants SET access_expires_at = now()") }
 
 // Every operation in api/openapi.yaml exists, and its answers have the form that is written there.
 func TestAPIContract(t *testing.T) {
-	raw, err := os.ReadFile("../../api/openapi.yaml")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
-		t.Fatal(err)
-	}
-	asJSON, err := json.Marshal(doc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resource, err := jsonschema.UnmarshalJSON(bytes.NewReader(asJSON))
-	if err != nil {
-		t.Fatal(err)
-	}
-	compiler := jsonschema.NewCompiler()
-	compiler.AssertFormat()
-	if err := compiler.AddResource("openapi.json", resource); err != nil {
-		t.Fatal(err)
-	}
-	const listSchema = "/paths/~1api~1v1~1repos/get/responses/200/content/application~1json/schema"
+	spec := apitest.Load(t)
 	s := newServer(t)
-	people := map[string]*http.Client{"alice": s.signIn(t, alice), "nobody": s.browser(t)}
+	people := map[string]*http.Client{"alice": s.signIn(t, alice), "bob": s.signIn(t, bob), "nobody": s.browser(t)}
+	s.forge.members[5] = []int64{alice, bob} // Bob sees the issues only
 	covered := map[string]bool{}
 	for name, tc := range map[string]struct {
 		who, operation, path string
 		status               int
-		schema, contains     string
+		form, contains       string
 		forge                int
 	}{
-		"me":              {"alice", "/api/v1/me", "/api/v1/me", 200, "/components/schemas/Person", `"name":"alice"`, 0},
-		"list":            {"alice", "/api/v1/repos", "/api/v1/repos", 200, listSchema, `"id":"5"`, 0},
-		"first page":      {"alice", "/api/v1/repos", "/api/v1/repos?limit=2", 200, listSchema, `"next_cursor":"2"`, 0},
-		"repository":      {"alice", "/api/v1/repos/{id}", "/api/v1/repos/1", 200, "/components/schemas/Repository", `"permission":"admin"`, 0},
-		"not hers":        {"alice", "", "/api/v1/repos/6", 404, "/components/schemas/Error", "not_found", 0},
-		"missing":         {"alice", "", "/api/v1/repos/99", 404, "/components/schemas/Error", "not_found", 0},
-		"odd id":          {"alice", "", "/api/v1/repos/..%2fuser", 404, "/components/schemas/Error", "not_found", 0},
-		"too many":        {"alice", "", "/api/v1/repos?limit=51", 400, "/components/schemas/Error", "invalid_request", 0},
-		"odd cursor":      {"alice", "", "/api/v1/repos?cursor=-1", 400, "/components/schemas/Error", "invalid_request", 0},
-		"not signed in":   {"nobody", "", "/api/v1/repos/1", 401, "/components/schemas/Error", "unauthenticated", 0},
-		"no operation":    {"alice", "", "/api/v1/nothing", 404, "/components/schemas/Error", "not_found", 0},
-		"account blocked": {"alice", "", "/api/v1/me", 403, "/components/schemas/Error", "forbidden", 403},
-		"forge broken":    {"alice", "", "/api/v1/me", 503, "/components/schemas/Error", "unavailable", 500},
+		"me":              {"alice", "/api/v1/me", "/api/v1/me", 200, apitest.Person, `"name":"alice"`, 0},
+		"list":            {"alice", "/api/v1/repos", "/api/v1/repos", 200, apitest.List, `"id":"5"`, 0},
+		"first page":      {"alice", "/api/v1/repos", "/api/v1/repos?limit=2", 200, apitest.List, `"next_cursor":"2"`, 0},
+		"repository":      {"alice", "/api/v1/repos/{id}", "/api/v1/repos/1", 200, apitest.Repository, `"permission":"admin"`, 0},
+		"issues only":     {"bob", "/api/v1/repos/{id}", "/api/v1/repos/5", 200, apitest.Repository, `"permission":"none"`, 0},
+		"not hers":        {"alice", "", "/api/v1/repos/6", 404, apitest.Error, "not_found", 0},
+		"missing":         {"alice", "", "/api/v1/repos/99", 404, apitest.Error, "not_found", 0},
+		"odd id":          {"alice", "", "/api/v1/repos/..%2fuser", 404, apitest.Error, "not_found", 0},
+		"too many":        {"alice", "", "/api/v1/repos?limit=51", 400, apitest.Error, "invalid_request", 0},
+		"odd cursor":      {"alice", "", "/api/v1/repos?cursor=-1", 400, apitest.Error, "invalid_request", 0},
+		"not signed in":   {"nobody", "", "/api/v1/repos/1", 401, apitest.Error, "unauthenticated", 0},
+		"no operation":    {"alice", "", "/api/v1/nothing", 404, apitest.Error, "not_found", 0},
+		"account blocked": {"alice", "", "/api/v1/me", 403, apitest.Error, "forbidden", 403},
+		"forge broken":    {"alice", "", "/api/v1/me", 503, apitest.Error, "unavailable", 500},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s.forge.set(func() { s.forge.status = tc.forge })
@@ -210,21 +224,11 @@ func TestAPIContract(t *testing.T) {
 			if tc.status >= 400 && !strings.Contains(body, res.Header.Get("X-Request-Id")) {
 				t.Errorf("the answer lacks the request's id: %s", body)
 			}
-			schema, err := compiler.Compile("openapi.json#" + tc.schema)
-			if err != nil {
-				t.Fatal(err)
-			}
-			value, err := jsonschema.UnmarshalJSON(strings.NewReader(body))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := schema.Validate(value); err != nil {
-				t.Error(err)
-			}
+			spec.Check(t, tc.form, body)
 		})
 		covered[tc.operation] = true
 	}
-	for _, path := range slices.Sorted(maps.Keys(doc["paths"].(map[string]any))) {
+	for _, path := range spec.Paths {
 		if !covered[path] {
 			t.Errorf("no test for %s", path)
 		}
@@ -282,44 +286,54 @@ func TestSignInRefuses(t *testing.T) {
 	s := newServer(t)
 	start := func() (*http.Client, string) {
 		c := s.browser(t)
-		res, _ := s.request(t, c, "GET", "/auth/login")
-		return c, s.forge.authorize(t, alice, res.Header.Get("Location"))
+		return c, s.start(t, c, alice)
+	}
+	query := func(address string) url.Values {
+		u, err := url.Parse(address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return u.Query()
 	}
 	replace := func(address, key, value string) string {
-		u, _ := url.Parse(address)
-		q := u.Query()
+		q := query(address)
 		q.Set(key, value)
-		u.RawQuery = q.Encode()
-		return u.String()
+		return s.URL + "/auth/callback?" + q.Encode()
 	}
+	const again = "didn&#39;t finish"
 	for name, tc := range map[string]struct {
-		visit  func() (*http.Client, string)
-		status int
-		text   string
+		visit     func() (*http.Client, string)
+		status    int
+		text, log string
 	}{
-		"control: allowed": {start, 303, ""},
+		"control: allowed": {start, 303, "", ""},
 		// Somebody who sends another person their own sign-in link would sign them in to the wrong account.
-		"another browser": {func() (*http.Client, string) { _, back := start(); return s.browser(t), back }, 400, "didn&#39;t finish"},
-		"another state":   {func() (*http.Client, string) { c, back := start(); return c, replace(back, "state", "x") }, 400, "didn&#39;t finish"},
-		"another code":    {func() (*http.Client, string) { c, back := start(); return c, replace(back, "code", "x") }, 400, "didn&#39;t finish"},
-		"another's verifier": {func() (*http.Client, string) {
+		"another browser": {func() (*http.Client, string) { _, back := start(); return s.browser(t), back }, 400, again, "no sign-in is waiting"},
+		"another state":   {func() (*http.Client, string) { c, back := start(); return c, replace(back, "state", "x") }, 400, again, "no sign-in is waiting"},
+		"another code":    {func() (*http.Client, string) { c, back := start(); return c, replace(back, "code", "x") }, 400, again, "client is not authorized"},
+		"another's code": {func() (*http.Client, string) {
 			c, back := start()
 			_, other := start()
-			u, _ := url.Parse(other)
-			return c, replace(back, "code", u.Query().Get("code"))
-		}, 400, "didn&#39;t finish"},
+			return c, replace(back, "code", query(other).Get("code"))
+		}, 400, again, "failed PKCE"},
 		"used already": {func() (*http.Client, string) {
-			c, back := start()
-			s.request(t, c, "GET", back)
-			return s.browser(t), back
-		}, 400, "didn&#39;t finish"},
-		"declined": {func() (*http.Client, string) { c, back := start(); return c, replace(back, "error", "access_denied") }, 403, "let it act for you"},
+			first, back := start()
+			second := s.cookies(t, first) // with everything that the first sign-in had
+			if res, _ := s.request(t, first, "GET", back); res.StatusCode != 303 {
+				t.Errorf("control: the first time = %d", res.StatusCode)
+			}
+			return second, back
+		}, 400, again, "client is not authorized"},
+		"declined": {func() (*http.Client, string) { c, back := start(); return c, replace(back, "error", "access_denied") }, 403, "let it act for you", ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, back := tc.visit()
 			res, body := s.request(t, c, "GET", back)
 			if res.StatusCode != tc.status || !strings.Contains(body, tc.text) {
 				t.Errorf("= %d %s", res.StatusCode, body)
+			}
+			if log := s.log.take(); !strings.Contains(log, tc.log) {
+				t.Errorf("the log doesn't say %q: %s", tc.log, log)
 			}
 			_, home := s.request(t, c, "GET", "/")
 			if in := strings.Contains(home, "Sign out"); in != (tc.status == 303) {
@@ -354,13 +368,13 @@ func TestTokensStayInside(t *testing.T) {
 		}
 	}
 	var stored string
-	if err := s.pool.QueryRow(t.Context(), "SELECT (SELECT string_agg(encode(tokens, 'escape'), ' ') FROM grants) || (SELECT string_agg(encode(token_sha256, 'escape'), ' ') FROM sessions)").Scan(&stored); err != nil || len(stored) < 100 {
+	if err := s.pool.QueryRow(t.Context(), "SELECT (SELECT string_agg(encode(tokens, 'escape'), ' ') FROM grants) || (SELECT string_agg(encode(id, 'escape'), ' ') FROM sessions)").Scan(&stored); err != nil || len(stored) < 100 {
 		t.Fatalf("%q, %v", stored, err)
 	}
 	u, _ := url.Parse(back)
-	secrets := []string{clientSecret, "refresh-7-1", u.Query().Get("code"), session}
-	s.forge.set(func() { secrets = slices.AppendSeq(secrets, maps.Keys(s.forge.access)) })
-	if len(secrets) != 5 {
+	log := s.log.take()
+	secrets := append([]string{clientSecret, u.Query().Get("code"), session}, s.forge.issued...)
+	if len(secrets) != 6 {
 		t.Fatalf("%d secrets", len(secrets))
 	}
 	for _, secret := range secrets {
@@ -370,11 +384,11 @@ func TestTokensStayInside(t *testing.T) {
 		if strings.Contains(stored, secret) {
 			t.Errorf("the database holds %q", secret)
 		}
-		if strings.Contains(s.log.String(), secret) {
+		if strings.Contains(log, secret) {
 			t.Errorf("the log holds %q", secret)
 		}
 	}
-	if log := s.log.String(); strings.Contains(log, "alice") || strings.Contains(log, "/repos/1") || !strings.Contains(log, `"route":"GET /api/v1/repos/{id}"`) {
+	if strings.Contains(log, "alice") || strings.Contains(log, "/repos/1") || !strings.Contains(log, `"route":"GET /api/v1/repos/{id}"`) {
 		t.Errorf("the log should name routes only:\n%s", log)
 	}
 	if strings.Contains(seen.String(), "<b>description") || !strings.Contains(seen.String(), "&lt;b&gt;description") {
@@ -385,35 +399,24 @@ func TestTokensStayInside(t *testing.T) {
 	}
 }
 
+// A refresh token works once, and a sign-in in any browser ends it too. Whatever happens, nobody may lose their
+// session because of that.
 func TestRefresh(t *testing.T) {
-	// all sends many requests at the same time and counts the statuses.
-	all := func(s *server, c *http.Client) map[int]int {
-		var (
-			mu  sync.Mutex
-			wg  sync.WaitGroup
-			got = map[int]int{}
-		)
-		for range 20 {
-			wg.Go(func() {
-				res, _ := s.request(t, c, "GET", "/api/v1/repos/1")
-				mu.Lock()
-				got[res.StatusCode]++
-				mu.Unlock()
-			})
-		}
-		wg.Wait()
-		return got
-	}
-
 	t.Run("once for requests at the same time", func(t *testing.T) {
 		s := newServer(t)
 		c := s.signIn(t, alice)
 		s.expire(t)
-		if got := all(s, c); got[200] != 20 || s.forge.refreshes != 1 {
-			t.Errorf("answers %v after %d refreshes", got, s.forge.refreshes)
+		s.forge.delays = []time.Duration{100 * time.Millisecond}
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() { s.want(t, c, "/api/v1/repos/1", 200) })
+		}
+		wg.Wait()
+		if s.forge.refreshes != 1 {
+			t.Errorf("%d refreshes", s.forge.refreshes)
 		}
 	})
-	t.Run("a second browser doesn't break the first", func(t *testing.T) {
+	t.Run("a second browser", func(t *testing.T) {
 		s := newServer(t)
 		first, second := s.signIn(t, alice), s.signIn(t, alice)
 		for _, c := range []*http.Client{first, second, first} {
@@ -421,32 +424,134 @@ func TestRefresh(t *testing.T) {
 			s.want(t, c, "/api/v1/repos/1", 200)
 		}
 	})
-	t.Run("the browser goes away", func(t *testing.T) {
+	t.Run("the browser goes away during a refresh", func(t *testing.T) {
 		s := newServer(t)
 		c := s.signIn(t, alice)
 		s.expire(t)
-		s.forge.set(func() { s.forge.delay = 300 * time.Millisecond })
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		defer cancel()
-		req, _ := http.NewRequestWithContext(ctx, "GET", s.URL+"/api/v1/repos/1", nil)
-		if _, err := c.Do(req); err == nil {
-			t.Fatal("control: the request was not cut off")
-		}
+		s.cutOff(t, c, "/api/v1/repos/1")
 		s.want(t, c, "/api/v1/repos/1", 200)
 		if s.forge.refreshes != 1 {
 			t.Errorf("%d refreshes, so the first one's tokens were lost", s.forge.refreshes)
 		}
 	})
-	t.Run("the forge is down for a while", func(t *testing.T) {
+	t.Run("the browser goes away during a sign-in", func(t *testing.T) {
+		s := newServer(t)
+		laptop, phone := s.signIn(t, alice), s.browser(t)
+		s.cutOff(t, phone, s.start(t, phone, alice))
+		waitFor(t, "the sign-in to be stored", func() bool { return s.count(t, "sessions") == 2 })
+		s.expire(t)
+		s.want(t, laptop, "/api/v1/me", 200)
+	})
+	t.Run("two sign-ins end in the other order", func(t *testing.T) {
+		s := newServer(t)
+		first, second := s.browser(t), s.browser(t)
+		s.forge.delays = []time.Duration{300 * time.Millisecond}
+		var wg sync.WaitGroup
+		back, other := s.start(t, first, alice), s.start(t, second, alice)
+		wg.Go(func() { s.request(t, first, "GET", back) })
+		waitFor(t, "the first to get its tokens", func() bool { return s.forge.get(func() int { return len(s.forge.issued) }) == 3 })
+		s.request(t, second, "GET", other)
+		if n := s.count(t, "sessions"); n != 1 {
+			t.Fatalf("control: %d sessions, so the second one didn't end first", n)
+		}
+		wg.Wait()
+		s.expire(t)
+		s.want(t, first, "/api/v1/me", 200)
+		s.want(t, second, "/api/v1/me", 200)
+	})
+	t.Run("a sign-in while tokens are replaced", func(t *testing.T) {
+		s := newServer(t)
+		laptop, phone := s.signIn(t, alice), s.browser(t)
+		back := s.start(t, phone, alice)
+		s.expire(t)
+		s.forge.delays = []time.Duration{300 * time.Millisecond}
+		var wg sync.WaitGroup
+		wg.Go(func() { s.want(t, laptop, "/api/v1/me", 200) })
+		waitFor(t, "the refresh", func() bool { return s.forge.get(func() int { return s.forge.refreshes }) == 1 })
+		s.request(t, phone, "GET", back) // has the newer tokens, and stores them first
+		wg.Wait()
+		s.expire(t)
+		s.want(t, phone, "/api/v1/me", 200)
+		s.want(t, laptop, "/api/v1/me", 200)
+	})
+	// Forgejo also refuses valid tokens when it can't read its database, or when somebody switches OAuth off.
+	for name, status := range map[string]int{"the forge is down": 502, "the forge refuses everything": 401} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t)
+			fresh, old := s.signIn(t, alice), s.signIn(t, bob)
+			s.exec(t, "UPDATE grants SET access_expires_at = now() WHERE forge_user_id = $1", bob)
+			s.forge.set(func() { s.forge.status = status })
+			for _, c := range []*http.Client{fresh, old} {
+				if res, body := s.request(t, c, "GET", "/api/v1/me"); res.StatusCode < 400 {
+					t.Errorf("control: = %d %s", res.StatusCode, body)
+				}
+			}
+			s.forge.set(func() { s.forge.status = 0 })
+			s.want(t, fresh, "/api/v1/me", 200)
+			s.want(t, old, "/api/v1/me", 200)
+		})
+	}
+	t.Run("giteond has the wrong secret", func(t *testing.T) {
 		s := newServer(t)
 		c := s.signIn(t, alice)
 		s.expire(t)
-		s.forge.set(func() { s.forge.status = 502 })
-		s.want(t, c, "/api/v1/repos/1", 503)
-		s.want(t, c, "/", 503)
-		s.forge.set(func() { s.forge.status = 0 })
-		s.want(t, c, "/api/v1/repos/1", 200)
+		s.config.OAuthClientSecret = "wrong"
+		s.restart(t)
+		s.want(t, c, "/api/v1/me", 503)
+		visitor := s.browser(t)
+		if res, _ := s.request(t, visitor, "GET", s.start(t, visitor, bob)); res.StatusCode != 503 {
+			t.Errorf("a sign-in = %d, but it isn't the visitor's fault", res.StatusCode)
+		}
+		s.config.OAuthClientSecret = clientSecret
+		s.restart(t)
+		s.want(t, c, "/api/v1/me", 200)
 	})
+}
+
+// cutOff sends a request and leaves while the forge is still answering it.
+func (s *server) cutOff(t *testing.T, c *http.Client, address string) {
+	t.Helper()
+	if strings.HasPrefix(address, "/") {
+		address = s.URL + address
+	}
+	s.forge.delays = []time.Duration{300 * time.Millisecond}
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", address, nil)
+	if _, err := c.Do(req); err == nil {
+		t.Fatal("control: the request was not cut off")
+	}
+}
+
+func waitFor(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for range 500 {
+		if done() {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("gave up waiting for %s", what)
+}
+
+// While the forge is slow for one person, the database still answers everybody else.
+func TestSlowForge(t *testing.T) {
+	s := newServer(t)
+	a, b := s.signIn(t, alice), s.signIn(t, bob)
+	s.exec(t, "UPDATE grants SET access_expires_at = now() WHERE forge_user_id = $1", alice)
+	s.forge.delays = []time.Duration{2 * time.Second}
+	var wg sync.WaitGroup
+	for range 3 * s.pool.Config().MaxConns {
+		wg.Go(func() { s.want(t, a, "/api/v1/repos/1", 200) })
+	}
+	waitFor(t, "the refresh", func() bool { return s.forge.get(func() int { return s.forge.refreshes }) == 1 })
+	start := time.Now()
+	s.want(t, b, "/api/v1/me", 200)
+	s.want(t, b, "/readyz", 200)
+	if waited := time.Since(start); waited > time.Second {
+		t.Errorf("Bob waited %s", waited)
+	}
+	wg.Wait()
 }
 
 // Withdrawn consent ends every session at once, and a later sign-in must not bring the others back.
@@ -513,25 +618,88 @@ func TestSignOut(t *testing.T) {
 	}
 }
 
-func TestSessionEnds(t *testing.T) {
+// A browser changes hands, or somebody uses two accounts.
+func TestAnotherPersonInTheSameBrowser(t *testing.T) {
 	s := newServer(t)
 	c := s.signIn(t, alice)
-	s.want(t, c, "/api/v1/me", 200)
-	s.exec(t, "UPDATE sessions SET expires_at = now()")
-	s.want(t, c, "/api/v1/me", 401)
-	s.exec(t, "UPDATE grants SET expires_at = now()")
-	s.signIn(t, bob) // clears what has run out
+	before := s.cookies(t, c)
+	s.want(t, before, "/api/v1/me", 200)
+	s.signInWith(t, c, bob)
+	if me := s.want(t, c, "/api/v1/me", 200); !strings.Contains(me, `"bob"`) {
+		t.Errorf("the browser belongs to %s", me)
+	}
+	s.want(t, before, "/api/v1/me", 401)
 	if grants, sessions := s.count(t, "grants"), s.count(t, "sessions"); grants != 1 || sessions != 1 {
 		t.Errorf("%d grants and %d sessions, want Bob's only", grants, sessions)
 	}
 }
 
-// Whoever can write to the database still can't act as somebody else.
-func TestTokensBelongToOnePerson(t *testing.T) {
+func TestSessionEnds(t *testing.T) {
 	s := newServer(t)
-	s.signIn(t, alice)
-	b := s.signIn(t, bob)
+	c, b := s.signIn(t, alice), s.signIn(t, bob)
+	s.want(t, c, "/api/v1/me", 200)
+	s.exec(t, "UPDATE sessions SET expires_at = now() WHERE forge_user_id = $1", alice)
+	s.want(t, c, "/api/v1/me", 401)
+	s.exec(t, "UPDATE grants SET expires_at = now() WHERE forge_user_id = $1", alice)
+	if err := s.people.Sweep(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if grants, sessions := s.count(t, "grants"), s.count(t, "sessions"); grants != 1 || sessions != 1 {
+		t.Errorf("%d grants and %d sessions, want Bob's only", grants, sessions)
+	}
 	s.want(t, b, "/api/v1/me", 200)
-	s.exec(t, "UPDATE grants SET tokens = (SELECT tokens FROM grants WHERE forge_user_id = 7) WHERE forge_user_id = 8")
-	s.want(t, b, "/api/v1/me", 401)
+}
+
+// A new key signs everybody out, for good. This is what to do after a break-in, so no old session may come back when
+// its owner signs in again.
+func TestNewKey(t *testing.T) {
+	s := newServer(t)
+	stolen, asleep := s.signIn(t, alice), s.signIn(t, bob)
+	s.restart(t)
+	s.want(t, stolen, "/api/v1/me", 200) // control: the same key
+	s.config.TokenKey = bytes.Repeat([]byte{9}, 32)
+	s.restart(t)
+	s.want(t, stolen, "/api/v1/me", 401)
+	s.want(t, s.signIn(t, alice), "/api/v1/me", 200)
+	s.want(t, s.signIn(t, bob), "/api/v1/me", 200)
+	s.want(t, stolen, "/api/v1/me", 401)
+	s.want(t, asleep, "/api/v1/me", 401)
+}
+
+// Whoever can write to the database, but doesn't have the key, still can't act as somebody else.
+func TestDatabaseIsNotEnough(t *testing.T) {
+	for name, attack := range map[string]func(*testing.T, *server, *http.Client){
+		"Alice's tokens in Bob's row": func(t *testing.T, s *server, _ *http.Client) {
+			s.exec(t, "UPDATE grants SET tokens = (SELECT tokens FROM grants WHERE forge_user_id = $1) WHERE forge_user_id = $2", alice, bob)
+		},
+		"Bob's session for Alice": func(t *testing.T, s *server, _ *http.Client) {
+			s.exec(t, "UPDATE sessions SET forge_user_id = $1 WHERE forge_user_id = $2", alice, bob)
+		},
+		"a new session": func(t *testing.T, s *server, b *http.Client) {
+			u, _ := url.Parse(s.URL)
+			b.Jar.SetCookies(u, []*http.Cookie{{Name: "__Host-giteon-session", Value: "7.chosen", Path: "/", Secure: true}})
+			hash := sha256.Sum256([]byte("7.chosen"))
+			s.exec(t, "INSERT INTO sessions VALUES ($1, $2, now() + interval '1 day')", hash[:], alice)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := newServer(t)
+			s.signIn(t, alice)
+			b := s.signIn(t, bob)
+			s.want(t, b, "/api/v1/repos/1", 404)
+			attack(t, s, b)
+			s.want(t, b, "/api/v1/repos/1", 401)
+		})
+	}
+}
+
+// The forge's address with a repository's number in it is not for the log.
+func TestLogWhenTheForgeIsGone(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.Close()
+	s.want(t, c, "/api/v1/repos/1", 503)
+	if log := s.log.take(); !strings.Contains(log, "connection refused") || strings.Contains(log, "repositories/1") {
+		t.Errorf("the log should have the reason without the path:\n%s", log)
+	}
 }

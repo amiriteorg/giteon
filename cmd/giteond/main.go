@@ -62,10 +62,22 @@ func serve(log *slog.Logger) error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	handler, err := routes(cfg, pool, log)
+	handler, people, err := routes(cfg, pool, log)
 	if err != nil {
 		return err
 	}
+	go func() {
+		for {
+			if err := people.Sweep(ctx); err != nil && ctx.Err() == nil {
+				log.Warn("could not delete ended sessions", "error", err)
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(time.Hour):
+			}
+		}
+	}()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           http.MaxBytesHandler(handler, 1<<20),
@@ -95,12 +107,12 @@ func serve(log *slog.Logger) error {
 }
 
 // routes puts everything that giteond serves together.
-func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handler, error) {
+func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handler, *auth.Service, error) {
 	forgejo := forge.New(cfg.ForgejoURL, cfg.ForgejoPublicURL, cfg.OAuthClientID, cfg.OAuthClientSecret,
 		cfg.URL.JoinPath("auth/callback").String())
 	people, err := auth.New(pool, forgejo, cfg.TokenKey)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	app := http.NewServeMux()
@@ -116,7 +128,7 @@ func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handl
 	mux.Handle("/", api.Protect(app, web.ContentSecurityPolicy, log))
 	mux.Handle("/healthz", probes)
 	mux.Handle("/readyz", probes)
-	return mux, nil
+	return mux, people, nil
 }
 
 func openDatabase(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {

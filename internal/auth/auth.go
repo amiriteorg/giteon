@@ -6,6 +6,8 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/hkdf"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
@@ -14,12 +16,14 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/oauth2"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/amiriteorg/giteon/internal/forge"
 )
@@ -40,21 +44,34 @@ const (
 	signInLife  = 10 * time.Minute
 	// An access token that ends sooner than this is replaced first.
 	margin = time.Minute
+	// Once Forgejo has handed out new tokens, the old ones are dead. So storing them goes on without the browser.
+	finishing = 20 * time.Second
 )
 
 // Service signs people in and out.
 type Service struct {
-	db    *pgxpool.Pool
-	forge *forge.Client
-	box   cipher.AEAD
+	db         *pgxpool.Pool
+	forge      *forge.Client
+	box        cipher.AEAD
+	sessionKey []byte
+	refreshes  singleflight.Group
 }
 
-// New returns a service that encrypts tokens with key, which has 32 bytes.
+// New returns a service. The key protects tokens and sessions in the database. With another key, everybody has to
+// sign in again.
 func New(db *pgxpool.Pool, forge *forge.Client, key []byte) (*Service, error) {
-	if len(key) != 32 {
-		return nil, fmt.Errorf("the token key has %d bytes instead of 32", len(key))
+	if len(key) < 32 {
+		return nil, fmt.Errorf("the token key has %d bytes, and needs 32", len(key))
 	}
-	block, err := aes.NewCipher(key)
+	tokenKey, err := hkdf.Key(sha256.New, key, nil, "giteon tokens", 32)
+	if err != nil {
+		return nil, err
+	}
+	sessionKey, err := hkdf.Key(sha256.New, key, nil, "giteon sessions", 32)
+	if err != nil {
+		return nil, err
+	}
+	block, err := aes.NewCipher(tokenKey)
 	if err != nil {
 		return nil, err
 	}
@@ -62,7 +79,7 @@ func New(db *pgxpool.Pool, forge *forge.Client, key []byte) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{db: db, forge: forge, box: box}, nil
+	return &Service{db: db, forge: forge, box: box, sessionKey: sessionKey}, nil
 }
 
 // Begin starts a sign-in and returns the address where the browser continues.
@@ -89,153 +106,152 @@ func (s *Service) Finish(w http.ResponseWriter, r *http.Request) error {
 	if query.Get("code") == "" {
 		return ErrStale
 	}
-	tokens, err := s.forge.Exchange(r.Context(), query.Get("code"), verifier)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), finishing)
+	defer cancel()
+	user, tokens, err := s.forge.Exchange(ctx, query.Get("code"), verifier)
 	if errors.Is(err, forge.ErrSignedOut) {
 		return fmt.Errorf("%w: %w", ErrStale, err)
 	} else if err != nil {
 		return err
 	}
-	user, err := s.forge.User(r.Context(), tokens.Access)
+	sealed, err := s.seal(user, tokens)
 	if err != nil {
 		return err
 	}
-	sealed, err := s.seal(user.ID, tokens)
-	if err != nil {
-		return err
-	}
-	token := rand.Text()
-	hash, ends := sha256.Sum256([]byte(token)), time.Now().Add(sessionLife)
-	// Both of the first two wait for a refresh that is under way, so it can't put older tokens over these.
-	err = pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+	cookie := strconv.FormatInt(user, 10) + "." + rand.Text()
+	ends := time.Now().Add(sessionLife)
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		// Withdrawing consent ended the person's other sessions. A new consent must not bring them back.
-		if _, err := tx.Exec(r.Context(), "DELETE FROM grants WHERE forge_user_id = $1 AND (consent_id <> $2 OR $2 = 0)",
-			user.ID, tokens.Consent); err != nil {
+		if _, err := tx.Exec(ctx, "DELETE FROM grants WHERE forge_user_id = $1 AND (consent_id <> $2 OR $2 = 0)", user, tokens.Consent); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), `INSERT INTO grants (forge_user_id, consent_id, tokens, access_expires_at, expires_at)
-			VALUES ($1, $2, $3, $4, $5) ON CONFLICT (forge_user_id) DO UPDATE SET consent_id = excluded.consent_id,
-			tokens = excluded.tokens, access_expires_at = excluded.access_expires_at, expires_at = excluded.expires_at`,
-			user.ID, tokens.Consent, sealed, tokens.ExpiresAt, ends); err != nil {
+		// Another browser of the same person may have got newer tokens and stored them first.
+		if _, err := tx.Exec(ctx, `INSERT INTO grants (forge_user_id, consent_id, counter, tokens, access_expires_at, expires_at)
+			VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (forge_user_id) DO UPDATE SET counter = excluded.counter,
+			tokens = excluded.tokens, access_expires_at = excluded.access_expires_at, expires_at = excluded.expires_at
+			WHERE grants.counter < excluded.counter`,
+			user, tokens.Consent, tokens.Counter, sealed, tokens.ExpiresAt, ends); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(r.Context(), "INSERT INTO sessions (token_sha256, forge_user_id, expires_at) VALUES ($1, $2, $3)",
-			hash[:], user.ID, ends); err != nil {
-			return err
-		}
-		// The browser's previous session, and everything that has run out.
-		if _, err := tx.Exec(r.Context(), "DELETE FROM sessions WHERE token_sha256 = $1 OR expires_at < now()", sessionHash(r)); err != nil {
-			return err
-		}
-		_, err := tx.Exec(r.Context(), "DELETE FROM grants WHERE expires_at < now()")
+		_, err := tx.Exec(ctx, "INSERT INTO sessions (id, forge_user_id, expires_at) VALUES ($1, $2, $3)", s.sessionID(cookie), user, ends)
 		return err
 	})
 	if err != nil {
 		return err
 	}
-	setCookie(w, sessionCookie, token, sessionLife)
-	return nil
+	setCookie(w, sessionCookie, cookie, sessionLife)
+	return s.end(ctx, r) // the browser's previous session, which may be somebody else's
 }
 
 // End signs this browser out. With a person's last session, their tokens go too.
 func (s *Service) End(w http.ResponseWriter, r *http.Request) error {
-	hash := sessionHash(r)
-	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
-		var user int64
-		// The lock comes first, so that a sign-in in another browser is either finished or waits.
-		err := tx.QueryRow(r.Context(), `SELECT forge_user_id FROM grants
-			WHERE forge_user_id = (SELECT forge_user_id FROM sessions WHERE token_sha256 = $1) FOR UPDATE`, hash).Scan(&user)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		} else if err != nil {
-			return err
-		}
-		if _, err := tx.Exec(r.Context(), "DELETE FROM sessions WHERE token_sha256 = $1", hash); err != nil {
-			return err
-		}
-		_, err = tx.Exec(r.Context(), `DELETE FROM grants WHERE forge_user_id = $1
-			AND NOT EXISTS (SELECT FROM sessions WHERE forge_user_id = $1 AND expires_at > now())`, user)
-		return err
-	})
-	if err != nil {
+	if err := s.end(r.Context(), r); err != nil {
 		return err
 	}
 	setCookie(w, sessionCookie, "", -1)
 	return nil
 }
 
+func (s *Service) end(ctx context.Context, r *http.Request) error {
+	user, id := s.session(r)
+	if id == nil {
+		return nil
+	}
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// The lock comes first, so that a sign-in in another browser is either finished or waits.
+		if _, err := tx.Exec(ctx, "SELECT FROM grants WHERE forge_user_id = $1 FOR UPDATE", user); err != nil {
+			return err
+		}
+		ended, err := tx.Exec(ctx, "DELETE FROM sessions WHERE id = $1 AND forge_user_id = $2", id, user)
+		if err != nil || ended.RowsAffected() == 0 {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM grants WHERE forge_user_id = $1
+			AND NOT EXISTS (SELECT FROM sessions WHERE forge_user_id = $1 AND expires_at > now())`, user)
+		return err
+	})
+}
+
+// Sweep deletes what has run out.
+func (s *Service) Sweep(ctx context.Context) error {
+	if _, err := s.db.Exec(ctx, "DELETE FROM grants WHERE expires_at < now()"); err != nil {
+		return err
+	}
+	_, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at < now()")
+	return err
+}
+
 // Do calls ask with an access token of the person who sent the request. It returns forge.ErrSignedOut when
-// nobody is signed in, and also when Forgejo says so: then all of the person's sessions end.
+// nobody is signed in, and when Forgejo refuses the tokens. That deletes nothing, because Forgejo also refuses
+// them when it has trouble of its own. If the person did withdraw their consent, it refuses them for good.
 func (s *Service) Do(r *http.Request, ask func(ctx context.Context, access string) error) error {
-	ctx, hash := r.Context(), sessionHash(r)
-	if hash == nil {
+	ctx := r.Context()
+	user, id := s.session(r)
+	if id == nil {
 		return forge.ErrSignedOut
 	}
 	var (
-		user    int64
 		sealed  []byte
 		expires time.Time
 	)
-	err := s.db.QueryRow(ctx, `SELECT forge_user_id, tokens, access_expires_at FROM sessions JOIN grants USING (forge_user_id)
-		WHERE token_sha256 = $1 AND sessions.expires_at > now()`, hash).Scan(&user, &sealed, &expires)
+	err := s.db.QueryRow(ctx, `SELECT tokens, access_expires_at FROM sessions JOIN grants USING (forge_user_id)
+		WHERE id = $1 AND forge_user_id = $2 AND sessions.expires_at > now()`, id, user).Scan(&sealed, &expires)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return forge.ErrSignedOut
 	} else if err != nil {
 		return err
 	}
 	if time.Until(expires) < margin {
-		if sealed, err = s.refresh(ctx, user); err != nil {
+		sealed, err = s.refresh(ctx, user)
+		if err != nil {
 			return err
 		}
 	}
 	tokens, err := s.open(user, sealed)
-	if err == nil {
-		err = ask(ctx, tokens.Access)
+	if err != nil {
+		return err
 	}
-	if errors.Is(err, forge.ErrSignedOut) {
-		// Only these tokens. The person may have signed in again in the meantime.
-		if _, err := s.db.Exec(ctx, "DELETE FROM grants WHERE forge_user_id = $1 AND tokens = $2", user, sealed); err != nil {
-			return err
-		}
-	}
-	return err
+	return ask(ctx, tokens.Access)
 }
 
 // refresh replaces a person's tokens and returns the new ones, encrypted. A refresh token works only once, so
-// one request does it while the others wait for the row.
+// requests at the same time share one refresh. No database connection waits for Forgejo.
 func (s *Service) refresh(ctx context.Context, user int64) ([]byte, error) {
-	// Once Forgejo has answered, the new tokens must be stored even if the browser has gone away.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 20*time.Second)
-	defer cancel()
-	var (
-		sealed  []byte
-		expires time.Time
-		refused error
-	)
-	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, "SELECT tokens, access_expires_at FROM grants WHERE forge_user_id = $1 FOR UPDATE", user).Scan(&sealed, &expires)
+	sealed, err, _ := s.refreshes.Do(strconv.FormatInt(user, 10), func() (any, error) {
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), finishing)
+		defer cancel()
+		var (
+			sealed  []byte
+			expires time.Time
+		)
+		err := s.db.QueryRow(ctx, "SELECT tokens, access_expires_at FROM grants WHERE forge_user_id = $1", user).Scan(&sealed, &expires)
 		if errors.Is(err, pgx.ErrNoRows) {
-			return forge.ErrSignedOut
-		} else if err != nil || time.Until(expires) >= margin {
-			return err
+			return nil, forge.ErrSignedOut
+		} else if err != nil {
+			return nil, err
+		}
+		if time.Until(expires) >= margin { // somebody else's refresh has just ended
+			return sealed, nil
 		}
 		tokens, err := s.open(user, sealed)
-		if err == nil {
-			tokens, err = s.forge.Refresh(ctx, tokens.Refresh)
+		if err != nil {
+			return nil, err
 		}
-		if errors.Is(err, forge.ErrSignedOut) {
-			refused = err
-			_, err := tx.Exec(ctx, "DELETE FROM grants WHERE forge_user_id = $1", user)
-			return err
-		} else if err != nil {
-			return err
+		if tokens, err = s.forge.Refresh(ctx, tokens.Refresh); err != nil {
+			return nil, err
 		}
 		if sealed, err = s.seal(user, tokens); err != nil {
-			return err
+			return nil, err
 		}
-		_, err = tx.Exec(ctx, "UPDATE grants SET tokens = $2, access_expires_at = $3 WHERE forge_user_id = $1", user, sealed, tokens.ExpiresAt)
-		return err
+		// Unless a sign-in has stored newer ones in the meantime.
+		_, err = s.db.Exec(ctx, `UPDATE grants SET tokens = $2, access_expires_at = $3, counter = $4
+			WHERE forge_user_id = $1 AND consent_id = $5 AND counter < $4`, user, sealed, tokens.ExpiresAt, tokens.Counter, tokens.Consent)
+		return sealed, err
 	})
-	return sealed, errors.Join(err, refused)
+	if err != nil {
+		return nil, err
+	}
+	return sealed.([]byte), nil
 }
 
 // seal encrypts tokens and binds them to the person, so that a row can't be passed off as somebody else's.
@@ -262,14 +278,24 @@ func (s *Service) open(user int64, sealed []byte) (forge.Tokens, error) {
 
 func owner(user int64) []byte { return binary.BigEndian.AppendUint64(nil, uint64(user)) }
 
-// sessionHash is how a session is found. The database never holds what a browser would have to send.
-func sessionHash(r *http.Request) []byte {
+// session returns whose session the request's cookie claims to be, and the id of the session in the database. The id
+// covers both, so nobody without the key can make a session, or give one to somebody else, by writing to the database.
+func (s *Service) session(r *http.Request) (user int64, id []byte) {
 	c, err := r.Cookie(sessionCookie)
-	if err != nil || c.Value == "" {
-		return nil
+	if err != nil {
+		return 0, nil
 	}
-	hash := sha256.Sum256([]byte(c.Value))
-	return hash[:]
+	claimed, _, _ := strings.Cut(c.Value, ".")
+	if user, err = strconv.ParseInt(claimed, 10, 64); err != nil || user <= 0 {
+		return 0, nil
+	}
+	return user, s.sessionID(c.Value)
+}
+
+func (s *Service) sessionID(cookie string) []byte {
+	mac := hmac.New(sha256.New, s.sessionKey)
+	mac.Write([]byte(cookie))
+	return mac.Sum(nil)
 }
 
 func setCookie(w http.ResponseWriter, name, value string, life time.Duration) {

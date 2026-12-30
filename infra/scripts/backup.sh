@@ -131,8 +131,12 @@ for db in forgejo giteon; do
 done
 docker run --rm --network none --read-only --cap-drop ALL --user 1000:1000 --entrypoint tar \
   -v "$volume:/data:ro" "$POSTGRES_IMAGE" -C /data --numeric-owner --exclude=./tmp -cf - . | seal forgejo-data.tar.age
+secrets=$SECRET_NAMES
+for name in $FORGE_SECRET_NAMES; do
+  if [ -s "$GITEON_SECRETS_DIR/$name" ]; then secrets="$secrets $name"; else say "warning: there is no $name"; fi
+done
 # shellcheck disable=SC2086 # a list of names
-tar -C "$GITEON_SECRETS_DIR" -cf - $SECRET_NAMES | seal secrets.tar.age
+tar -C "$GITEON_SECRETS_DIR" -cf - $secrets | seal secrets.tar.age
 [ "$(writers)" = "$at_rest" ] || die "Forgejo or giteond was started during the copy, so its parts may not match"
 
 say "starting the service again"

@@ -7,7 +7,7 @@ SCRIPTS := $(wildcard infra/scripts/*.sh infra/config/postgres/*.sh protocol/ghi
 check: fmt vet test worker scripts compose monitoring secrets
 
 fmt:
-	@out=$$(gofmt -l cmd internal tests); if [ -n "$$out" ]; then echo "run gofmt on:"; echo "$$out"; exit 1; fi
+	@out=$$(git ls-files '*.go' | xargs gofmt -l); if [ -n "$$out" ]; then echo "run gofmt on:"; echo "$$out"; exit 1; fi
 
 vet:
 	go mod verify

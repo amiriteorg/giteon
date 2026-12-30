@@ -12,11 +12,12 @@ export GITEON_TLS_DIR=${GITEON_TLS_DIR:-$STATE_DIR/tls}
 export GITEON_MONITORING_DIR=${GITEON_MONITORING_DIR:-$STATE_DIR/monitoring}
 export GITEON_METRICS_DIR=${GITEON_METRICS_DIR:-$STATE_DIR/metrics}
 
-# Made here, and given out by Forgejo.
-OWN_SECRET_NAMES="postgres_admin_password forgejo_db_password giteon_db_password forgejo_secret_key
+# Made here.
+SECRET_NAMES="postgres_admin_password forgejo_db_password giteon_db_password forgejo_secret_key
 forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_token_key"
+# Given out by Forgejo, see init_sign_in. They may be missing.
 # shellcheck disable=SC2034 # used by the scripts that source this file
-SECRET_NAMES="$OWN_SECRET_NAMES giteon_forge_token giteon_oauth_client"
+FORGE_SECRET_NAMES="giteon_forge_token giteon_oauth_client"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -110,7 +111,7 @@ init_secrets() {
   (umask 077 && mkdir -p "$GITEON_SECRETS_DIR")
   chmod 700 "$STATE_DIR" "$GITEON_SECRETS_DIR"
   # A backup leaves the Grafana password out, because a restored copy has no Grafana.
-  for name in $OWN_SECRET_NAMES grafana_admin_password; do
+  for name in $SECRET_NAMES grafana_admin_password; do
     [ ! -s "$GITEON_SECRETS_DIR/$name" ] || continue
     case "$name" in
       # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
@@ -120,7 +121,7 @@ init_secrets() {
   done
 }
 
-# Calls Forgejo's API as the account "giteon": method, path, and JSON to send. The token goes through standard
+# Calls Forgejo's API as Giteon's own account: method, path, and JSON to send. The token goes through standard
 # input, so no process list shows it.
 forge_api() {
   printf 'header = "Authorization: token %s"\n' "$(cat "$GITEON_SECRETS_DIR/giteon_forge_token")" |
@@ -129,20 +130,23 @@ forge_api() {
 }
 
 # People sign in to Giteon with their Forgejo account, so Forgejo has to know Giteon as an OAuth application.
-# It belongs to an ordinary account without any repository, whose password nobody knows.
+# It belongs to an ordinary account without any repository, whose password nobody knows. If this fails, the
+# giteond that was running goes on.
 init_sign_in() {
-  local created apps app id data callback=${GITEON_URL}auth/callback client=$GITEON_SECRETS_DIR/giteon_oauth_client
+  local created apps app id data account=${GITEON_FORGE_ACCOUNT:-giteon} callback=${GITEON_URL}auth/callback client=$GITEON_SECRETS_DIR/giteon_oauth_client
   quietly compose up --detach --wait --wait-timeout 300 forgejo || die "Forgejo did not start"
-  if [ ! -s "$GITEON_SECRETS_DIR/giteon_forge_token" ]; then
-    # Never the token of an account that is there already: it could be a person's.
-    created=$(compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user create --username giteon \
-      --email giteon@example.invalid --random-password --random-password-length 40 --must-change-password=false \
+  # A token may also be from an earlier forge, whose data was deleted.
+  if [ ! -s "$GITEON_SECRETS_DIR/giteon_forge_token" ] || ! apps=$(forge_api GET /user/applications/oauth2); then
+    # This fails if the account exists. Never take a token of such an account: it could be a person's.
+    created=$(compose exec --no-TTY forgejo forgejo -c /run/forgejo/app.ini admin user create --username "$account" \
+      --email "$account@example.invalid" --random-password --random-password-length 40 --must-change-password=false \
       --access-token --access-token-name giteond --access-token-scopes write:user 2>/dev/null) ||
-      die "could not create the account giteon. If it exists without $GITEON_SECRETS_DIR/giteon_forge_token, and is not a person's, delete it"
+      die "$GITEON_SECRETS_DIR/giteon_forge_token holds no valid token, and Forgejo can't make the account $account.
+If a person or an organization has that name, set GITEON_FORGE_ACCOUNT to another. If it is left from an earlier try, delete it."
     printf '%s\n' "$created" | sed -nE 's/^Access token was successfully created\.* *([0-9a-f]{40})$/\1/p' | tr -d '\n' |
       store_secret giteon_forge_token
+    apps=$(forge_api GET /user/applications/oauth2) || die "Forgejo does not accept its new token"
   fi
-  apps=$(forge_api GET /user/applications/oauth2) || die "Forgejo does not accept giteon_forge_token"
   id=$(cut -d: -f1 "$client" 2>/dev/null || true)
   if [ -n "$id" ] && printf '%s' "$apps" |
     jq -e --arg id "$id" --arg to "$callback" 'any(.client_id == $id and .redirect_uris == [$to])' >/dev/null; then
@@ -157,7 +161,7 @@ init_sign_in() {
   else
     app=$(forge_api POST /user/applications/oauth2 "$data")
   fi || die "could not register Giteon with Forgejo"
-  printf '%s' "$app" | jq -rj '"\(.client_id):\(.client_secret)"' | store_secret giteon_oauth_client
+  printf '%s' "$app" | jq -rj 'select(.client_id and .client_secret) | "\(.client_id):\(.client_secret)"' | store_secret giteon_oauth_client
 }
 
 # For the alerts about late and failed backups. None of the files holds more than times and sizes. A problem

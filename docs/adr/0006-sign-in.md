@@ -5,22 +5,23 @@
 ## Decision
 
 Giteon has no passwords and no permissions of its own. Forgejo is its OAuth 2 provider (authorization code with
-PKCE), and **every request asks Forgejo as the person who sent it**. Nothing remembers an earlier answer, so access that is
-taken away is gone with the next request. A repository that somebody may not see gives the same answer as one
-that doesn't exist.
+PKCE), and **every request asks Forgejo as the person who sent it**. Nothing remembers an earlier answer, so access
+that is taken away is gone with the next request. A repository that somebody may not see gives the same answer as
+one that doesn't exist.
 
-- **No administrator's token anywhere.** An ordinary account, `giteon`, owns the registration with Forgejo. It has no
-  repository, its token can only change its own settings, and nobody knows its password. `lab.sh up` makes all of
-  that through Forgejo's own command and API.
-- **A browser gets a random cookie**, for 14 days, that scripts and other hosts can't read. The database holds
-  only its hash.
-- **Forgejo's tokens stay in giteond**, encrypted with a key from a file, and bound to the person. Whoever
-  reads or changes the database alone can't use them.
-- **Changes need a request from Giteon's own pages.** Go's `CrossOriginProtection` refuses the others, also those from
-  the forge's host name.
-- **Withdrawn consent, or a deleted account, ends every session** with the next request. A later sign-in doesn't bring
-  the old ones back: Forgejo's access token names the consent it belongs to.
-- **The log names routes, not paths or people.** Error messages are fixed text.
+- **No administrator's token anywhere.** An ordinary account, `giteon`, owns the registration with Forgejo. It has
+  no repository, its token can only change its own settings, and nobody knows its password. `lab.sh up` makes all of
+  that through Forgejo's own command and API. If the name is taken, set `GITEON_FORGE_ACCOUNT` to another.
+- **A browser gets a random cookie**, for 14 days, that scripts and other hosts can't read.
+- **The database alone is not enough** to act as somebody, also for a person who can change it. Forgejo's tokens in it
+  are encrypted, sessions are found by a keyed hash, and both are bound to the person. The key is in a file.
+- **Changes need a request from Giteon's own pages.** Go's `CrossOriginProtection` refuses the others, also those
+  from the forge's host name.
+- **Withdrawn consent, or a deleted account, shuts out every session** from the next request on. A later sign-in
+  doesn't bring the old ones back: Forgejo's tokens name the consent they belong to.
+- **A refusal by Forgejo deletes nothing here**, because it also refuses valid tokens when it can't read its own
+  database.
+- **Giteon's log names routes, not paths or people.** Error messages are fixed text.
 
 ## What Forgejo 15 does, and what follows
 
@@ -28,10 +29,11 @@ We tried each of these with the real one:
 
 | Forgejo | So Giteon |
 |---|---|
-| counts the refresh tokens of a person and an application together. A sign-in in a second browser breaks the first one's | keeps one set of tokens per person, and one request at a time replaces them |
+| counts the refresh tokens of a person and an application together. A sign-in in a second browser breaks the first one's | keeps one set of tokens per person, the one with the highest count. Requests at the same time share one refresh |
 | asks for consent once and keeps the scopes of that first time. Later wishes are ignored without an error | asks at once for all that the plan needs: to read the account and organizations, and to write repositories and issues |
 | ends all tokens the moment consent is withdrawn | needs no check of its own |
 | makes a new client secret whenever a registration changes | writes the new one and restarts giteond |
+| spends about 60 ms on comparing a client's secret, also for nonsense from anybody | the edge limits those requests ([ADR 0002](0002-edge-transport.md)) |
 
 The second one has a cost: giteond could already write to the repositories of everybody who is signed in, although it
 only reads so far. So whoever takes over a running giteond can do that too, until people withdraw their consent.
@@ -39,10 +41,18 @@ only reads so far. So whoever takes over a running giteond can do that too, unti
 ## Limits
 
 - Signing out of Giteon doesn't sign out of the forge. The page says so.
-- If giteond dies between Forgejo's answer and its own database, that person has to sign in again.
+- If giteond or its database stops between Forgejo's answer and the moment it is stored, that person's sessions stop
+  working within an hour, until they sign in again. The same can happen to one request that needs new tokens while
+  the person signs in elsewhere; the next one works.
+- One giteond at a time. A second one would sometimes use a refresh token that the first has used already.
 - Programs and agents can't use the API yet. That is GIT-040.
-- An older giteond refuses to start on a database that a newer one has changed. Going back needs the backup.
+- From this version on, giteond refuses to start on a database that a newer one has changed. Going back needs the
+  backup.
 
-To sign everybody out, delete `giteon_token_key` from the secrets and run `lab.sh up`.
+**To sign everybody out**, after a break-in for example, delete `giteon_token_key` and `giteon_oauth_client` from the
+secrets and run `lab.sh up`. No old session works after that, and stolen refresh tokens are useless without the new
+secret. Stolen access tokens work for up to an hour more. Only the person can end theirs sooner, by withdrawing consent
+in the forge's settings; deleting the registration doesn't.
 
-The tests are in `cmd/giteond` (with a forge that fails on command) and `tests/lab/signin_test.go` (with the real one).
+The tests are in `cmd/giteond` (with a forge that fails on command) and `tests/lab/signin_test.go` (with the real
+one).

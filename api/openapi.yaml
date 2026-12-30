@@ -94,7 +94,9 @@ components:
         empty: { type: boolean }
         default_branch: { type: string }
         object_format: { enum: [sha1, sha256] }
-        permission: { enum: [read, write, admin], description: What this person may do }
+        permission:
+          enum: [none, read, write, admin]
+          description: What this person may do with the code. None if they see other parts only, such as the issues.
         web_url: { type: string, format: uri }
         clone_url: { type: string, format: uri }
         ssh_url: { type: string }

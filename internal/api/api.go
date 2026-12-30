@@ -72,12 +72,14 @@ type repository struct {
 }
 
 func describe(r forge.Repository) repository {
-	permission := "read"
+	permission := "none"
 	switch {
 	case r.Permissions.Admin:
 		permission = "admin"
 	case r.Permissions.Push:
 		permission = "write"
+	case r.Permissions.Pull:
+		permission = "read"
 	}
 	return repository{
 		ID: strconv.FormatInt(r.ID, 10), Name: r.FullName, Description: r.Description,

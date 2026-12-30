@@ -10,10 +10,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/apitest"
 )
 
 // browser is somebody's browser. It is signed in to the forge, and remembers everything that Giteon sent.
@@ -100,11 +104,18 @@ func TestSignInToGiteon(t *testing.T) {
 	path := fmt.Sprintf("/api/v1/repos/%d", made.ID)
 
 	a, b := env.giteonBrowser(t, alice), env.giteonBrowser(t, bob)
-	if me := a.giteon(t, "/api/v1/me", http.StatusOK); !strings.Contains(me, `"name":"`+alice.name+`"`) {
+	spec := apitest.Load(t)
+	me := a.giteon(t, "/api/v1/me", http.StatusOK)
+	spec.Check(t, apitest.Person, me)
+	if !strings.Contains(me, `"name":"`+alice.name+`"`) {
 		t.Errorf("Alice is %s", me)
 	}
+	spec.Check(t, apitest.List, a.giteon(t, "/api/v1/repos", http.StatusOK))
+	spec.Check(t, apitest.Error, b.giteon(t, path, http.StatusNotFound))
+	answer := a.giteon(t, path, http.StatusOK)
+	spec.Check(t, apitest.Repository, answer)
 	var got map[string]any
-	if err := json.Unmarshal([]byte(a.giteon(t, path, http.StatusOK)), &got); err != nil {
+	if err := json.Unmarshal([]byte(answer), &got); err != nil {
 		t.Fatal(err)
 	}
 	for key, want := range map[string]any{"name": repo, "private": true, "default_branch": "main", "object_format": "sha1",
@@ -173,6 +184,33 @@ func TestSignInToGiteon(t *testing.T) {
 		lost.giteon(t, path, http.StatusUnauthorized)
 	})
 
+	// The address where giteond trades codes for tokens is open to everybody, and Forgejo compares a secret each time.
+	t.Run("a flood of nonsense is limited", func(t *testing.T) {
+		post := func() int {
+			status, _, _ := (&browser{Client: env.client()}).visit(t, "POST", env.url(env.gitHost)+"/login/oauth/access_token",
+				url.Values{"grant_type": {"authorization_code"}, "client_id": {"x"}, "code": {"x"}})
+			return status
+		}
+		back := func() int {
+			status, _, _ := (&browser{Client: env.client()}).visit(t, "GET", env.url(env.giteonHost)+"/auth/callback?code=x&state=x", nil)
+			return status
+		}
+		time.Sleep(12 * time.Second) // forget the sign-ins before this
+		for name, request := range map[string]func() int{"the forge's tokens": post, "giteond's callback": back} {
+			allowed := 0
+			for request() == http.StatusBadRequest {
+				if allowed++; allowed > 60 {
+					break
+				}
+			}
+			if status := request(); allowed < 29 || allowed > 33 || status != http.StatusTooManyRequests {
+				t.Errorf("%s: %d requests before the limit, then %d; want 30, then 429", name, allowed, status)
+			}
+		}
+		b.giteon(t, "/api/v1/me", http.StatusOK) // the rest goes on
+		time.Sleep(12 * time.Second)
+	})
+
 	t.Run("without consent", func(t *testing.T) {
 		carol := env.newUser(t, "carol")
 		c := &browser{Client: env.webClient(t, carol)}
@@ -236,5 +274,97 @@ func TestGiteonsAccountIsOrdinary(t *testing.T) {
 		if status, body := env.do(t, giteon, "GET", "/api/v1"+path, nil); status != http.StatusForbidden {
 			t.Errorf("GET %s = %d, want 403: %s", path, status, body)
 		}
+	}
+}
+
+// GIT-020: "lab.sh up" registers Giteon with the forge, and copes with whatever it finds there.
+func TestRegistration(t *testing.T) {
+	project := "giteon-restore-" + randomHex(3) // the only names that "destroy" takes, besides the lab's own
+	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	vars := []string{"GITEON_PROJECT=" + project, "GITEON_STATE_DIR=" + state, "GITEON_EDGE=off", "GITEON_MONITORING=off", "GIT_SSH_PORT=12223",
+		"EDGE_SUBNET=172.30.14.0/24", "EDGE_DYNAMIC_RANGE=172.30.14.128/25", "EDGE_PROXY_IP=172.30.14.2", "GITEON_BACKUP_KEYS_DIR=" + state + "/keys"}
+	script := func(name string, more []string, args ...string) (string, error) {
+		return run(t, env.root, append(vars, more...), filepath.Join(env.root, "infra/scripts", name), args...)
+	}
+	t.Cleanup(func() {
+		cmd := exec.Command(filepath.Join(env.root, "infra/scripts/lab.sh"), "destroy", "--yes")
+		cmd.Env = append(os.Environ(), vars...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Errorf("cleanup: %v: %s", err, out)
+		}
+		_ = os.RemoveAll(state)
+	})
+	up := func(more ...string) {
+		t.Helper()
+		out, err := script("lab.sh", more, "up")
+		must(t, out, err)
+	}
+	container := func() string {
+		t.Helper()
+		out, err := env.docker(t, "inspect", "--format", "{{.Id}} {{.State.Health.Status}}", project+"-giteond-1")
+		return must(t, out, err)
+	}
+	// client returns the registration, after asking the forge whether it knows the secret.
+	client := func() (id, secret string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(state, "secrets/giteon_oauth_client"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, secret, _ = strings.Cut(string(raw), ":")
+		for given, want := range map[string]string{secret: "client is not authorized", "control": "invalid client secret"} {
+			cmd := exec.Command("docker", "--context", env.dockerContext, "exec", "-i", project+"-forgejo-1", "curl", "-s", "--data", "@-", "http://127.0.0.1:3000/login/oauth/access_token")
+			cmd.Stdin = strings.NewReader(url.Values{"grant_type": {"authorization_code"}, "code": {"x"}, "client_id": {id}, "client_secret": {given}}.Encode())
+			if out, err := cmd.CombinedOutput(); err != nil || !strings.Contains(string(out), want) {
+				t.Errorf("the forge says %s (%v), want %q", out, err, want)
+			}
+		}
+		return id, secret
+	}
+
+	up()
+	id, secret := client()
+	before := container()
+	up()
+	if sameID, same := client(); sameID != id || same != secret || container() != before {
+		t.Error("a second run changed something")
+	}
+
+	// Another address needs another registration, and giteond has to learn the new secret.
+	up("GITEON_HOST=other.localhost")
+	if sameID, other := client(); sameID != id || other == secret || container() == before {
+		t.Errorf("another address: same id %v, same secret %v, same giteond %v", sameID == id, other == secret, container() == before)
+	}
+	up()
+
+	// The name is taken: Giteon must not use that account, and must leave everything as it runs.
+	before = container()
+	token := filepath.Join(state, "secrets/giteon_forge_token")
+	if err := os.Remove(token); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := script("lab.sh", nil, "up"); err == nil || !strings.Contains(out, "can't make the account giteon") || !strings.Contains(out, "GITEON_FORGE_ACCOUNT") {
+		t.Errorf("with a name that is taken: %v: %s", err, out)
+	}
+	if after := container(); after != before || !strings.Contains(after, "healthy") {
+		t.Errorf("giteond was %s and is %s", before, after)
+	}
+	out, err := script("backup.sh", nil, "keys")
+	must(t, out, err)
+	if out, err = script("backup.sh", nil); err != nil || !strings.Contains(out, "there is no giteon_forge_token") {
+		t.Errorf("a backup without the forge's token: %v: %s", err, out)
+	}
+	up("GITEON_FORGE_ACCOUNT=giteon-app")
+	id, _ = client()
+
+	// A new forge finds the folder of an earlier one.
+	out, err = script("lab.sh", nil, "destroy", "--yes")
+	must(t, out, err)
+	if _, err := os.Stat(token); err != nil {
+		t.Error("destroy deleted a secret, which may belong to another installation")
+	}
+	up()
+	if other, _ := client(); other == id {
+		t.Error("the registration is still the old forge's")
 	}
 }

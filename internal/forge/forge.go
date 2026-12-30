@@ -19,8 +19,8 @@ import (
 )
 
 var (
-	// ErrSignedOut means that Forgejo no longer accepts the tokens: the person withdrew their consent, the
-	// account is gone, or they were replaced.
+	// ErrSignedOut means that Forgejo does not accept the tokens. Usually the person withdrew their consent, or the
+	// account is gone. But Forgejo says the same when it can't read its own database.
 	ErrSignedOut = errors.New("the forge does not accept the tokens")
 	ErrForbidden = errors.New("the forge forbids it")
 	ErrNotFound  = errors.New("the forge has no such thing, or does not say")
@@ -30,7 +30,7 @@ var (
 
 // Scopes is what a person consents to. Forgejo asks once and keeps the first answer until the person withdraws
 // it, so this has to cover what Giteon will do for them and not only what it does today.
-var scopes = []string{"read:user", "read:organization", "write:repository", "write:issue"}
+var scopes = []string{"openid", "read:user", "read:organization", "write:repository", "write:issue"}
 
 // Tokens act for one person.
 type Tokens struct {
@@ -38,6 +38,8 @@ type Tokens struct {
 	ExpiresAt       time.Time // of the access token
 	// Consent changes when the person withdraws their consent and gives it again. 0 means that it can't be read.
 	Consent int64
+	// Counter grows with every set of tokens for one consent. Only the last refresh token works.
+	Counter int64
 }
 
 // Client reaches one Forgejo instance.
@@ -71,9 +73,21 @@ func (c *Client) SignInURL(state, verifier string) string {
 	return c.oauth.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
 }
 
-// Exchange turns the code that a browser brought back into tokens.
-func (c *Client) Exchange(ctx context.Context, code, verifier string) (Tokens, error) {
-	return tokens(c.oauth.Exchange(context.WithValue(ctx, oauth2.HTTPClient, c.http), code, oauth2.VerifierOption(verifier)))
+// Exchange turns the code that a browser brought back into tokens, and says for whom they are. From then on, the
+// person's earlier refresh token no longer works.
+func (c *Client) Exchange(ctx context.Context, code, verifier string) (user int64, t Tokens, err error) {
+	answer, err := c.oauth.Exchange(context.WithValue(ctx, oauth2.HTTPClient, c.http), code, oauth2.VerifierOption(verifier))
+	if t, err = tokens(answer, err); err != nil {
+		return 0, Tokens{}, err
+	}
+	var id struct {
+		Subject int64 `json:"sub,string"`
+	}
+	raw, _ := answer.Extra("id_token").(string)
+	if err := claims(raw, &id); err != nil || id.Subject <= 0 {
+		return 0, Tokens{}, fmt.Errorf("%w: token endpoint: it doesn't say who signed in", ErrUnavailable)
+	}
+	return id.Subject, t, nil
 }
 
 // Refresh trades a refresh token for new tokens. The old one is used up, whether or not the answer arrives.
@@ -85,35 +99,51 @@ func (c *Client) Refresh(ctx context.Context, refresh string) (Tokens, error) {
 func tokens(t *oauth2.Token, err error) (Tokens, error) {
 	var refused *oauth2.RetrieveError
 	switch {
-	case errors.As(err, &refused) && refused.Response.StatusCode == http.StatusBadRequest &&
-		(refused.ErrorCode == "invalid_grant" || refused.ErrorCode == "unauthorized_client"):
-		return Tokens{}, fmt.Errorf("%w: %s: %s", ErrSignedOut, refused.ErrorCode, refused.ErrorDescription)
-	case refused != nil: // without the body, which nobody has checked for secrets
-		return Tokens{}, fmt.Errorf("%w: token endpoint: status %d, %s: %s", ErrUnavailable,
+	case errors.As(err, &refused):
+		// Without the body, which nobody has checked for secrets.
+		kind := ErrUnavailable
+		// A wrong secret has the same code as a wrong token, but it is Giteon's own fault.
+		if (refused.ErrorCode == "invalid_grant" || refused.ErrorCode == "unauthorized_client") &&
+			!strings.Contains(refused.ErrorDescription, "client secret") {
+			kind = ErrSignedOut
+		}
+		return Tokens{}, fmt.Errorf("%w: token endpoint: status %d, %s: %s", kind,
 			refused.Response.StatusCode, refused.ErrorCode, refused.ErrorDescription)
 	case err != nil:
-		return Tokens{}, fmt.Errorf("%w: token endpoint: %w", ErrUnavailable, err)
+		return Tokens{}, fmt.Errorf("%w: token endpoint: %w", ErrUnavailable, cause(err))
 	case t.RefreshToken == "" || t.Expiry.IsZero():
 		return Tokens{}, fmt.Errorf("%w: token endpoint: no refresh token or no expiry", ErrUnavailable)
 	}
-	return Tokens{Access: t.AccessToken, Refresh: t.RefreshToken, ExpiresAt: t.Expiry, Consent: consent(t.AccessToken)}, nil
+	var in struct {
+		Consent int64 `json:"gnt"`
+		Counter int64 `json:"cnt"`
+	}
+	if claims(t.RefreshToken, &in) != nil || in.Counter == 0 {
+		in.Consent = 0
+	}
+	return Tokens{Access: t.AccessToken, Refresh: t.RefreshToken, ExpiresAt: t.Expiry, Consent: in.Consent, Counter: in.Counter}, nil
 }
 
-// consent reads from an access token, which is a JWT, which consent it belongs to. Nobody has to check the
-// signature: the token came straight from Forgejo.
-func consent(access string) int64 {
-	var claims struct {
-		Grant int64 `json:"gnt"`
-	}
-	parts := strings.Split(access, ".")
+// claims reads a JWT. Nobody has to check its signature: it came straight from Forgejo.
+func claims(token string, into any) error {
+	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
-		return 0
+		return errors.New("not a JWT")
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil || json.Unmarshal(payload, &claims) != nil {
-		return 0
+	if err != nil {
+		return err
 	}
-	return claims.Grant
+	return json.Unmarshal(payload, into)
+}
+
+// cause leaves out the address from a failed request, because it names a repository.
+func cause(err error) error {
+	var failed *url.Error
+	if errors.As(err, &failed) {
+		return failed.Err
+	}
+	return err
 }
 
 // User is a person's account.
@@ -195,7 +225,7 @@ func (c *Client) get(ctx context.Context, access, path string, query url.Values,
 	req.Header.Set("Authorization", "Bearer "+access)
 	res, err := c.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return nil, fmt.Errorf("%w: %w", ErrUnavailable, cause(err))
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {

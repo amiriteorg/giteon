@@ -13,7 +13,7 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
 - **Request time limit of one hour.** Traefik's default of 60 seconds covers the whole request, body
   included. In the lab it ended a slow LFS upload after 61 seconds with 502 or 504. Long limits help
   slow attackers as well, so one address gets 100 requests at a time for each route (the two names, and the
-  forms to sign in), and then the status 429. On a server, the firewall also stops an address at 200 TCP
+  paths for signing in), and then the status 429. On a server, the firewall also stops an address at 200 TCP
   connections, because a connection without a request can last as long.
 - **HTTP/3 has a weaker limit.** The firewall can't count its connections, because one UDP port can carry any
   number of them, and each costs Traefik about 80 KB. So it limits how fast an address can begin new ones: at most
@@ -23,6 +23,8 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
 - **One address gets at most ten attempts to sign in a minute.** This counts every form that takes a password or a
   code. An address that keeps trying gets one a minute, until it is quiet for a minute. People behind the same address
   share this. Somebody with many addresses can still guess faster, so a second factor matters.
+- **Requests for tokens are limited too**, because the forge spends about 60 ms on each, also on nonsense: 30 at once
+  for one address, then one in ten seconds. Giteon's own go to the forge directly and don't count.
 - **What the limits don't stop:** an attack from many addresses, and somebody who forges packets from another
   address to use up its 200 connections. With HTTP/3 the forger gains little, because clients fall back to TCP.
 - **Public certificates from Let's Encrypt**, only on a server that is open. The authority checks a name by

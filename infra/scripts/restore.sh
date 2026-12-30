@@ -22,7 +22,7 @@ unset GITEON_SECRETS_DIR GITEON_TLS_DIR GITEON_METRICS_DIR GITEON_MONITORING_DIR
 
 KEYS=${GITEON_BACKUP_KEYS_DIR:-$source_state/backup-keys}
 IDENTITY=${GITEON_BACKUP_IDENTITY:-$KEYS/age-identity.txt}
-need docker age jq ssh-keygen
+need docker age jq openssl ssh-keygen
 started=$(date -u +%s)
 
 # 1. Trust nothing in the folder until its signature and checksums hold.
