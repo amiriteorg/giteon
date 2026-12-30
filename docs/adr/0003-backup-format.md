@@ -45,5 +45,5 @@ server's token can't delete or replace a backup, and that a restore works from t
   data. Every file is read twice in that time, once for the hash and once for the copy.
 - The signing key is on the server, so someone who controls it can sign a false backup. Copies in
   storage the server can't change protect the older ones.
-- Not built yet: the copy off the host, a schedule, deleting old generations, WAL archiving, and an alert
-  when a backup is late. Until the first of these exists, losing the machine loses the backups.
+- Not built yet: the copy off the host, a schedule, deleting old generations and WAL archiving. Until the
+  first of these exists, losing the machine loses the backups.

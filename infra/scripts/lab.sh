@@ -14,6 +14,7 @@ usage: lab.sh <command>
   status    show the containers
   logs      follow the logs (add a service name to narrow it down)
   compose   run any other compose command with the lab's settings
+  alert     send the owner a test alert, to see that it arrives
   admin     create a site administrator with a one-time password (add a user name)
   destroy   delete the lab's containers and data volumes (needs --yes)
 USAGE
@@ -43,6 +44,11 @@ init_secrets() {
 init_tls() {
   (umask 077 && mkdir -p "$GITEON_TLS_DIR")
   chmod 700 "$GITEON_TLS_DIR"
+  if [ -s "$GITEON_TLS_DIR/edge.crt" ] &&
+    ! openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -issuer | grep -q 'Giteon lab CA'; then
+    say "keeping $GITEON_TLS_DIR/edge.crt, which was not made here"
+    return
+  fi
   if [ -s "$GITEON_TLS_DIR/edge.crt" ] &&
     openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -checkend $((21 * 86400)) >/dev/null &&
     openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -text | grep -q "DNS:$GIT_HOST"; then
@@ -86,6 +92,7 @@ init_monitoring() {
   {"targets": ["forgejo:2222"], "labels": {"probe": "git-ssh", "__param_module": "ssh"}}
 ]
 JSON
+  chmod 644 "$targets/probes.json.new"
   mv -f "$targets/probes.json.new" "$targets/probes.json"
   for name in webhook_url heartbeat_url; do
     [ -s "$alerting/$name" ] || printf '%s\n' "$NOWHERE" >"$alerting/$name"
@@ -113,6 +120,11 @@ case "$cmd" in
   status) compose ps ;;
   logs) compose logs --follow --tail 100 "$@" ;;
   compose) compose "$@" ;;
+  alert)
+    compose exec --no-TTY alertmanager amtool --alertmanager.url=http://127.0.0.1:9093 alert add TestAlert \
+      severity=critical --annotation='summary="A test, nothing is wrong"'
+    say "sent; it should arrive within a minute"
+    ;;
   admin)
     # Registration is closed, so this is the only way in. Forgejo asks for a new password and a second
     # factor at the first sign-in. Site administrators can override branch protection: people only,

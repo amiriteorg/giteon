@@ -3,6 +3,7 @@
 package lab
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -12,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func itoa(n int) string { return strconv.Itoa(n) }
@@ -140,8 +142,23 @@ func TestCertificateRenewal(t *testing.T) {
 	if fingerprint("git.first.localhost") != first {
 		t.Error("a valid certificate was replaced")
 	}
-	if fingerprint("git.second.localhost") == first {
+	second := fingerprint("git.second.localhost")
+	if second == first {
 		t.Error("the certificate was not replaced for a new name")
+	}
+
+	// One from elsewhere is left alone, even with only ten days left.
+	writeCertificate(t, tls, 10*24*time.Hour)
+	foreign, err := os.ReadFile(filepath.Join(tls, "edge.crt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, env.root, []string{"GITEON_STATE_DIR=" + state}, filepath.Join(env.root, "infra/scripts/lab.sh"), "init")
+	if must(t, out, err); !strings.Contains(out, "was not made here") {
+		t.Errorf("no word about the certificate from elsewhere: %s", out)
+	}
+	if now, err := os.ReadFile(filepath.Join(tls, "edge.crt")); err != nil || !bytes.Equal(now, foreign) {
+		t.Errorf("a certificate from elsewhere was replaced (%v)", err)
 	}
 }
 

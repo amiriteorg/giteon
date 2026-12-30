@@ -41,6 +41,7 @@ services:
       - --config.file=/etc/alertmanager/alertmanager.yml
       - --storage.path=/alertmanager
       - --cluster.listen-address=
+      - --enable-feature=receiver-name-in-metrics # tells a failed alert from a failed heartbeat
     tmpfs: ["/alertmanager:uid=65534,gid=65534,mode=0700,size=16m"]
     volumes:
       - ../config/alertmanager:/etc/alertmanager:ro

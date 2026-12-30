@@ -14,38 +14,44 @@ groups:
         labels: { severity: warning }
         annotations: { summary: "HTTP/3 does not work, so clients fall back to HTTP/2" }
 
-      # The window is short so that the pause of a backup is forgotten before the alert would start.
+      # A pause of up to two minutes, as for a backup, has left the window before the alert would start.
       - alert: ErrorRateHigh
         expr: |
           sum by (service) (rate(traefik_service_requests_total{code=~"5.."}[2m]))
             / sum by (service) (rate(traefik_service_requests_total[2m])) > 0.05
           and sum by (service) (increase(traefik_service_requests_total{code=~"5.."}[2m])) >= 5
-        for: 3m
+        for: 4m
         labels: { severity: critical }
         annotations: { summary: "{{ $value | humanizePercentage }} of the requests to {{ $labels.service }} fail" }
 
-      # One disk is often mounted in several places.
+      # Space, or the number of files, which Git can use up first. One disk is often mounted in several places.
       - alert: DiskFilling
-        expr: max by (device) (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.7
+        expr: |
+          max by (device) (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.7
+          or max by (device) (1 - node_filesystem_files_free / node_filesystem_files) > 0.7
         for: 1m
         labels: { severity: warning }
         annotations: { summary: "{{ $labels.device }} is {{ $value | humanizePercentage }} full" }
 
       - alert: DiskAlmostFull
-        expr: max by (device) (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.8
+        expr: |
+          max by (device) (1 - node_filesystem_avail_bytes / node_filesystem_size_bytes) > 0.8
+          or max by (device) (1 - node_filesystem_files_free / node_filesystem_files) > 0.8
         for: 1m
         labels: { severity: critical }
         annotations: { summary: "{{ $labels.device }} is {{ $value | humanizePercentage }} full" }
 
+      # Once it has expired, the probe can't read the date any more.
       - alert: CertificateExpiring
-        expr: min by (probe) (probe_ssl_earliest_cert_expiry) - time() < 14 * 86400
+        expr: min by (probe) (last_over_time(probe_ssl_earliest_cert_expiry[1d])) - time() < 14 * 86400
         labels: { severity: critical }
         annotations: { summary: "The certificate that {{ $labels.probe }} sees expires in {{ $value | humanizeDuration }}" }
 
+      # The hour bridges a gap in the data, which is not a late backup.
       - alert: BackupLate
         expr: |
-          time() - max(giteon_backup_data_as_of_timestamp_seconds) > 26 * 3600
-          or absent(giteon_backup_data_as_of_timestamp_seconds)
+          time() - max by (project) (last_over_time(giteon_backup_data_as_of_timestamp_seconds[1h])) > 26 * 3600
+          or absent_over_time(giteon_backup_data_as_of_timestamp_seconds[1h])
         labels: { severity: critical }
         annotations: { summary: "There is no backup from the last 26 hours" }
 
@@ -55,13 +61,13 @@ groups:
         annotations: { summary: "The last backup run failed" }
 
       - alert: NotReporting
-        expr: up == 0
+        expr: up == 0 or absent(up{job="probe"})
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "No data from {{ $labels.job }}, so its alerts are blind" }
 
-      # Always on. Whoever receives it can tell that alerts still get through.
+      # On as long as alerts get through. Whoever receives it raises the alarm when it stops.
       - alert: Watchdog
-        expr: vector(1)
+        expr: vector(1) unless on () sum(increase(alertmanager_notifications_failed_total{receiver_name="owner"}[10m])) > 0
         labels: { severity: none }
         annotations: { summary: "Alerting works" }

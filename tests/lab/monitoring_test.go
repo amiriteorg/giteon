@@ -69,8 +69,20 @@ func query(t *testing.T, project, expr string) []sample {
 // alert, and nothing private is collected.
 func TestMonitoring(t *testing.T) {
 	started := time.Now().Unix()
-	state := filepath.Join(filepath.Dir(filepath.Dir(env.caFile)), "test-"+randomHex(4))
+	lab := filepath.Dir(filepath.Dir(env.caFile))
+	state := filepath.Join(lab, "test-"+randomHex(4))
 	t.Cleanup(func() { _ = os.RemoveAll(state) })
+	// This backup is deleted again, so afterwards the lab must not claim to have it.
+	for _, name := range []string{"last-run", "last-success"} {
+		file := filepath.Join(lab, "metrics/backup-"+env.project+"-"+name+".prom")
+		before, err := os.ReadFile(file)
+		t.Cleanup(func() {
+			_ = os.Remove(file)
+			if err == nil {
+				_ = os.WriteFile(file, before, 0o644)
+			}
+		})
+	}
 	for _, args := range [][]string{{"keys"}, {}} {
 		out, err := run(t, env.root, []string{"GITEON_BACKUP_DIR=" + state}, filepath.Join(env.root, "infra/scripts/backup.sh"), args...)
 		must(t, out, err)
@@ -101,16 +113,17 @@ func TestMonitoring(t *testing.T) {
 	t.Run("no alert", func(t *testing.T) {
 		var got []string
 		// Not a plain lookup, which would show alerts from before a restart for another five minutes.
-		waitUpTo(t, 90*time.Second, "alerts to settle", func() bool {
+		for range 9 {
 			got = nil
-			for _, s := range query(t, env.project, `last_over_time(ALERTS{alertstate="firing"}[1m])`) {
+			for _, s := range query(t, env.project, `last_over_time(ALERTS{alertstate="firing", alertname!="Watchdog"}[1m])`) {
 				got = append(got, s.labels["alertname"])
 			}
-			return len(got) == 1
-		})
-		if got[0] != "Watchdog" {
-			t.Errorf("active: %v", got)
+			if len(got) == 0 {
+				return
+			}
+			time.Sleep(10 * time.Second)
 		}
+		t.Errorf("active: %v", got)
 	})
 
 	t.Run("nothing private is collected", func(t *testing.T) {
@@ -335,6 +348,17 @@ func TestAlertsArrive(t *testing.T) {
 	if must(t, out, err); strings.Contains(out, token) {
 		t.Error("Alertmanager's log contains the receiver's address")
 	}
+
+	// An address that no longer works is noticed too: the heartbeat stops. The alert is the runbook's test alert.
+	watchdog := func() int {
+		return len(query(t, project, `last_over_time(ALERTS{alertname="Watchdog", alertstate="firing"}[30s])`))
+	}
+	if watchdog() != 1 {
+		t.Fatal("control: the watchdog is not active although every alert was delivered")
+	}
+	write(t, filepath.Join(state, "monitoring/alerting/webhook_url"), "http://sink:9000/gone\n")
+	lab("alert")
+	waitUpTo(t, 3*time.Minute, "the heartbeat to stop", func() bool { return watchdog() == 0 })
 }
 
 func write(t *testing.T, file, content string) {
