@@ -7,28 +7,35 @@ import "io"
 // Giteon doesn't use those. Names of refs and people are shorter.
 type shortened struct {
 	from    io.Reader
-	inside  bool // a string
-	length  int  // of that string so far
-	escaped int  // so many bytes still belong to an escape sequence, or -1 if the next one says how many
-	leave   bool // the rest of that string
+	buffer  [32 << 10]byte // its own, because json and io.ReadAll sometimes ask for a single byte
+	kept    []byte         // what nobody has read yet
+	err     error          // comes after that
+	inside  bool           // a string
+	length  int            // of that string so far
+	escaped int            // so many bytes still belong to an escape sequence, or -1 if the next one says how many
+	leave   bool           // the rest of that string
 }
 
-const longest = 16 << 10
+// A path on Linux has at most 4,096 bytes, and JSON needs up to six for each.
+const longest = 32 << 10
 
 func (s *shortened) Read(b []byte) (int, error) {
-	for {
-		n, err := s.from.Read(b)
-		kept := 0
-		for _, c := range b[:n] {
+	for len(s.kept) == 0 {
+		if s.err != nil {
+			return 0, s.err
+		}
+		var n int
+		n, s.err = s.from.Read(s.buffer[:])
+		s.kept = s.buffer[:0]
+		for _, c := range s.buffer[:n] {
 			if s.keep(c) {
-				b[kept] = c
-				kept++
+				s.kept = append(s.kept, c)
 			}
 		}
-		if kept > 0 || err != nil || len(b) == 0 {
-			return kept, err
-		}
 	}
+	n := copy(b, s.kept)
+	s.kept = s.kept[n:]
+	return n, nil
 }
 
 func (s *shortened) keep(c byte) bool {

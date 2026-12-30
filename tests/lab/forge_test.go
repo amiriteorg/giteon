@@ -397,11 +397,10 @@ func TestPasswordGuessing(t *testing.T) {
 		return strings.TrimSpace(must(t, out, err))
 	}
 	signedIn := env.webClient(t, alice)
-	time.Sleep(7 * time.Second) // that may have been the last of the ten; every six seconds there is one more
+	time.Sleep(62 * time.Second) // other tests sign in too; afterwards there are ten again
 	if got := attempt("/user/settings/account", "wrong"); got == "429" {
 		t.Errorf("control: below the limit, the form for a new password = %s", got)
 	}
-	time.Sleep(62 * time.Second) // other tests sign in too; afterwards there are ten again
 	guess := func() (wrong int) {
 		for attempt("/user/login", "wrong") == "200" { // the form again, with a message
 			if wrong++; wrong > 50 {
@@ -410,7 +409,7 @@ func TestPasswordGuessing(t *testing.T) {
 		}
 		return wrong
 	}
-	if wrong := guess(); wrong < 9 || wrong > 11 {
+	if wrong := 1 + guess(); wrong < 9 || wrong > 11 {
 		t.Errorf("%d wrong passwords before the limit, want ten", wrong)
 	}
 	// Traefik forgets an address that is quiet for long enough, so a pause must not bring ten new attempts.

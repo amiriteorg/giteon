@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -263,18 +264,19 @@ func (f *fakeForge) authorize(t *testing.T, user int64, location string) string 
 	return q.Get("redirect_uri") + "?" + url.Values{"code": {c}, "state": {q.Get("state")}}.Encode()
 }
 
-var many = json.RawMessage(`["` + strings.Repeat(strings.Repeat("a", 10_000)+`","`, 900) + `"]`)
-
-// tooMuch is more than Giteon reads, although each text in it is short.
-func tooMuch(really bool) json.RawMessage {
+// tooMuch is more than people can read, and more than Giteon after readLess, although each text in it is short.
+func tooMuch(really bool) string {
 	if really {
-		return many
+		return "too much"
 	}
-	return json.RawMessage("[]")
+	return ""
 }
 
+var many = []byte(`["` + strings.Repeat(strings.Repeat("a", 10_000)+`","`, 220) + `"]`)
+
 func answer(w http.ResponseWriter, status int, body any) {
+	raw, _ := json.Marshal(body)
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	_, _ = w.Write(bytes.ReplaceAll(raw, []byte(`"too much"`), many)) // much faster than having json write it
 }

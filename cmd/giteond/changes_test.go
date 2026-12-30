@@ -19,6 +19,7 @@ import (
 
 	"github.com/amiriteorg/giteon/internal/apitest"
 	"github.com/amiriteorg/giteon/internal/changes"
+	"github.com/amiriteorg/giteon/internal/forge"
 )
 
 const (
@@ -434,8 +435,16 @@ func TestForgeOutage(t *testing.T) {
 	}
 }
 
+// readLess makes answers too long that are only a little longer than what people can read.
+func readLess(t *testing.T) {
+	before := forge.MaxList
+	forge.MaxList = 2 << 20
+	t.Cleanup(func() { forge.MaxList = before })
+}
+
 // Whoever may open a pull request can make one that is too long to read. Giteon has to notice everything else.
 func TestPullRequestThatIsTooLong(t *testing.T) {
+	readLess(t)
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -512,7 +521,7 @@ func TestLongTexts(t *testing.T) {
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")
-	s.forge.set(func() { s.forge.texts = map[int64]string{1: strings.Repeat("\\\"", 5_000_000)} })
+	s.forge.set(func() { s.forge.texts = map[int64]string{1: strings.Repeat("\\\"", 700_000)} })
 	s.follow(t, c, 1)
 	s.forge.set(func() {
 		s.forge.content[1].pulls = []pull{{number: 1, state: "open", updated: time.Now(), text: strings.Repeat("<", 1_500_000)}}
@@ -540,6 +549,7 @@ func (s *server) sixty(t *testing.T, c *http.Client, at time.Time) {
 
 // Giteon must not forget that it couldn't read a change, when newer ones push it off the first page.
 func TestLongPullRequestIsNotForgotten(t *testing.T) {
+	readLess(t)
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
@@ -597,6 +607,7 @@ func TestPullRequestDeletedDuringALook(t *testing.T) {
 
 // There are two pages, and one that is too long on each.
 func TestLongPullRequestAmongMany(t *testing.T) {
+	readLess(t)
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")

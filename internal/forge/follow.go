@@ -72,7 +72,7 @@ func (c *Client) PullRequests(ctx context.Context, access string, r Repository, 
 	const limit = 50
 	query := url.Values{"state": {"all"}, "sort": {"recentupdate"}}
 	for page := 1; ; page++ {
-		list, more, count, err := readPage[PullRequest](ctx, c, access, "repos/"+r.FullName+"/pulls", query, page, limit, maxList)
+		list, more, count, err := readPage[PullRequest](ctx, c, access, "repos/"+r.FullName+"/pulls", query, page, limit, MaxList)
 		if err != nil {
 			return nil, 0, 0, err
 		}

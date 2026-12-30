@@ -25,6 +25,35 @@ func (b *busy) Read(into []byte) (int, error) {
 	return n, err
 }
 
+// counted counts how often somebody reads.
+type counted struct {
+	io.Reader
+	times int
+}
+
+func (c *counted) Read(into []byte) (int, error) {
+	c.times++
+	return c.Reader.Read(into)
+}
+
+// However little somebody asks for, a long text must not be read byte by byte.
+func TestShortenedIsFast(t *testing.T) {
+	from := &counted{Reader: strings.NewReader(`"` + strings.Repeat("a", 1<<20) + `"`)}
+	short, err := io.ReadAll(iotest.OneByteReader(&shortened{from: from}))
+	if err != nil || len(short) != longest+2 || from.times > 40 {
+		t.Errorf("%d bytes are left after %d reads, %v", len(short), from.times, err)
+	}
+}
+
+func TestLongNames(t *testing.T) {
+	name := strings.Repeat("<", 4096)
+	raw, _ := json.Marshal(name)
+	var got string
+	if err := json.NewDecoder(&shortened{from: bytes.NewReader(raw)}).Decode(&got); err != nil || got != name {
+		t.Errorf("a name of 4,096 bytes has %d, %v", len(got), err)
+	}
+}
+
 // Whatever is short stays as it is, and long texts lose only their end.
 func TestShortened(t *testing.T) {
 	texts := []string{"", "a", `"`, `\`, `\\"`, "é", "€", "😀", "<", "\n", "\u2028", "\x00", `\u0022`, "a\\", "\ufffd"}
