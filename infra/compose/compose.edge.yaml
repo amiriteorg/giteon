@@ -1,6 +1,18 @@
 # Standalone edge: HTTP/3, HTTP/2 and HTTP/1.1 on one port number.
 # Leave this file out when another ingress owns ports 80 and 443 on the address.
 services:
+  # A new volume belongs to root, and Traefik does not run as root.
+  edge-volume:
+    image: ${TRAEFIK_IMAGE:?}
+    user: "0:0"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt: ["no-new-privileges:true"]
+    network_mode: none
+    entrypoint: [chown, "65532:65532", /certificates]
+    volumes: ["edge-certificates:/certificates"]
+
   traefik:
     image: ${TRAEFIK_IMAGE:?}
     restart: unless-stopped
@@ -13,6 +25,7 @@ services:
     depends_on:
       forgejo: { condition: service_healthy }
       giteond: { condition: service_healthy }
+      edge-volume: { condition: service_completed_successfully }
     command:
       - --global.checknewversion=false
       - --global.sendanonymoususage=false
@@ -34,6 +47,13 @@ services:
       # LFS uploads on slow links.
       - --entrypoints.websecure.transport.respondingtimeouts.readtimeout=${EDGE_READ_TIMEOUT:-3600s}
       - --entrypoints.websecure.transport.respondingtimeouts.idletimeout=180s
+      # Used by the routes only with EDGE_CERT_RESOLVER=public. The authority checks a name by connecting to
+      # port 443, so there is no DNS password on this host.
+      - --certificatesresolvers.public.acme.tlschallenge=true
+      - --certificatesresolvers.public.acme.storage=/certificates/acme.json
+      - --certificatesresolvers.public.acme.keytype=EC256
+      - --certificatesresolvers.public.acme.caserver=${ACME_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      - --certificatesresolvers.public.acme.profile=${ACME_PROFILE:-}
       - --entrypoints.internal.address=:8082
       - --ping=true
       - --ping.entrypoint=internal
@@ -58,9 +78,12 @@ services:
     environment:
       GITEON_HOST: ${GITEON_HOST:?}
       GIT_HOST: ${GIT_HOST:?}
+      EDGE_CERT_RESOLVER: ${EDGE_CERT_RESOLVER:-}
+      EDGE_REQUESTS_PER_CLIENT: ${EDGE_REQUESTS_PER_CLIENT:-100}
     secrets: [edge_tls_cert, edge_tls_key]
     volumes:
       - ../config/traefik:/etc/traefik/dynamic:ro
+      - edge-certificates:/certificates
     networks:
       edge:
         ipv4_address: ${EDGE_PROXY_IP:?}
@@ -76,6 +99,10 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+
+volumes:
+  # The private keys of public certificates. Not in the backup, because new ones are free.
+  edge-certificates:
 
 secrets:
   edge_tls_cert: { file: "${GITEON_TLS_DIR:?}/edge.crt" }

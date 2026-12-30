@@ -1,0 +1,22 @@
+# TestPublicCertificate: the edge without the services behind it, and a certificate authority with its DNS server.
+services:
+  traefik:
+    environment:
+      LEGO_CA_CERTIFICATES: /pebble/pebble.minica.pem
+    volumes: ["pebble-certificates:/pebble:ro"]
+  pebble:
+    image: ${PEBBLE_IMAGE:?}
+    command: [-config, /pebble.json, -dnsserver, "dns:8053"]
+    environment: { PEBBLE_VA_NOSLEEP: "1", PEBBLE_WFE_NONCEREJECT: "0" }
+    volumes:
+      - ../../tests/lab/pebble.json:/pebble.json:ro
+      - pebble-certificates:/test/certs # Docker fills it from the image
+    networks: [edge]
+  # Every name leads to the edge.
+  dns:
+    image: ${PEBBLE_DNS_IMAGE:?}
+    command: [-defaultIPv4, "${EDGE_PROXY_IP:?}", -defaultIPv6, ""]
+    networks: [edge]
+
+volumes:
+  pebble-certificates:

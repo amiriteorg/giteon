@@ -12,7 +12,12 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
   second server that does accept early data to show the test would notice.
 - **Request time limit of one hour.** Traefik's default of 60 seconds covers the whole request, body
   included. In the lab it ended a slow LFS upload after 61 seconds with 502 or 504. Long limits help
-  slow attackers as well, so a public edge also needs a limit on connections per client.
+  slow attackers as well, so one address gets 100 requests at a time for each of the two names, and then the
+  status 429. On a server, the firewall also stops an address at 200 connections, because a connection
+  without a request can last as long. Neither helps against an attack from many addresses.
+- **Public certificates from Let's Encrypt**, only on a server that is open. The authority checks a name by
+  connecting to port 443, so there is no DNS password on the server. Traefik asks when it starts, and again 30
+  days before a certificate ends. If the first request fails, it doesn't ask again until it is restarted.
 - **TLS 1.2 and later**, certificates only for known names, no HSTS until the domain is settled.
 - **Lookalike headers are dropped**, such as `X_Forwarded_For`.
 - **The access log has protocol, status and timing only.** Paths name private repositories. Forgejo's own
@@ -22,8 +27,8 @@ is plain HTTP on a private network. Git uses HTTP/2, HTTP/1.1 or SSH, because Gi
 ## Notes for a real host
 
 - Don't publish an IPv6 address before UDP and TCP 443 answer on it. In the lab, Chrome tried IPv6
-  first for QUIC and did not fall back to IPv4.
-- Raise `net.core.rmem_max` and `wmem_max` as quic-go recommends. The preflight records them.
+  first for QUIC and did not fall back to IPv4. The firewall counts and opens IPv4 only, so it needs a change too.
+- Raise `net.core.rmem_max` and `wmem_max` as quic-go recommends. The server playbook does.
 - Open UDP 443 at the provider and on the host, then check with `curl --http3-only`. An `Alt-Svc`
   header proves nothing.
 

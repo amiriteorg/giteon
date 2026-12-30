@@ -1,17 +1,18 @@
+{{ $resolver := env "EDGE_CERT_RESOLVER" }}
 http:
   routers:
     giteon:
       rule: Host(`{{ env "GITEON_HOST" }}`)
       entryPoints: [websecure]
       service: giteond
-      middlewares: [baseline-headers]
-      tls: {}
+      middlewares: [per-client, baseline-headers]
+      tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
     git:
       rule: Host(`{{ env "GIT_HOST" }}`)
       entryPoints: [websecure]
       service: forgejo
-      middlewares: [baseline-headers]
-      tls: {}
+      middlewares: [per-client, baseline-headers]
+      tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
   services:
     giteond:
       loadBalancer:
@@ -20,6 +21,12 @@ http:
       loadBalancer:
         servers: [{ url: "http://forgejo:3000" }]
   middlewares:
+    # Requests at the same time from one address, because a request may take an hour. IPv6 gives a client a
+    # whole /64. More get the status 429.
+    per-client:
+      inFlightReq:
+        amount: {{ env "EDGE_REQUESTS_PER_CLIENT" }}
+        sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
     baseline-headers:
       headers:
         contentTypeNosniff: true
@@ -31,6 +38,9 @@ tls:
     default:
       minVersion: VersionTLS12
       sniStrict: true
+{{ if not $resolver }}
+  # With a resolver, Traefik would take this one as a reason not to ask for another.
   certificates:
     - certFile: /run/secrets/edge_tls_cert
       keyFile: /run/secrets/edge_tls_key
+{{ end }}
