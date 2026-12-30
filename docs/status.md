@@ -5,9 +5,9 @@ tried on a real Debian 13 server that is closed to the internet. Nothing is publ
 access, transport and backup code twice. The first review found 11 defects, the second 6 in the fixes. For the
 monitoring, and for backups that are interrupted, the reviews found 13 and 8, and one of the server playbook and
 the email alerts found 9. One of the copies off the server found 10. For the public edge, the first found 7, and
-a second one of the fixes found nothing that had to change in them. All are fixed, except for what the ADRs list
-as limits. The last fixes to the other parts have tests but no further review. No person has reviewed anything
-yet, and the [docket](docket.md) requires that for every package.
+a second one of the fixes found nothing that had to change in them. One of the limit on signing in found 5. All
+are fixed, except for what the ADRs list as limits. The last fixes to the other parts have tests but no further
+review. No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
 | Package | State | What proves it |
 |---|---|---|

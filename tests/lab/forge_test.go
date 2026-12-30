@@ -370,8 +370,8 @@ func TestRegistrationIsClosed(t *testing.T) {
 	}
 }
 
-// GIT-011: guessing passwords is slow. Only the web forms take one, and from one address only ten at once, and then
-// ten a minute. Nothing else that this address does is slowed down, and neither is anybody else.
+// GIT-011: guessing passwords is slow. Only the web forms take one, and from one address only ten in a minute.
+// Nothing else that this address does is slowed down, and neither is anybody else.
 func TestPasswordGuessing(t *testing.T) {
 	alice := env.newUser(t, "alice")
 	repo, _ := env.newRepo(t, alice, "guarded")
@@ -396,21 +396,30 @@ func TestPasswordGuessing(t *testing.T) {
 			"-d", "user_name="+alice.name, "-d", "password="+password, env.url(env.gitHost)+path)
 		return strings.TrimSpace(must(t, out, err))
 	}
-	// Other tests sign in too.
-	waitUpTo(t, 90*time.Second, "control: the right password", func() bool { return attempt("/user/login", alice.password) == "303 /" })
-	time.Sleep(time.Minute) // until there are ten again
-	wrong := 0
-	for attempt("/user/login", "wrong") == "200" { // the form again, with a message
-		if wrong++; wrong > 50 {
-			t.Fatal("fifty wrong passwords in a row, and no end")
-		}
+	signedIn := env.webClient(t, alice)
+	if got := attempt("/user/settings/account", "wrong"); got == "429" {
+		t.Errorf("control: below the limit, the form for a new password = %s", got)
 	}
-	if wrong < 9 || wrong > 12 {
-		t.Errorf("%d wrong passwords before the limit, want about ten", wrong)
+	time.Sleep(62 * time.Second) // other tests sign in too; afterwards there are ten again
+	guess := func() (wrong int) {
+		for attempt("/user/login", "wrong") == "200" { // the form again, with a message
+			if wrong++; wrong > 50 {
+				t.Fatal("fifty wrong passwords in a row, and no end")
+			}
+		}
+		return wrong
+	}
+	if wrong := guess(); wrong < 9 || wrong > 11 {
+		t.Errorf("%d wrong passwords before the limit, want ten", wrong)
+	}
+	// Traefik forgets an address that is quiet for long enough, so a pause must not bring ten new attempts.
+	time.Sleep(8 * time.Second)
+	if wrong := guess(); wrong > 1 {
+		t.Errorf("after a pause of 8 seconds, %d more wrong passwords", wrong)
 	}
 	// All these lead to the form.
 	for _, path := range []string{"/user/login", "//user/login", "/user//login", "/user/login/", "/user/./login", "/user/%6Cogin", "/%75ser/login",
-		"/user/two_factor", "/user/two_factor/scratch", "/user/webauthn/assertion", "/user/activate", "/user/recover_account", "/user/link_account_signin"} {
+		"/user/settings/account", "/user/two_factor", "/user/two_factor/scratch", "/user/webauthn/assertion", "/user/activate", "/user/recover_account", "/user/link_account_signin"} {
 		if got := attempt(path, alice.password); got != "429" {
 			t.Errorf("beyond the limit, POST %s = %s", path, got)
 		}
@@ -425,10 +434,38 @@ func TestPasswordGuessing(t *testing.T) {
 		t.Errorf("the page itself = %d", status)
 	}
 	env.api(t, alice, "GET", "/user", nil, http.StatusOK, nil)
+	settings := func() int {
+		t.Helper()
+		res, err := signedIn.Get(env.url(env.gitHost) + "/user/settings")
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		return res.StatusCode
+	}
+	if got := settings(); got != http.StatusOK {
+		t.Errorf("control: a page for somebody who is signed in = %d", got)
+	}
+	for _, path := range []string{"/user/settings", "/user/logout"} { // saves the profile, and signs out
+		res, err := signedIn.PostForm(env.url(env.gitHost)+path, url.Values{"name": {alice.name}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		if res.StatusCode == http.StatusTooManyRequests {
+			t.Errorf("POST %s counts as an attempt to sign in", path)
+		}
+	}
+	if got := settings(); got != http.StatusSeeOther {
+		t.Errorf("after signing out, the same page = %d", got)
+	}
 	if got := attempt("/user/login", alice.password); got != "429" {
 		t.Errorf("control: this address is still over the limit, but gets %s", got)
 	}
-	waitFor(t, "the end of the limit", func() bool { return attempt("/user/login", alice.password) == "303 /" })
+	time.Sleep(62 * time.Second)
+	if got := attempt("/user/login", alice.password); got != "303 /" {
+		t.Errorf("a minute later, the right password = %s", got)
+	}
 }
 
 // GIT-014: Forgejo shares a network with the monitoring, so it must refuse to call it for a user's webhook.

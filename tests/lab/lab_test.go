@@ -334,13 +334,19 @@ func (l *lab) webClient(t *testing.T, u *user) *http.Client {
 	c := l.client()
 	c.Jar, _ = cookiejar.New(nil)
 	form := url.Values{"user_name": {u.name}, "password": {u.password}}
-	res, err := c.PostForm(l.url(l.gitHost)+"/user/login", form)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res.Body.Close()
-	if res.StatusCode != http.StatusSeeOther {
-		t.Fatalf("sign-in as %s = %d", u.name, res.StatusCode)
+	status := 0
+	// All tests share an address, and the edge allows it ten attempts in a minute.
+	waitUpTo(t, 75*time.Second, "a chance to sign in", func() bool {
+		res, err := c.PostForm(l.url(l.gitHost)+"/user/login", form)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res.Body.Close()
+		status = res.StatusCode
+		return status != http.StatusTooManyRequests
+	})
+	if status != http.StatusSeeOther {
+		t.Fatalf("sign-in as %s = %d", u.name, status)
 	}
 	return c
 }
