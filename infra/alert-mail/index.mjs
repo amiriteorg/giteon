@@ -4,6 +4,7 @@ import { alertMail, authorized, beat, checkSilence, mime } from './lib.mjs'
 
 async function send(env, mail) {
   await env.MAIL.send(new EmailMessage(env.FROM, env.TO, mime(env.FROM, env.TO, mail, new Date())))
+  console.log(`sent: ${mail.subject}`)
 }
 
 /** One per source. Its alarm goes off when the source has been silent for too long. */

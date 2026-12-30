@@ -1,6 +1,6 @@
 # ADR 0005: Monitoring
 
-**2026-12-30. Accepted for the lab.** Work package GIT-014.
+**2026-12-30. Accepted.** Work package GIT-014.
 
 ## Decision
 
@@ -15,17 +15,21 @@ machine. The rules are in `infra/config/prometheus/alerts.yml`, and the
 - **A backup's pause raises nothing** as long as it is shorter than two minutes. A longer one looks like an
   outage, and then backups have to change.
 - **Silence is an alarm.** One alert is always active and calls an address every few minutes. It also stops
-  for 20 minutes when another alert could not be delivered. A service outside this machine has to notice the silence.
+  for 20 minutes when another alert could not be delivered. A service outside this machine notices the silence.
+- **Email, from a Cloudflare Worker** (`infra/alert-mail`). It turns alerts into email and writes when it has heard
+  nothing for 15 minutes, then once a day. It runs on neither server, so it notices when either is down. The
+  machine that checks from outside has a key of its own, which can't send alerts.
 - **Only Grafana has a port,** on an address that is never public. It keeps nothing: the dashboard comes
   from this repository.
 - **No private data.** The metrics have service names, status codes and times, but no paths, users or
-  repositories. The addresses that alerts go to contain tokens, so they are files, not settings, and
-  Alertmanager leaves them out of its log.
+  repositories. The key for the Worker and its address are files, not settings, and Alertmanager leaves them
+  out of its log.
 - **Restored copies are not monitored.** Their alerts would look like those of the real instance.
 
 ## Limits
 
-- Where alerts go is not decided. Until the two addresses are set, `lab.sh up` warns that nothing is sent.
+- Until the two addresses are set, `lab.sh up` warns that nothing is sent.
+- If the Worker or email itself fails, nobody hears of it. Run `lab.sh alert` now and then.
 - Alerts are sent from the machine they are about. If it is down, only the missing heartbeat or
   `giteon-probe` tells.
 - Prometheus and the program that makes the checks share a network with Forgejo, which can therefore reach

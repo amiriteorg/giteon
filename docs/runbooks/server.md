@@ -1,0 +1,54 @@
+# A server
+
+[ADR 0000](../adr/0000-architecture-trust-hosting.md) says what the server needs first. The playbook is
+written for Debian 13. It installs everything **closed to the internet**: ports are published on a private
+address only, and a firewall rule drops what comes from outside, whatever a container publishes.
+
+Every run needs the owner's approval, and so does opening the ports.
+
+## Prepare, on your own machine
+
+1. Make a private folder outside the repository:
+
+   | File | Content |
+   |---|---|
+   | `backup-keys/` | Made with `GITEON_BACKUP_KEYS_DIR=<folder>/backup-keys infra/scripts/backup.sh keys` |
+   | `alerting/webhook_url`, `heartbeat_url`, `key` | See [Alerts](alerts.md) |
+
+2. Debian 13 has age 1.2, which can't use the keys that age 1.4 makes by default. Make a classic one instead
+   with `age-keygen -pq=false`, and `recipients.txt` from it with `age-keygen -y`.
+3. **Keep a second copy of `backup-keys/age-identity.txt`,** in a password manager for example. Without it no
+   backup can be opened. The playbook never copies it to the server.
+4. Copy `infra/ansible/inventory.example.yml` to `inventory.yml` and fill it in.
+
+## Install or update
+
+```sh
+ansible-playbook -i infra/ansible/inventory.yml --ask-become-pass infra/ansible/playbooks/server.yml \
+  -e giteon_version=<full commit>
+```
+
+Take a backup before an update: Forgejo can't go back to an older version. Afterwards, check from a machine
+outside the private network that the public address answers on none of these ports.
+
+On the server, `giteon <script>` runs a script from `infra/scripts` with the server's settings:
+
+```sh
+giteon lab status
+giteon lab alert              # a test alert, by email
+giteon lab admin yourname     # prints a one-time password; people only
+systemctl start giteon-backup # also runs every day at 03:30
+```
+
+Settings are in `/etc/giteon/giteon.env`. Data, secrets and backups are in `/var/lib/giteon`, which only root
+can open.
+
+## Limits
+
+- The certificate comes from a private authority until the domain points here. It lasts 60 days, and only a run
+  of the playbook, or `giteon lab up`, replaces it. An alert comes 14 days before it ends.
+- Backups stay on the server and are never deleted ([ADR 0003](../adr/0003-backup-format.md)).
+- Debian's updates install themselves, Docker's don't: `apt upgrade` does that. A new major version of Docker
+  restarts the containers.
+- HTTP/3 doesn't work through Tailscale, because Traefik's first packets are larger than its limit of 1280 bytes.
+  Clients fall back to HTTP/2.

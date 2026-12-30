@@ -61,6 +61,7 @@ If Hostile runs on C as well, one edge serves both on one address, and Giteon le
 
 ## Still needed from the owner
 
-- Approval to install Giteon on server C.
-- The address that receives alerts, and a heartbeat service ([ADR 0005](0005-monitoring.md)).
+- Approval to open server C to the internet and to point the domain at it. Giteon was installed there on
+  2026-12-30, with the owner's approval, for a private network only.
+- A machine that checks from outside ([ADR 0005](0005-monitoring.md)).
 - A storage bucket for backups ([ADR 0003](0003-backup-format.md)).
