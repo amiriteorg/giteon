@@ -169,7 +169,8 @@ tests:
     input_series:
       - { series: 'giteon_backup_last_run_success{project="p"}', values: "1x4 0x4" }
     alert_rule_test:
-      - eval_time: 0m
+      - { eval_time: 45s, alertname: BackupLate }
+      - eval_time: 1m
         alertname: BackupLate
         exp_alerts: [{ exp_labels: { severity: critical }, exp_annotations: { summary: There is no backup from the last 26 hours } }]
       - { eval_time: 1m, alertname: BackupFailed }

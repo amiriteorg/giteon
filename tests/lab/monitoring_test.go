@@ -331,7 +331,10 @@ func TestAlertsArrive(t *testing.T) {
 		"ErrorRateHigh forgejo@file firing", "ErrorRateHigh giteond@file firing",
 		"ServiceDown forge firing", "ServiceDown git-ssh firing", "ServiceDown giteond firing",
 	}
-	waitUpTo(t, 10*time.Minute, "the alerts", func() bool { return len(received()["/alerts/"+token]) >= len(want) })
+	waitUpTo(t, 10*time.Minute, "the alerts", func() bool {
+		got := received()["/alerts/"+token]
+		return !slices.ContainsFunc(want, func(name string) bool { return !got[name] })
+	})
 	// These two are active as well, but the owner hears only about their causes. Wait until they would have arrived.
 	waitUpTo(t, 5*time.Minute, "the alerts that say nothing new", func() bool {
 		return len(query(t, project, `ALERTS{alertname=~"DiskFilling|Http3Down", alertstate="firing"}`)) == 2

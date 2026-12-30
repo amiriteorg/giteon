@@ -47,11 +47,13 @@ groups:
         labels: { severity: critical }
         annotations: { summary: "The certificate that {{ $labels.probe }} sees expires in {{ $value | humanizeDuration }}" }
 
-      # The hour bridges a gap in the data, which is not a late backup.
+      # The hour bridges a gap in the data, which is not a late backup. The minute is for the very first start,
+      # when nothing has been read yet.
       - alert: BackupLate
         expr: |
           time() - max by (project) (last_over_time(giteon_backup_data_as_of_timestamp_seconds[1h])) > 26 * 3600
           or absent_over_time(giteon_backup_data_as_of_timestamp_seconds[1h])
+        for: 1m
         labels: { severity: critical }
         annotations: { summary: "There is no backup from the last 26 hours" }
 
