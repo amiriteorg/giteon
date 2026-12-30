@@ -25,10 +25,13 @@ comes with GIT-029, when Giteon has somebody to send messages to.
   the API says `stuck`, with the reason. It forgets a repository that hasn't been shared with it for 30 days. A look
   during which giteond died is a failure too, and a message doesn't shorten the pause after it. Only an administrator
   of the repository can, by following it again.
-- **A pull request that can't be read hides neither the others nor the branches.** Anybody who may read a public
-  repository can open one with a text as long as they like. If a page of the list is too long, Giteon reads it again
-  one by one and leaves out only that one. The API then says `late`, with the problem `pull_requests`.
-- **The same goes for a person's list of repositories**, because anybody can share one with them.
+- **Nobody can stop Giteon with a long text.** Anybody who may read a public repository can open a pull request with a
+  text as long as they like, and what the forge says about a fork also contains the original. Giteon needs none of
+  these texts, so it keeps 16 KiB of each while it reads.
+- **What still can't be read hides nothing else.** If a page of pull requests is too long even so, Giteon reads it again
+  one by one and leaves out only the one that is too long. The API then says `late`, with the problem
+  `pull_requests`, and Giteon tries again every hour. The same goes for a person's list of repositories, because
+  anybody can share one with them.
 - **Only four people at a time can read a long answer of the forge**, one of more than 64 KiB. Anybody else has to
   wait. Users decide how long some answers are, and could use up giteond's memory otherwise.
 - **Everybody who reads changes keeps a place in the list**, by the last answer's cursor. So nothing is missed after an

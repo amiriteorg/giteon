@@ -193,9 +193,10 @@ components:
             follow it again. No_messages: Giteon can't check the forge's messages any more, so it only looks every ten
             minutes. Following it again repairs that too. Pull_requests: Giteon notices branches and tags, but not all
             pull requests. The forge may not answer in time, as with more than about 4,000 of them, or its answer about
-            one may be too long, for example because of a very long text. An administrator of the repository can delete
-            that one. Changes that Giteon has missed appear once it can read them. Too_large: the repository has too many
-            branches, tags and pull requests, about 28,000. Interrupted: Giteon itself ended during the last look.
+            one may be too long. An administrator of the repository can delete that one. Changes that Giteon has missed
+            appear within an hour after it can read them again. Too_large: the forge says more about the repository than
+            Giteon can read, as with more than about 28,000 branches, tags and pull requests. Interrupted: Giteon itself
+            ended during the last look.
             Unavailable: the forge does not answer.
         checked_at: { type: string, format: date-time, description: When Giteon last saw the repository }
       required: [state]

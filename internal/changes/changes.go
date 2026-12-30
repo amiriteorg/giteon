@@ -372,9 +372,9 @@ type state struct {
 type pulls struct {
 	read    map[int64]forge.PullRequest // those that may have changed
 	gone    []int64                     // deleted
-	skipped int                         // the forge's answer about them is too long
 	all     bool                        // every one was looked at
-	unread  int                         // then: how many there are besides those that Giteon knows now
+	skipped int                         // then: how many the forge says too much about, so that Giteon can't read them
+	unknown int                         // and how many of those Giteon doesn't know at all
 	err     error                       // the forge's answer couldn't be used
 	allErr  bool                        // that was while reading all of them
 	waits   bool                        // it should read all of them, but that has failed before, and it is too early to try again
@@ -401,9 +401,10 @@ func (s *Service) look(ctx context.Context, repository int64) (now state, err er
 func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pulls, err error) {
 	var newest, readAt *time.Time
 	var tooEarly bool
-	var unread int
+	var skipped, unknown int
 	err = s.db.QueryRow(ctx, `SELECT (SELECT max(updated_at) FROM pull_requests WHERE repository_id = $1), pulls_read_at,
-		coalesce(pulls_wait > now(), false), pulls_unread FROM followed WHERE repository_id = $1`, r.ID).Scan(&newest, &readAt, &tooEarly, &unread)
+		coalesce(pulls_wait > now(), false), pulls_skipped, pulls_unknown FROM followed WHERE repository_id = $1`, r.ID).
+		Scan(&newest, &readAt, &tooEarly, &skipped, &unknown)
 	if err != nil {
 		return now, err
 	}
@@ -419,7 +420,7 @@ func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pull
 		if newest != nil {
 			since = newest.Add(-overlap)
 		}
-		list, skipped, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, since)
+		list, more, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, since)
 		if err != nil {
 			now.err = err
 			return now, nil
@@ -427,13 +428,12 @@ func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pull
 		for _, p := range list {
 			now.read[p.Number] = p
 		}
-		now.skipped = skipped
 		again := readAll
-		if unread != 0 {
+		if skipped > 0 {
 			again = readMissing
 		}
-		// Otherwise some were deleted, or are missing here.
-		if now.known(old)+unread == total && time.Since(*readAt) < again {
+		// Otherwise some were deleted, or are missing here, or there is one more that is too long.
+		if now.known(old)+unknown == total && more <= skipped && time.Since(*readAt) < again {
 			return now, nil
 		}
 	}
@@ -463,7 +463,6 @@ func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[
 	if err != nil {
 		return err
 	}
-	now.skipped = skipped
 	missing := map[int64]bool{}
 	for number := range old {
 		missing[number] = true
@@ -492,7 +491,8 @@ func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[
 			now.read[number] = p
 		}
 	}
-	now.all, now.unread = true, total-now.known(old)
+	// If something was opened or deleted while we read, the numbers don't fit, and the next look finds it.
+	now.all, now.skipped, now.unknown = true, skipped, min(skipped, max(0, total-now.known(old)))
 	return nil
 }
 
@@ -509,11 +509,12 @@ func (s *Service) store(ctx context.Context, repository, hints int64, until time
 			pulls_failures = CASE WHEN $5 THEN pulls_failures + 1 WHEN $6 THEN pulls_failures ELSE 0 END,
 			pulls_wait = CASE WHEN $7 THEN `+later("pulls_failures")+` WHEN $5 OR $6 THEN pulls_wait END,
 			pulls_read_at = CASE WHEN $8 THEN now() ELSE pulls_read_at END,
-			pulls_unread = CASE WHEN $8 THEN $9 ELSE pulls_unread END,
-			pulls_missing = $5 OR $6 OR $10 OR CASE WHEN $8 THEN $9 ELSE pulls_unread END <> 0
+			pulls_skipped = CASE WHEN $8 THEN $9 ELSE pulls_skipped END,
+			pulls_unknown = CASE WHEN $8 THEN $10 ELSE pulls_unknown END,
+			pulls_missing = $5 OR $6 OR CASE WHEN $8 THEN $9 ELSE pulls_skipped END > 0
 			FROM (SELECT checked_at IS NULL AS first FROM followed WHERE repository_id = $1 FOR UPDATE) AS before
 			WHERE repository_id = $1 AND leased_until = $2 RETURNING before.first, pulls_failures`,
-			repository, until, hints, interval, p.err != nil, p.waits, p.allErr, p.all, p.unread, p.skipped > 0).Scan(&first, &failures)
+			repository, until, hints, interval, p.err != nil, p.waits, p.allErr, p.all, p.skipped, p.unknown).Scan(&first, &failures)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errOvertaken
 		} else if err != nil {

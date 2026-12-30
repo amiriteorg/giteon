@@ -13,8 +13,9 @@ CREATE TABLE followed (
   pulls_read_at  timestamptz, -- the last time that all of them were read, and not only those with a new time
   pulls_wait     timestamptz, -- reading all of them has failed, so not again before this
   pulls_failures integer NOT NULL DEFAULT 0, -- in a row
-  pulls_unread   integer NOT NULL DEFAULT 0, -- how many of them the forge has besides those that Giteon knows
-  pulls_missing  boolean NOT NULL DEFAULT false, -- the last look hasn't seen all that it wanted
+  pulls_skipped  integer NOT NULL DEFAULT 0, -- how many of them couldn't be read, because the forge says too much
+  pulls_unknown  integer NOT NULL DEFAULT 0, -- and how many of those Giteon has never seen
+  pulls_missing  boolean NOT NULL DEFAULT false, -- pull requests may have changed without Giteon knowing it
   followed_at   timestamptz NOT NULL DEFAULT now(),
   checked_at    timestamptz -- the last look that worked
 );

@@ -48,6 +48,8 @@ const (
 	// For those that look at repositories, who are few. All refs come in one answer, about 300 bytes for each, so this is
 	// enough for some 28,000.
 	maxList = 8 << 20
+	// These count what is left after long texts were shortened. Before that, an answer can have this much.
+	maxSent = 64 << 20
 )
 
 // Tokens act for one person.
@@ -327,7 +329,9 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 	return res.Header, c.read(ctx, res.Body, limit, into)
 }
 
-func (c *Client) read(ctx context.Context, body io.Reader, limit int64, into any) error {
+func (c *Client) read(ctx context.Context, sent io.Reader, limit int64, into any) error {
+	all := &io.LimitedReader{R: sent, N: maxSent}
+	body := &shortened{from: all}
 	start, err := io.ReadAll(io.LimitReader(body, smallAnswer))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)
@@ -343,7 +347,7 @@ func (c *Client) read(ctx context.Context, body io.Reader, limit int64, into any
 		}
 	}
 	rest := &io.LimitedReader{R: body, N: limit - int64(len(start))}
-	if err := json.NewDecoder(io.MultiReader(bytes.NewReader(start), rest)).Decode(into); err != nil && rest.N <= 0 {
+	if err := json.NewDecoder(io.MultiReader(bytes.NewReader(start), rest)).Decode(into); err != nil && (rest.N <= 0 || all.N <= 0) {
 		return ErrTooLarge
 	} else if err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)

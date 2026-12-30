@@ -16,11 +16,15 @@ import (
 // answers pretends to be a forge, and counts who is reading a large answer at the same time.
 type answers struct {
 	size          int
+	one           bool // text has all of it
 	reading, most atomic.Int32
 }
 
 func (a *answers) RoundTrip(*http.Request) (*http.Response, error) {
-	text := `[{"id": 1, "full_name": "` + strings.Repeat("a", a.size) + `"}]`
+	text := `[{"id": 1, "topics": ["` + strings.Repeat(strings.Repeat("a", 1000)+`","`, a.size/1000) + `"]}]`
+	if a.one {
+		text = `[{"id": 1, "full_name": "` + strings.Repeat("a", a.size) + `"}]`
+	}
 	return &http.Response{StatusCode: 200, Header: http.Header{"X-Total-Count": {"1"}}, Body: &answer{Reader: strings.NewReader(text), all: a}}, nil
 }
 
@@ -52,8 +56,9 @@ func (a *answer) Close() error {
 
 // Many people can ask for long answers at the same time. giteond must not hold them all.
 func TestLargeAnswers(t *testing.T) {
+	one := false
 	try := func(size, people int, get func(c *Client) error) (failed []error, most int) {
-		all := &answers{size: size}
+		all := &answers{size: size, one: one}
 		c := New(&url.URL{}, &url.URL{}, "", "", "")
 		c.http.Transport = all
 		errs := make(chan error, people)
@@ -102,5 +107,12 @@ func TestLargeAnswers(t *testing.T) {
 	}
 	if failed, _ := try(maxAnswer, 1, refs); len(failed) != 0 {
 		t.Errorf("control: a look may read more: %v", failed)
+	}
+	one = true
+	if failed, _ := try(20*maxAnswer, 1, list); len(failed) != 0 {
+		t.Errorf("one long text: %v", failed)
+	}
+	if failed, _ := try(maxSent, 1, list); len(failed) != 1 || !errors.Is(failed[0], ErrTooLarge) {
+		t.Errorf("one text with more than Giteon receives: %v", failed)
 	}
 }
