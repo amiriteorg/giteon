@@ -1,0 +1,16 @@
+// giteon-alerts: turns alerts, and missing heartbeats, into email. See docs/runbooks/alerts.md.
+{
+  "name": "giteon-alerts",
+  "main": "index.mjs",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  "send_email": [{ "name": "MAIL" }],
+  "durable_objects": { "bindings": [{ "name": "HEARTBEAT", "class_name": "Heartbeat" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Heartbeat"] }],
+  // Requests carry their key in a header, which is not logged.
+  "observability": { "enabled": true },
+  // Set with `wrangler secret put`: FROM, TO, MONITORING_KEY and OUTSIDE_KEY.
+  "secrets": { "required": ["FROM", "TO", "MONITORING_KEY", "OUTSIDE_KEY"] }
+}

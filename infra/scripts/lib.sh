@@ -38,6 +38,10 @@ load_env() {
 load_env "$ENV_FILE"
 load_env "$IMAGES_FILE"
 
+# Without the standard port, because browsers and Git leave it out too.
+GIT_URL=https://$GIT_HOST:$HTTPS_PORT/
+export GIT_URL=${GIT_URL/%:443\//\/}
+
 # Use the lab VM when it exists, unless the caller picked a Docker endpoint.
 if [ -z "${DOCKER_HOST:-}${DOCKER_CONTEXT:-}" ] &&
   docker context inspect colima-giteon-lab >/dev/null 2>&1; then

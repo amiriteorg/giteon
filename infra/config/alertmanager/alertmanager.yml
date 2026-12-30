@@ -1,4 +1,4 @@
-# The addresses are read from files, because such a URL usually contains a token.
+# The addresses and the key are read from files. An address of this kind often contains a token.
 route:
   receiver: owner
   group_by: [alertname]
@@ -22,7 +22,9 @@ inhibit_rules:
 
 receivers:
   - name: owner
-    webhook_configs: [{ url_file: /etc/giteon/alerting/webhook_url }]
+    webhook_configs:
+      - url_file: /etc/giteon/alerting/webhook_url
+        http_config: &key { authorization: { credentials_file: /etc/giteon/alerting/key } }
   # Something outside this machine that raises the alarm when the calls stop.
   - name: heartbeat
-    webhook_configs: [{ url_file: /etc/giteon/alerting/heartbeat_url, send_resolved: false }]
+    webhook_configs: [{ url_file: /etc/giteon/alerting/heartbeat_url, send_resolved: false, http_config: *key }]

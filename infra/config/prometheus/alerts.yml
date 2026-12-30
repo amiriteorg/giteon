@@ -68,6 +68,12 @@ groups:
         labels: { severity: warning }
         annotations: { summary: "No data from {{ $labels.job }}, so its alerts are blind" }
 
+      # One failure is not enough: the receiver waits longer than that.
+      - alert: HeartbeatFailed
+        expr: sum(increase(alertmanager_notifications_failed_total{receiver_name="heartbeat"}[20m])) >= 2
+        labels: { severity: critical }
+        annotations: { summary: "The heartbeat does not arrive, so nobody would notice if this server went down" }
+
       # On as long as alerts get through. Whoever receives it raises the alarm after 15 minutes without it, so
       # it has to stay away for longer than that.
       - alert: Watchdog

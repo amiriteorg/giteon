@@ -100,6 +100,9 @@ JSON
     chmod 644 "$alerting/$name"
     [ "$(cat "$alerting/$name")" != "$NOWHERE" ] || say "warning: alerts go nowhere until $alerting/$name holds a URL"
   done
+  # Sent to both as "Authorization: Bearer <key>". Alertmanager needs the file even if nobody asks for a key.
+  [ -s "$alerting/key" ] || echo none >"$alerting/key"
+  chmod 644 "$alerting/key"
 }
 NOWHERE=http://127.0.0.1:9/not-configured
 
@@ -114,7 +117,7 @@ case "$cmd" in
     init_monitoring
     compose config --quiet
     compose up --detach --build --wait --wait-timeout 300
-    say "ready: https://$GIT_HOST:$HTTPS_PORT/ (CA: $GITEON_TLS_DIR/ca.crt)"
+    say "ready: $GIT_URL (CA: $GITEON_TLS_DIR/ca.crt)"
     if monitored; then say "dashboard: http://$GRAFANA_BIND_ADDRESS:$GRAFANA_PORT/ (user admin, password in $GITEON_SECRETS_DIR/grafana_admin_password)"; fi
     ;;
   down) compose down ;;

@@ -113,10 +113,17 @@ func TestMonitoring(t *testing.T) {
 
 	t.Run("no alert", func(t *testing.T) {
 		var got []string
+		expected := "Watchdog"
+		// Without an address for the heartbeat, its alert is right.
+		if heartbeat, err := os.ReadFile(filepath.Join(lab, "monitoring/alerting/heartbeat_url")); err != nil {
+			t.Fatal(err)
+		} else if strings.Contains(string(heartbeat), "/not-configured") {
+			expected += "|HeartbeatFailed"
+		}
 		// Not a plain lookup, which would show alerts from before a restart for another five minutes.
 		for range 9 {
 			got = nil
-			for _, s := range query(t, env.project, `last_over_time(ALERTS{alertstate="firing", alertname!="Watchdog"}[1m])`) {
+			for _, s := range query(t, env.project, `last_over_time(ALERTS{alertstate="firing", alertname!~"`+expected+`"}[1m])`) {
 				got = append(got, s.labels["alertname"])
 			}
 			if len(got) == 0 {
@@ -283,6 +290,8 @@ func TestAlertsArrive(t *testing.T) {
 	for name, path := range map[string]string{"webhook_url": "/alerts/", "heartbeat_url": "/heartbeat/"} {
 		write(t, filepath.Join(state, "monitoring/alerting", name), "http://sink:9000"+path+token+"\n")
 	}
+	key := randomHex(16)
+	write(t, filepath.Join(state, "monitoring/alerting/key"), key+"\n")
 	arch, err := env.docker(t, "version", "--format", "{{.Server.Arch}}")
 	must(t, arch, err)
 	out, err := run(t, env.root, []string{"CGO_ENABLED=0", "GOOS=linux", "GOARCH=" + strings.TrimSpace(arch)}, "go", "build", "-o", sink, "./tests/lab/sink")
@@ -301,8 +310,8 @@ func TestAlertsArrive(t *testing.T) {
 		got := map[string]map[string]bool{"/alerts/" + token: {}, "/heartbeat/" + token: {}}
 		for s := bufio.NewScanner(strings.NewReader(out)); s.Scan(); {
 			var call struct {
-				Path string
-				Body struct {
+				Path, Authorization string
+				Body                struct {
 					Alerts []struct {
 						Status string
 						Labels map[string]string
@@ -311,6 +320,9 @@ func TestAlertsArrive(t *testing.T) {
 			}
 			if err := json.Unmarshal(s.Bytes(), &call); err != nil || got[call.Path] == nil {
 				t.Fatalf("unexpected call (%v): %s", err, s.Text())
+			}
+			if call.Authorization != "Bearer "+key {
+				t.Fatalf("a call without the key: %s", s.Text())
 			}
 			for _, a := range call.Body.Alerts {
 				name := a.Labels["alertname"]
@@ -358,8 +370,8 @@ func TestAlertsArrive(t *testing.T) {
 		t.Errorf("the heartbeat got %v", names)
 	}
 	out, err = env.docker(t, "logs", project+"-alertmanager-1")
-	if must(t, out, err); strings.Contains(out, token) {
-		t.Error("Alertmanager's log contains the receiver's address")
+	if must(t, out, err); strings.Contains(out, token) || strings.Contains(out, key) {
+		t.Error("Alertmanager's log contains the receiver's address or key")
 	}
 
 	// An address that no longer works is noticed too: the heartbeat stops. The alert is the runbook's test alert.

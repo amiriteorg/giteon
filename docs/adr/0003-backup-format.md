@@ -1,6 +1,6 @@
 # ADR 0003: Backups
 
-**2026-12-30. Accepted for the lab. The copy off the host is decided but not built.** Work package GIT-013.
+**2026-12-30. Accepted. The copy off the host is decided but not built.** Work package GIT-013.
 
 ## Decision
 
@@ -45,5 +45,5 @@ server's token can't delete or replace a backup, and that a restore works from t
   data. Every file is read twice in that time, once for the hash and once for the copy.
 - The signing key is on the server, so someone who controls it can sign a false backup. Copies in
   storage the server can't change protect the older ones.
-- Not built yet: the copy off the host, a schedule, deleting old generations and WAL archiving. Until the
+- Not built yet: the copy off the host, deleting old generations and WAL archiving. Until the
   first of these exists, losing the machine loses the backups.

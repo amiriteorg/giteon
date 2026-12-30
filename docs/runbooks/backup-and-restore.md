@@ -1,6 +1,6 @@
 # Backup and restore
 
-Tested in the lab only. [ADR 0003](../adr/0003-backup-format.md) explains the design and its limits.
+[ADR 0003](../adr/0003-backup-format.md) explains the design and its limits.
 
 ## Take a backup
 
@@ -14,7 +14,8 @@ folder with the ending `.partial`. A `.partial` folder is not a backup. If the s
 `lab.sh up` and remove the lock folder that the next run names.
 
 Outside a lab, make the age key on another machine and keep it there. Put only `recipients.txt`,
-`signing_key` and `allowed_signers` on the server.
+`signing_key` and `allowed_signers` on the server. The [server playbook](server.md) does that, and runs a
+backup every day.
 
 ## Rehearse a restore
 
@@ -25,6 +26,9 @@ infra/scripts/restore.sh .lab/backups/<generation>
 This creates the project `giteon-restore`, compares it with the original, and prints a report that ends in
 `"identical and healthy"`. It stops as soon as the copy differs from the original, and never touches the
 running lab. If the report lists `warnings`, the original already had those problems.
+
+To rehearse with a server's backup, copy its folder from `/var/lib/giteon/backups` to your machine and set
+`GITEON_BACKUP_KEYS_DIR` to the folder that has the age key. The copy then runs with the server's real secrets.
 
 Remove the copy when you are done:
 

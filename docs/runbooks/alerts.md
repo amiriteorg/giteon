@@ -1,28 +1,52 @@
 # Alerts
 
-Tested in the lab only. [ADR 0005](../adr/0005-monitoring.md) explains the design and its limits.
+[ADR 0005](../adr/0005-monitoring.md) explains the design and its limits.
 
 ## Set it up
 
 `lab.sh up` starts the monitoring and prints the dashboard's address. On a server, open it through the
 private network or an SSH tunnel.
 
-1. Put the address that receives alerts into `.lab/monitoring/alerting/webhook_url`. It gets Alertmanager's
-   [webhook format](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config).
-2. Put the address of a heartbeat service into `heartbeat_url` in the same folder. The service must run
-   elsewhere and raise the alarm when it hears nothing for 15 minutes.
-3. Run `infra/scripts/lab.sh alert` and check that the test alert arrives. If it doesn't, the heartbeat stops
+Alerts arrive by email, through a Cloudflare Worker in `infra/alert-mail`. The Worker also writes when it has
+heard nothing for 15 minutes.
+
+1. Make two keys with `openssl rand -hex 32`. Put them, with the sender and the recipient, into a JSON file
+   outside the repository: `FROM`, `TO`, `MONITORING_KEY`, `OUTSIDE_KEY`. The sender's domain needs Cloudflare
+   Email Routing, and the recipient must be a verified address there.
+2. In `infra/alert-mail`, run `npx wrangler deploy --secrets-file <that file>`. It prints the Worker's address.
+3. Fill three files in the folder `monitoring/alerting` of the state, which is `.lab` in the lab:
+
+   | File | Content |
+   |---|---|
+   | `webhook_url` | The address and `/alerts` |
+   | `heartbeat_url` | The address and `/heartbeat/monitoring` |
+   | `key` | `MONITORING_KEY` |
+
+   They take effect without a restart. Any other service will do, if it takes Alertmanager's
+   [webhook format](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config) and raises the
+   alarm after 15 minutes of silence.
+4. Run `infra/scripts/lab.sh alert` and check that the test alert arrives. If it doesn't, the heartbeat stops
    too.
-4. On another machine, run the outside check every few minutes:
+5. Stop Alertmanager for 20 minutes with `lab.sh compose stop alertmanager`. An email has to say that the
+   monitoring is silent, and another one, after `start`, that it is back.
 
-   ```sh
-   go run ./cmd/giteon-probe -ssh git.example.org:22 \
-     https://example.org/readyz https://git.example.org/api/healthz
-   ```
+## Check from outside
 
-   It exits with 1 if a check fails. Let its timer call a second heartbeat address only on success.
+Needs a second machine, and a Giteon that is open to it. Build `giteon-probe` with `go build ./cmd/giteon-probe`
+and let a systemd timer start this every five minutes:
 
-Both files take effect without a restart. Treat the addresses as secrets.
+```ini
+[Service]
+Type=oneshot
+DynamicUser=yes
+LoadCredential=header:/etc/giteon-probe/header
+ExecStart=/usr/local/bin/giteon-probe -ssh git.example.org:22 https://example.org/readyz https://git.example.org/api/healthz
+# Runs only if every check succeeded.
+ExecStartPost=/usr/bin/curl -fsS --retry 2 -X POST -H @%d/header https://<the Worker>/heartbeat/outside
+```
+
+The file `header` holds `Authorization: Bearer ` and `OUTSIDE_KEY`, and only root can read it. That key can't
+send alerts. The first call starts the clock, so don't make it before the timer runs.
 
 ## What to do
 
@@ -38,6 +62,7 @@ Both files take effect without a restart. Treat the addresses as secrets.
 | `BackupLate` | No backup from the last 26 hours, or none at all | Run `backup.sh` and read its output. Then look at the schedule. For an instance that no longer exists, delete its files in `.lab/metrics`. |
 | `BackupFailed` | The last run stopped with an error | Read its output. A second run may be enough. Check that the service is up again. |
 | `NotReporting` | A source of data is gone for 5 minutes | Alerts that depend on it can't fire. Restart that service. |
+| `HeartbeatFailed` | The heartbeat service refuses the calls or can't be reached | Check `heartbeat_url` and `key`, then Alertmanager's log. |
 | `Watchdog` | Always active. It goes to the heartbeat service only | Nothing. If it stops, look at Alertmanager's log: an alert could not be delivered, or the monitoring is down. |
 
 `backup.sh` reports a failure only once it has started to work. If its keys are missing, the database is down

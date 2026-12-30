@@ -164,6 +164,19 @@ tests:
       - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 29m }
       - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 31m, exp_samples: [{ labels: "{}", value: 1 }] }
 
+  - name: a heartbeat that does not get through
+    interval: 15s
+    input_series:
+      - { series: 'alertmanager_notifications_failed_total{receiver_name="heartbeat",reason="clientError"}', values: "0x20 1x20 2x200" }
+    alert_rule_test:
+      - { eval_time: 10m, alertname: HeartbeatFailed }
+      - eval_time: 11m
+        alertname: HeartbeatFailed
+        exp_alerts:
+          - exp_labels: { severity: critical }
+            exp_annotations: { summary: "The heartbeat does not arrive, so nobody would notice if this server went down" }
+      - { eval_time: 40m, alertname: HeartbeatFailed }
+
   - name: no backup at all, and a failed run
     interval: 15s
     input_series:

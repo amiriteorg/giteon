@@ -6,10 +6,11 @@ A Git-compatible software forge that people and coding agents share. It runs on
 [Forgejo](https://forgejo.org) and adds a control plane, an HTTP/3 edge, and a contract for isolated
 builds on Hostile.
 
-**This is a development lab. Nothing is deployed.** The lab runs a private forge on your machine:
-repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. There is no Giteon web
-interface, command line, CI runner, agent access or federation yet. [docs/status.md](docs/status.md)
-says what is done and how it was checked.
+**This is in development, and nothing is public.** The lab runs a private forge on your machine:
+repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. The
+same setup [installs on a server](docs/runbooks/server.md). There is no Giteon web interface, command line, CI
+runner, agent access or federation yet. [docs/status.md](docs/status.md) says what is done and how it was
+checked.
 
 ## Run the lab
 
@@ -34,13 +35,15 @@ make check      # format, vet, unit and contract tests, scripts, Compose files, 
 make lab-test   # acceptance tests against the running lab, about 14 minutes
 ```
 
-`make lab-test` also needs git-lfs, age, jq and a curl with HTTP/3 (`brew install git-lfs age jq curl`).
+`make check` also needs Node 20 or later, shellcheck and gitleaks. `make lab-test` needs git-lfs, age, jq and a
+curl with HTTP/3 (`brew install node shellcheck gitleaks git-lfs age jq curl`).
 
 | Folder | Content |
 |---|---|
 | `cmd/giteond`, `internal/` | The control plane. So far: health, readiness and the contract checks |
 | `cmd/giteon-probe` | Checks an instance from another machine |
-| `infra/` | Compose files, edge, database and monitoring setup, lab, backup and restore scripts, host preflight |
+| `infra/` | Compose files, edge, database and monitoring setup, lab, backup and restore scripts, server playbooks |
+| `infra/alert-mail/` | The Cloudflare Worker that turns alerts into email |
 | `protocol/ghic/` | The wire contract with Hostile. `APPROVED` holds the digest the owner approved |
 | `tests/` | Acceptance tests and tests of the alert rules |
 | `docs/` | [Plan](docs/docket.md), [status](docs/status.md), [decisions](docs/adr), [runbooks](docs/runbooks) |

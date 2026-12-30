@@ -455,10 +455,11 @@ func TestBackupNeedsStoppedWriters(t *testing.T) {
 		found, _ := filepath.Glob(filepath.Join(backups, "*.partial", "inventory.txt.age"))
 		return len(found) == 1
 	})
-	out, err = env.docker(t, "start", env.container("forgejo")) // what "lab.sh up" would do
+	// What "lab.sh up" would do. Not Forgejo, because tar sometimes sees its files change before the script checks.
+	out, err = env.docker(t, "start", env.container("giteond"))
 	must(t, out, err)
 	if r := <-first; r.err == nil || !strings.Contains(r.out, "was started during the copy") {
-		t.Errorf("Forgejo started during the copy, and the backup ended with err = %v: %s", r.err, r.out)
+		t.Errorf("giteond started during the copy, and the backup ended with err = %v: %s", r.err, r.out)
 	}
 	entries, err := os.ReadDir(backups)
 	if err != nil {
