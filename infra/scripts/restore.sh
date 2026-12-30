@@ -104,7 +104,9 @@ warnings=$(docker run --rm --network none --read-only --cap-drop ALL --user 1000
     done') || die "could not check the repositories"
 if [ -n "$warnings" ]; then say "warning: the original already had these problems:"; say "$warnings"; fi
 
-# 6. Start the application on the restored data.
+# 6. Start the application on the restored data. Older backups lack the secrets for signing in to Giteon.
+init_secrets
+init_sign_in
 quietly compose up --detach --build --wait --wait-timeout 300 || die "the restored instance did not become healthy"
 finished=$(date -u +%s)
 jq -n --slurpfile m "$backup/manifest.json" --arg project "$GITEON_PROJECT" --argjson seconds $((finished - started)) \

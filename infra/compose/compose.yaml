@@ -145,8 +145,14 @@ services:
       GITEON_DB_NAME: giteon
       GITEON_DB_USER: giteon
       GITEON_DB_PASSWORD_FILE: /run/secrets/giteon_db_password
+      GITEON_URL: ${GITEON_URL:?}
       GITEON_FORGEJO_URL: http://forgejo:3000
-    secrets: [giteon_db_password]
+      GITEON_FORGEJO_PUBLIC_URL: ${GIT_URL:?}
+      GITEON_OAUTH_CLIENT_FILE: /run/secrets/giteon_oauth_client
+      GITEON_TOKEN_KEY_FILE: /run/secrets/giteon_token_key
+    secrets: [giteon_db_password, giteon_oauth_client, giteon_token_key]
+    labels:
+      giteon.files: ${GITEOND_FILES_SHA256:-} # giteond reads them only at the start
     networks: [data, edge]
     mem_limit: ${GITEOND_MEMORY:?}
     healthcheck:
@@ -176,6 +182,8 @@ secrets:
   postgres_admin_password: { file: "${GITEON_SECRETS_DIR:?}/postgres_admin_password" }
   forgejo_db_password: { file: "${GITEON_SECRETS_DIR:?}/forgejo_db_password" }
   giteon_db_password: { file: "${GITEON_SECRETS_DIR:?}/giteon_db_password" }
+  giteon_token_key: { file: "${GITEON_SECRETS_DIR:?}/giteon_token_key" }
+  giteon_oauth_client: { file: "${GITEON_SECRETS_DIR:?}/giteon_oauth_client" }
   forgejo_secret_key: { file: "${GITEON_SECRETS_DIR:?}/forgejo_secret_key" }
   forgejo_internal_token: { file: "${GITEON_SECRETS_DIR:?}/forgejo_internal_token" }
   forgejo_lfs_jwt_secret: { file: "${GITEON_SECRETS_DIR:?}/forgejo_lfs_jwt_secret" }

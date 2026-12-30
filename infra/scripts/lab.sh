@@ -21,26 +21,6 @@ USAGE
   exit 2
 }
 
-init_secrets() {
-  local name
-  (umask 077 && mkdir -p "$GITEON_SECRETS_DIR")
-  # The folder is private to the owner. The files inside are readable by all, because each container
-  # runs as its own user and sees only the files mounted into it.
-  chmod 700 "$STATE_DIR" "$GITEON_SECRETS_DIR"
-  # A backup leaves the Grafana password out, because a restored copy has no Grafana.
-  for name in $SECRET_NAMES grafana_admin_password; do
-    if [ ! -s "$GITEON_SECRETS_DIR/$name" ]; then
-      case "$name" in
-        # Forgejo expects JWT secrets as 32 bytes of unpadded base64url.
-        *_jwt_secret) openssl rand -base64 32 | tr '+/' '-_' | tr -d '=\n' ;;
-        *) random_hex 32 | tr -d '\n' ;;
-      esac >"$GITEON_SECRETS_DIR/$name"
-      say "created secret $name"
-    fi
-    chmod 444 "$GITEON_SECRETS_DIR/$name"
-  done
-}
-
 init_tls() {
   (umask 077 && mkdir -p "$GITEON_TLS_DIR")
   chmod 700 "$GITEON_TLS_DIR"
@@ -108,7 +88,7 @@ NOWHERE=http://127.0.0.1:9/not-configured
 
 cmd=${1:-}
 [ $# -gt 0 ] && shift
-need docker openssl
+need docker jq openssl
 case "$cmd" in
   init) init_secrets; init_tls; init_monitoring ;;
   up)
@@ -116,6 +96,7 @@ case "$cmd" in
     init_tls
     init_monitoring
     compose config --quiet
+    init_sign_in
     compose up --detach --build --wait --wait-timeout 300
     say "ready: $GIT_URL (CA: $GITEON_TLS_DIR/ca.crt)"
     if monitored; then say "dashboard: http://$GRAFANA_BIND_ADDRESS:$GRAFANA_PORT/ (user admin, password in $GITEON_SECRETS_DIR/grafana_admin_password)"; fi
@@ -142,6 +123,8 @@ case "$cmd" in
     [ "${1:-}" = --yes ] || die "this deletes every repository in $GITEON_PROJECT; repeat with --yes"
     case "$GITEON_PROJECT" in giteon-lab|giteon-restore*) ;; *) die "refusing: $GITEON_PROJECT is not a lab" ;; esac
     compose down --volumes --remove-orphans
+    # The next forge gives out new ones.
+    rm -f -- "$GITEON_SECRETS_DIR/giteon_forge_token" "$GITEON_SECRETS_DIR/giteon_oauth_client"
     ;;
   *) usage ;;
 esac

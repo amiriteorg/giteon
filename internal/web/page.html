@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{.Title}} · Giteon</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+{{.Style}}
+</head>
+<body>
+<header>
+  <a class="brand" href="/"><img src="/icon.svg" width="28" height="28" alt="">Giteon</a>
+  {{- with .Person}}
+  <form method="post" action="/auth/logout">
+    <span class="person">{{.}}</span>
+    <button class="quiet">Sign out</button>
+  </form>
+  {{- end}}
+</header>
+<main>
+{{- if .Person}}
+  <div class="heading">
+    <h1>Repositories</h1>
+    <a class="button" href="{{.Forge}}repo/create">New repository</a>
+  </div>
+  {{- if .Repositories}}
+  <ul>
+    {{- range .Repositories}}
+    <li>
+      <h2><a href="{{.HTMLURL}}">{{.FullName}}</a></h2>
+      {{- with .Description}}
+      <p>{{.}}</p>
+      {{- end}}
+      <p class="facts">{{if .Private}}Private{{else}}Public{{end}}{{if .Archived}} · Archived{{end}} · {{if .Empty}}Empty{{else}}Updated <time datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.UpdatedAt.Format "2 January 2006"}}</time>{{end}}</p>
+    </li>
+    {{- end}}
+  </ul>
+  {{- if .More}}
+  <p class="facts">These are the {{len .Repositories}} that changed last. <a href="{{.Forge}}">See all of them</a></p>
+  {{- end}}
+  {{- else}}
+  <p>You have no repositories yet, and nobody has shared one with you.</p>
+  {{- end}}
+{{- else}}
+  <div class="message">
+    <h1>{{.Title}}</h1>
+    <p>{{.Text}}</p>
+    <a class="button" href="{{.Link}}">{{.Action}}</a>
+    {{- with .RequestID}}
+    <p class="facts">Request {{.}}</p>
+    {{- end}}
+  </div>
+{{- end}}
+</main>
+</body>
+</html>

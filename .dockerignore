@@ -1,5 +1,8 @@
 *
 !go.mod
 !go.sum
+!assets/*.go
+!assets/icon.svg
 !cmd
+!db
 !internal

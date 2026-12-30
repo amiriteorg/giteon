@@ -55,6 +55,9 @@ giteon offsite list           # the backups that have a copy off the server
 
 After a restart of the server, `giteon.service` brings everything up again, also if a backup was interrupted.
 
+Leave the forge's account `giteon` alone. People can sign in to Giteon because it exists
+([ADR 0006](../adr/0006-sign-in.md)).
+
 Settings are in `/etc/giteon/giteon.env`. Data, secrets and backups are in `/var/lib/giteon`, which only root
 can open.
 
