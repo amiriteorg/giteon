@@ -27,6 +27,7 @@ type fakeForge struct {
 	content   map[int64]*content
 	slow      func(path string)      // called before each answer to Giteon's own account
 	refuse    func(call string) bool // called before each answer to anybody, with "GET /api/v1/user"
+	long      int64                  // the answer about this repository is too long
 	consent   map[int64]*consent
 	narrow    map[int64][]string // the scopes of a person who agreed to fewer than Giteon asks for
 	codes     map[string]code
@@ -125,8 +126,13 @@ func (f *fakeForge) set(change func()) {
 }
 
 func (f *fakeForge) repository(id, user int64) map[string]any {
+	more := ""
+	if id == f.long {
+		more = strings.Repeat("a", 3<<20)
+	}
 	return map[string]any{
-		"id": id, "full_name": fmt.Sprintf("owner/repo-%d", id), "description": "a <b>description</b>", "private": true,
+		"more": more,
+		"id":   id, "full_name": fmt.Sprintf("owner/repo-%d", id), "description": "a <b>description</b>", "private": true,
 		"empty":             f.content[id].empty(),
 		"has_pull_requests": f.content[id] == nil || !f.content[id].noPulls,
 		"default_branch":    "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",

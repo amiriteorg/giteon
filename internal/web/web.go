@@ -43,6 +43,7 @@ type content struct {
 	// Signed in.
 	Person       string
 	Repositories []forge.Repository
+	Skipped      int // repositories about which the forge's answer is too long
 	More         bool
 
 	// Not signed in, or something is wrong.
@@ -85,7 +86,7 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		c.Person = user.Login
-		c.Repositories, c.More, err = s.forge.Repositories(ctx, access, forge.ByLastUpdate, 1, 50)
+		c.Repositories, c.Skipped, c.More, err = s.forge.Repositories(ctx, access, forge.ByLastUpdate, 1, 50)
 		return err
 	})
 	if errors.Is(err, forge.ErrSignedOut) {

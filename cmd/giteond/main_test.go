@@ -803,3 +803,26 @@ func TestLogWhenTheForgeIsGone(t *testing.T) {
 		t.Errorf("the log should have the reason without the path:\n%s", log)
 	}
 }
+
+// Anybody can share a repository with a person, and decides how much the forge says about it. The others must stay visible.
+func TestRepositoryWithALongAnswer(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.set(func() { s.forge.members[6] = []int64{bob, alice}; s.forge.long = 6 })
+	if body := s.want(t, c, "/", 200); !strings.Contains(body, "owner/repo-5") || strings.Contains(body, "owner/repo-6") || !strings.Contains(body, "One repository is missing here") {
+		t.Errorf("the page: %s", body)
+	}
+	body := s.want(t, c, "/api/v1/repos", 200)
+	apitest.Load(t).Check(t, apitest.List, body)
+	if !strings.Contains(body, "owner/repo-5") || !strings.Contains(body, `"skipped":1`) {
+		t.Errorf("the list: %s", body)
+	}
+	body = s.want(t, c, "/api/v1/repos?limit=2&cursor=3", 200)
+	if !strings.Contains(body, "owner/repo-5") || !strings.Contains(body, `"skipped":1`) || strings.Contains(body, "next_cursor") {
+		t.Errorf("the last page: %s", body)
+	}
+	s.forge.set(func() { s.forge.long = 0 })
+	if body := s.want(t, c, "/api/v1/repos", 200); !strings.Contains(body, "owner/repo-6") || strings.Contains(body, "skipped") {
+		t.Errorf("control: with an ordinary answer: %s", body)
+	}
+}

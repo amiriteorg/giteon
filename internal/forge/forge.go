@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -40,8 +41,8 @@ var scopes = []string{"openid", "read:user", "read:organization", "write:reposit
 
 // Users decide how long many answers are, and giteond has little memory. An answer can need several times its length.
 const (
-	// So many people can ask for a small answer that it isn't worth counting them. One of 50 repositories is about this long.
-	smallAnswer = 256 << 10
+	// So many people can ask for a small answer that it isn't worth counting them.
+	smallAnswer = 64 << 10
 	// For anything longer, somebody has to wait until fewer than largeAtOnce others read one.
 	maxAnswer, largeAtOnce, largeWait = 2 << 20, 4, 5 * time.Second
 	// For those that look at repositories, who are few. All refs come in one answer, about 300 bytes for each, so this is
@@ -214,18 +215,45 @@ const (
 )
 
 // Repositories lists what the person owns, was invited to, or reaches through a team. More says whether another
-// page follows.
-func (c *Client) Repositories(ctx context.Context, access string, order Order, page, limit int) (list []Repository, more bool, err error) {
-	header, err := c.get(ctx, access, "user/repos", url.Values{
-		"order_by": {string(order)}, "page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(limit)}}, &list)
-	if err != nil {
-		return nil, false, err
+// page follows, and skipped how many are missing on this one because the forge's answer about them is too long.
+func (c *Client) Repositories(ctx context.Context, access string, order Order, page, limit int) (list []Repository, skipped int, more bool, err error) {
+	list, skipped, total, err := readPage[Repository](ctx, c, access, "user/repos", url.Values{"order_by": {string(order)}}, page, limit, maxAnswer)
+	return list, skipped, page*limit < total, err
+}
+
+// readPage reads one page of a list. If it is too long, it reads one thing at a time and skips only what is too long by
+// itself. Otherwise somebody could make a list useless for others by adding one thing to it.
+func readPage[T any](ctx context.Context, c *Client, access, path string, query url.Values, page, limit int, most int64) (list []T, skipped, total int, err error) {
+	read := func(page, limit int) (some []T, err error) {
+		q := maps.Clone(query)
+		q.Set("page", strconv.Itoa(page))
+		q.Set("limit", strconv.Itoa(limit))
+		header, err := c.do(ctx, access, http.MethodGet, path, q, nil, &some, most)
+		if err != nil && !errors.Is(err, ErrTooLarge) {
+			return nil, err
+		}
+		var wrong error
+		if total, wrong = strconv.Atoi(header.Get("X-Total-Count")); wrong != nil {
+			return nil, fmt.Errorf("%w: a list without its total", ErrUnavailable)
+		}
+		return some, err
 	}
-	total, err := strconv.Atoi(header.Get("X-Total-Count"))
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: a list without its total", ErrUnavailable)
+	if list, err = read(page, limit); !errors.Is(err, ErrTooLarge) {
+		return list, 0, total, err
 	}
-	return list, page*limit < total, nil
+	list = nil
+	for n := (page - 1) * limit; n < min(page*limit, total); n++ {
+		one, err := read(n+1, 1)
+		if errors.Is(err, ErrTooLarge) {
+			skipped++
+		} else if err != nil {
+			return nil, 0, 0, err
+		}
+		if err == nil {
+			list = append(list, one...)
+		}
+	}
+	return list, skipped, total, nil
 }
 
 // Repository returns one repository, or ErrNotFound if the person may not know that it exists.
@@ -242,8 +270,8 @@ func (c *Client) get(ctx context.Context, access, path string, query url.Values,
 	return c.do(ctx, access, http.MethodGet, path, query, nil, into, maxAnswer)
 }
 
-// getList is for a list that can be long, and only for those that look at repositories.
-func (c *Client) getList(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
+// getLong is for answers that can be long, and only for those that look at repositories.
+func (c *Client) getLong(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
 	return c.do(ctx, access, http.MethodGet, path, query, nil, into, maxList)
 }
 

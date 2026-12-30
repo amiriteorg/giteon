@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/changes"
 )
 
 const (
@@ -432,7 +433,7 @@ func TestForgeOutage(t *testing.T) {
 	}
 }
 
-// Whoever may open a pull request can make one that is too long to read. The branches still have to be noticed.
+// Whoever may open a pull request can make one that is too long to read. Giteon has to notice everything else.
 func TestPullRequestThatIsTooLong(t *testing.T) {
 	s := newServer(t)
 	c := s.signIn(t, alice)
@@ -441,45 +442,162 @@ func TestPullRequestThatIsTooLong(t *testing.T) {
 	for repository := range int64(2) {
 		s.forge.push(repository+1, "refs/heads/main", "a1")
 		s.forge.set(func() {
-			s.forge.content[repository+1].pulls = []pull{{number: 1, state: "open", updated: at}}
+			for n := range int64(3) {
+				s.forge.content[repository+1].pulls = append(s.forge.content[repository+1].pulls, pull{number: n + 1, state: "open", updated: at.Add(time.Duration(n) * time.Hour)})
+			}
 		})
 	}
-	s.forge.set(func() { s.forge.content[2].pulls[0].text = long })
 	s.follow(t, c, 1)
 	s.forge.set(func() {
-		s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: 2, state: "open", updated: at.Add(time.Hour), text: long})
+		s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: 4, state: "open", updated: at.Add(time.Hour), text: long})
+		s.forge.content[1].pulls[0].state, s.forge.content[1].pulls[0].updated = "closed", at.Add(3*time.Hour)
+		s.forge.content[2].pulls[1].text = long // here it is there from the start
 	})
+	s.forge.push(1, "refs/heads/release", "b2")
 	s.tell(t, 1, "")
-	if res, body := s.request(t, c, "PUT", "/api/v1/repos/2/following"); res.StatusCode != 200 { // here it is there from the start
+	s.waitForChanges(t, c, 1, "1 open closed", "refs/heads/release - b2")
+	if res, body := s.request(t, c, "PUT", "/api/v1/repos/2/following"); res.StatusCode != 200 {
 		t.Fatalf("follow = %d %s", res.StatusCode, body)
 	}
 	for repository := range int64(2) {
-		s.waitForState(t, c, repository+1, "late")
-		s.forge.push(repository+1, "refs/heads/release", "b2")
-		s.tell(t, repository+1, "")
-		s.waitForChanges(t, c, repository+1, "refs/heads/release - b2")
 		if body := s.waitForState(t, c, repository+1, "late"); !strings.Contains(body, `"problem":"pull_requests"`) {
 			t.Errorf("no reason: %s", body)
 		}
 	}
-	s.exec(t, "UPDATE followed SET failures = 9") // that isn't stuck, because the branches are noticed
-	s.waitForState(t, c, 1, "late")
+	s.quiet(t)
+	// It isn't a failure, so there is no reason to try again soon, or to read all of them each time.
+	if n := s.count(t, "followed WHERE pulls_failures = 0 AND failures = 0 AND pulls_wait IS NULL AND pulls_unread = 1 AND due_at > now() + interval '8 minutes'"); n != 2 {
+		t.Errorf("%d of 2 repositories wait for the usual time", n)
+	}
+	s.exec(t, "UPDATE followed SET pulls_read_at = now() - interval '50 minutes'")
+	s.tell(t, 1, "")
+	s.tell(t, 2, "")
+	s.quiet(t)
+	s.waitForState(t, c, 2, "late") // although it isn't among the newest
+	if n := s.count(t, "followed WHERE pulls_read_at < now() - interval '49 minutes'"); n != 2 {
+		t.Error("Giteon has read all pull requests, although it knew what was missing")
+	}
 
-	s.forge.set(func() { // an administrator shortens both
-		s.forge.content[1].pulls[1].text, s.forge.content[2].pulls[0].text = "", ""
-		s.forge.content[2].pulls = append(s.forge.content[2].pulls, pull{number: 2, state: "open", updated: at.Add(time.Hour)})
+	s.forge.set(func() { // an administrator shortens one and deletes the other
+		s.forge.content[1].pulls[3].text = ""
+		s.forge.content[2].pulls = slices.Delete(s.forge.content[2].pulls, 1, 2)
 	})
-	s.exec(t, "UPDATE followed SET pulls_wait = now() WHERE pulls_wait IS NOT NULL")
+	s.exec(t, "UPDATE followed SET pulls_read_at = now() - interval '61 minutes' WHERE repository_id = 1") // for want of a newer time
 	s.due(t)
 	s.waitForState(t, c, 1, "following")
 	s.waitForState(t, c, 2, "following")
-	s.waitForChanges(t, c, 1, "refs/heads/release - b2", "2 - open")
-	s.waitForChanges(t, c, 2, "refs/heads/release - b2") // nobody knows when the others began
+	s.waitForChanges(t, c, 1, "1 open closed", "refs/heads/release - b2", "4 - open")
+	s.waitForChanges(t, c, 2)
+
+	// One that Giteon knows becomes too long, and changes.
 	s.forge.set(func() {
-		s.forge.content[2].pulls[1].state, s.forge.content[2].pulls[1].updated = "closed", at.Add(2*time.Hour)
+		p := &s.forge.content[1].pulls[1]
+		p.state, p.updated, p.text = "closed", at.Add(4*time.Hour), long
 	})
-	s.tell(t, 2, "")
-	s.waitForChanges(t, c, 2, "refs/heads/release - b2", "2 open closed")
+	s.tell(t, 1, "")
+	s.waitForState(t, c, 1, "late")
+	s.exec(t, "UPDATE followed SET pulls_read_at = now() - interval '25 hours'") // it isn't deleted
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "1 open closed", "refs/heads/release - b2", "4 - open")
+	s.forge.set(func() { s.forge.content[1].pulls[1].text = "" })
+	s.tell(t, 1, "")
+	s.waitForState(t, c, 1, "following")
+	s.waitForChanges(t, c, 1, "1 open closed", "refs/heads/release - b2", "4 - open", "2 open closed")
+}
+
+// There are two pages, and one that is too long on each.
+func TestLongPullRequestAmongMany(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.forge.set(func() {
+		for n := range int64(60) {
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: n + 1, state: "open", updated: time.Now().Add(time.Duration(n) * time.Hour)})
+		}
+		s.forge.content[1].pulls[40].text = strings.Repeat("<", 1_500_000)
+		s.forge.content[1].pulls[5].text = strings.Repeat("<", 1_500_000)
+	})
+	if res, body := s.request(t, c, "PUT", "/api/v1/repos/1/following"); res.StatusCode != 200 {
+		t.Fatalf("follow = %d %s", res.StatusCode, body)
+	}
+	s.waitForState(t, c, 1, "late")
+	if n := s.count(t, "pull_requests"); n != 58 || s.count(t, "followed WHERE pulls_unread = 2") != 1 {
+		t.Errorf("Giteon knows %d of the 58 others, and doesn't say that two are missing", n)
+	}
+}
+
+// If the first look can't read the pull requests, nobody has seen them yet, so they are news later.
+func TestFirstLookWithoutPullRequests(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.forge.set(func() {
+		s.forge.content[1].pulls = []pull{{number: 1, state: "open", updated: time.Now()}}
+		s.forge.content[1].failPage = "1"
+	})
+	if res, body := s.request(t, c, "PUT", "/api/v1/repos/1/following"); res.StatusCode != 200 {
+		t.Fatalf("follow = %d %s", res.StatusCode, body)
+	}
+	s.waitForState(t, c, 1, "late")
+	s.forge.set(func() { s.forge.content[1].failPage = "" })
+	s.exec(t, "UPDATE followed SET pulls_wait = now() + interval '1 hour'")
+	s.follow(t, c, 1) // again, which also ends the pause
+	s.waitForChanges(t, c, 1, "1 - open")
+}
+
+// Somebody else's pull requests must not make Giteon wait for longer after another failure.
+func TestFailuresAreCountedApart(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.follow(t, c, 1)
+	s.forge.set(func() { s.forge.content[1].failPage = "1" })
+	for n := range 8 {
+		s.exec(t, "UPDATE followed SET pulls_wait = NULL")
+		s.tell(t, 1, "")
+		waitFor(t, "another failure", func() bool {
+			return s.count(t, fmt.Sprintf("followed WHERE pulls_failures > %d AND leased_until IS NULL", n)) == 1
+		})
+	}
+	s.waitForState(t, c, 1, "late") // and not stuck
+	s.forge.set(func() { s.forge.status = 502 })
+	s.due(t)
+	waitFor(t, "a failed look", func() bool { return s.count(t, "followed WHERE failures = 1") == 1 })
+	if n := s.count(t, "followed WHERE due_at BETWEEN now() + interval '5 s' AND now() + interval '12 s'"); n != 1 {
+		t.Error("the next try is not in about ten seconds")
+	}
+}
+
+// Slow pull requests must leave some time for the refs.
+func TestSlowPullRequests(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.follow(t, c, 1)
+	s.stop()
+	usual := changes.PullPatience
+	changes.PullPatience = 300 * time.Millisecond
+	defer func() { s.stop(); changes.PullPatience = usual }()
+	s.restart(t)
+	release := make(chan struct{})
+	defer close(release)
+	s.forge.set(func() {
+		s.forge.slow = func(path string) {
+			if strings.HasSuffix(path, "/pulls") {
+				select {
+				case <-release:
+				case <-time.After(5 * time.Second):
+				}
+			}
+		}
+	})
+	s.forge.push(1, "refs/heads/main", "b2")
+	start := time.Now()
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "refs/heads/main a1 b2")
+	if took := time.Since(start); took > 4*time.Second {
+		t.Errorf("the refs came after %s", took)
+	}
 }
 
 // Reading all pull requests once a day is an extra. If it fails, the rest goes on, and it isn't tried at each message.
@@ -509,6 +627,9 @@ func TestReadingAllPullRequestsFails(t *testing.T) {
 	if n := s.count(t, "followed WHERE pulls_wait BETWEEN now() + interval '5 s' AND now() + interval '12 s' AND due_at < now() + interval '12 s'"); n != 1 {
 		t.Error("the next try is not in about ten seconds")
 	}
+	if n := s.count(t, "followed WHERE pulls_failures = 1 AND failures = 0"); n != 1 {
+		t.Error("the failure was not counted, or not as one with pull requests only")
+	}
 	s.exec(t, "UPDATE followed SET pulls_wait = now() + interval '1 minute'")
 	s.tell(t, 1, "") // a message must not have it wait for longer
 	s.quiet(t)
@@ -523,6 +644,9 @@ func TestReadingAllPullRequestsFails(t *testing.T) {
 		s.tell(t, 1, "")
 		want = append(want, "refs/heads/main "+[]string{"a1", "b0", "b1"}[n]+" "+fmt.Sprint("b", n))
 		s.waitForChanges(t, c, 1, want...)
+	}
+	if n := s.count(t, "followed WHERE pulls_failures = 1"); n != 1 {
+		t.Error("waiting counts as another failure")
 	}
 	if n := tries() - before; before == 0 || n != 0 {
 		t.Errorf("Giteon has tried to read all %d times before the time came, and %d times then", n, before)
@@ -819,8 +943,7 @@ func TestLookThatNeverEnds(t *testing.T) {
 	if n := s.looks() - before; n != 0 {
 		t.Errorf("Giteon has looked %d times without a pause", n)
 	}
-	s.due(t)
-	s.waitForState(t, c, 1, "following")
+	s.follow(t, c, 1) // an administrator can end the pause
 }
 
 // Doing it again must not end the messages, whatever happens in between.

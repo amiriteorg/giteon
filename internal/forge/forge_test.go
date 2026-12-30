@@ -73,14 +73,17 @@ func TestLargeAnswers(t *testing.T) {
 		return failed, int(all.most.Load())
 	}
 	list := func(c *Client) error {
-		_, _, err := c.Repositories(context.Background(), "", ByID, 1, 50)
+		_, skipped, _, err := c.Repositories(context.Background(), "", ByID, 1, 50)
+		if skipped > 0 {
+			return ErrTooLarge
+		}
 		return err
 	}
 	if failed, most := try(1<<20, 40, list); len(failed) != 0 || most != largeAtOnce {
 		t.Errorf("40 people with 1 MiB each: %d at once, and %v", most, failed)
 	}
-	if failed, most := try(100<<10, 40, list); len(failed) != 0 || most != 0 {
-		t.Errorf("control: 100 KiB each: %d at once, and %v", most, failed)
+	if failed, most := try(50<<10, 40, list); len(failed) != 0 || most != 0 {
+		t.Errorf("control: 50 KiB each: %d at once, and %v", most, failed)
 	}
 	if failed, _ := try(maxAnswer, 1, list); len(failed) != 1 || !errors.Is(failed[0], ErrTooLarge) {
 		t.Errorf("more than 2 MiB: %v", failed)
@@ -94,7 +97,7 @@ func TestLargeAnswers(t *testing.T) {
 	}
 	refs := func(c *Client) error {
 		var list []any
-		_, err := c.getList(context.Background(), "", "", nil, &list)
+		_, err := c.getLong(context.Background(), "", "", nil, &list)
 		return err
 	}
 	if failed, _ := try(maxAnswer, 1, refs); len(failed) != 0 {

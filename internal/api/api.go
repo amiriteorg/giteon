@@ -108,11 +108,12 @@ func (a *api) repositories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		list []forge.Repository
-		more bool
+		list    []forge.Repository
+		skipped int
+		more    bool
 	)
 	err := a.auth.Do(r, func(ctx context.Context, access string) (err error) {
-		list, more, err = a.forge.Repositories(ctx, access, forge.ByID, page, limit)
+		list, skipped, more, err = a.forge.Repositories(ctx, access, forge.ByID, page, limit)
 		return err
 	})
 	if err != nil {
@@ -121,8 +122,9 @@ func (a *api) repositories(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := struct {
 		Repositories []repository `json:"repositories"`
+		Skipped      int          `json:"skipped,omitempty"`
 		NextCursor   string       `json:"next_cursor,omitempty"`
-	}{Repositories: make([]repository, len(list))}
+	}{Repositories: make([]repository, len(list)), Skipped: skipped}
 	for i, item := range list {
 		answer.Repositories[i] = describe(item)
 	}

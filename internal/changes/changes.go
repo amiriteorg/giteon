@@ -54,23 +54,25 @@ const (
 	// A look may take this long. After the lease, another one begins.
 	patience = time.Minute
 	lease    = 2 * patience
-	// Reading the pull requests must leave some of that for the refs.
-	pullPatience = 40 * time.Second
 	// So many failures in a row are more than a restart of the forge.
 	stuckAfter = 5
 	// Pull requests can get a time that is a bit older than what was seen already: one begins earlier, and is written
-	// later. Anything else that is older, somebody has set by hand. All are read once a day, for those.
-	overlap, readAll = 5 * time.Minute, 24 * time.Hour
+	// later. Anything else that is older, somebody has set by hand. All are read once a day, for those,
+	// and once an hour if one is missing.
+	overlap, readAll, readMissing = 5 * time.Minute, 24 * time.Hour, time.Hour
 	// How long changes are kept, and a repository that is no longer shared with Giteon.
 	keepChanges, keepLost = 90 * 24 * time.Hour, 30 * 24 * time.Hour
 	lookers               = 4
-
-	// Only the pull requests couldn't be read.
-	pullProblem = "pull_requests"
-
-	// The time of the next try. It counts from the number of failures before this one.
-	later = "now() + least(interval '1 hour', interval '10 seconds' * 2 ^ least(failures, 20)) * (0.9 + random() * 0.2)"
 )
+
+// later is the time of the next try, in SQL. The column counts the failures before this one.
+func later(column string) string {
+	return "now() + least(interval '1 hour', interval '10 seconds' * 2 ^ least(" + column + ", 20)) * (0.9 + random() * 0.2)"
+}
+
+// PullPatience is how long a look may take for the pull requests. It has to leave some time for the refs. It is a variable
+// for tests.
+var PullPatience = 40 * time.Second
 
 // Reader is Giteon's own account, with which it looks. Repositories have to be shared with it.
 type Reader struct{ Name, Token string }
@@ -122,7 +124,7 @@ func (s *Service) Follow(ctx context.Context, access string, r forge.Repository)
 			return err
 		}
 		_, err = s.db.Exec(ctx, `INSERT INTO followed (repository_id, secret) VALUES ($1, $2)
-			ON CONFLICT (repository_id) DO UPDATE SET secret = excluded.secret, failures = 0, problem = NULL`,
+			ON CONFLICT (repository_id) DO UPDATE SET secret = excluded.secret, failures = 0, problem = NULL, pulls_failures = 0, pulls_wait = NULL`,
 			r.ID, s.box.Seal(nil, nil, secret, number(r.ID)))
 		if err != nil {
 			return err
@@ -202,8 +204,10 @@ func (s *Service) Status(ctx context.Context, repository int64) (Status, error) 
 		st       Status
 		failures int
 		problem  *string
+		missing  bool
 	)
-	err := s.db.QueryRow(ctx, "SELECT failures, problem, checked_at FROM followed WHERE repository_id = $1", repository).Scan(&failures, &problem, &st.CheckedAt)
+	err := s.db.QueryRow(ctx, "SELECT failures, problem, checked_at, pulls_missing FROM followed WHERE repository_id = $1", repository).
+		Scan(&failures, &problem, &st.CheckedAt, &missing)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return st, ErrNotFollowed
 	} else if err != nil {
@@ -219,10 +223,12 @@ func (s *Service) Status(ctx context.Context, repository int64) (Status, error) 
 		return st, err
 	}
 	switch {
-	case failures >= stuckAfter && st.Problem != pullProblem:
+	case failures >= stuckAfter:
 		st.State = "stuck"
 	case failures > 0:
 		st.State = "late"
+	case missing:
+		st.State, st.Problem = "late", "pull_requests"
 	case st.CheckedAt == nil:
 		st.State = "waiting"
 	default:
@@ -324,7 +330,7 @@ func (s *Service) next(ctx context.Context) (found bool, err error) {
 	)
 	// Whoever had this lease has not given it back, so giteond died during a look. Maybe it was because of the look, and
 	// the next one must wait like after any other failure.
-	if _, err = s.db.Exec(ctx, "UPDATE followed SET leased_until = NULL, failures = failures + 1, problem = 'interrupted', due_at = "+later+
+	if _, err = s.db.Exec(ctx, "UPDATE followed SET leased_until = NULL, failures = failures + 1, problem = 'interrupted', due_at = "+later("failures")+
 		" WHERE leased_until < now()"); err != nil {
 		return false, err
 	}
@@ -364,12 +370,14 @@ type state struct {
 
 // pulls is what a look has found out about pull requests. If it couldn't read all that it wanted, the rest still counts.
 type pulls struct {
-	read   map[int64]forge.PullRequest // those that may have changed
-	gone   []int64                     // deleted
-	all    bool                        // every one was looked at
-	err    error                       // the forge's answer couldn't be used
-	allErr bool                        // that was while reading all of them
-	waits  bool                        // it should read all of them, but that has failed before, and it is too early to try again
+	read    map[int64]forge.PullRequest // those that may have changed
+	gone    []int64                     // deleted
+	skipped int                         // the forge's answer about them is too long
+	all     bool                        // every one was looked at
+	unread  int                         // then: how many there are besides those that Giteon knows now
+	err     error                       // the forge's answer couldn't be used
+	allErr  bool                        // that was while reading all of them
+	waits   bool                        // it should read all of them, but that has failed before, and it is too early to try again
 }
 
 func (s *Service) look(ctx context.Context, repository int64) (now state, err error) {
@@ -384,7 +392,7 @@ func (s *Service) look(ctx context.Context, repository int64) (now state, err er
 	} else if now.pulls, err = s.lookAtPulls(ctx, r); err != nil {
 		return now, err
 	}
-	// Anybody who may open a pull request can make the list too long to read. That must not hide the branches.
+	// Whatever is wrong with the pull requests must not hide the branches.
 	now.refs, err = s.forge.Refs(ctx, s.reader.Token, r)
 	return now, err
 }
@@ -393,8 +401,9 @@ func (s *Service) look(ctx context.Context, repository int64) (now state, err er
 func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pulls, err error) {
 	var newest, readAt *time.Time
 	var tooEarly bool
+	var unread int
 	err = s.db.QueryRow(ctx, `SELECT (SELECT max(updated_at) FROM pull_requests WHERE repository_id = $1), pulls_read_at,
-		coalesce(pulls_wait > now(), false) FROM followed WHERE repository_id = $1`, r.ID).Scan(&newest, &readAt, &tooEarly)
+		coalesce(pulls_wait > now(), false), pulls_unread FROM followed WHERE repository_id = $1`, r.ID).Scan(&newest, &readAt, &tooEarly, &unread)
 	if err != nil {
 		return now, err
 	}
@@ -402,7 +411,7 @@ func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pull
 	if err != nil {
 		return now, err
 	}
-	ctx, cancel := context.WithTimeout(ctx, pullPatience)
+	ctx, cancel := context.WithTimeout(ctx, PullPatience)
 	defer cancel()
 	now.read = map[int64]forge.PullRequest{}
 	if readAt != nil {
@@ -410,20 +419,21 @@ func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pull
 		if newest != nil {
 			since = newest.Add(-overlap)
 		}
-		list, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, since)
+		list, skipped, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, since)
 		if err != nil {
 			now.err = err
 			return now, nil
 		}
-		count := len(old)
 		for _, p := range list {
-			if _, again := now.read[p.Number]; !again && old[p.Number] == "" {
-				count++
-			}
 			now.read[p.Number] = p
 		}
+		now.skipped = skipped
+		again := readAll
+		if unread != 0 {
+			again = readMissing
+		}
 		// Otherwise some were deleted, or are missing here.
-		if count == total && time.Since(*readAt) < readAll {
+		if now.known(old)+unread == total && time.Since(*readAt) < again {
 			return now, nil
 		}
 	}
@@ -437,11 +447,23 @@ func (s *Service) lookAtPulls(ctx context.Context, r forge.Repository) (now pull
 	return now, nil
 }
 
+// known counts the pull requests that Giteon knows after this look.
+func (p *pulls) known(old map[int64]string) int {
+	n := len(old) - len(p.gone)
+	for number := range p.read {
+		if old[number] == "" {
+			n++
+		}
+	}
+	return n
+}
+
 func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[int64]string, now *pulls) error {
-	list, _, err := s.forge.PullRequests(ctx, s.reader.Token, r, time.Time{})
+	list, skipped, total, err := s.forge.PullRequests(ctx, s.reader.Token, r, time.Time{})
 	if err != nil {
 		return err
 	}
+	now.skipped = skipped
 	missing := map[int64]bool{}
 	for number := range old {
 		missing[number] = true
@@ -461,6 +483,8 @@ func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[
 			if old[number] != "" {
 				now.gone = append(now.gone, number)
 			}
+		} else if errors.Is(err, forge.ErrTooLarge) {
+			continue // one of those that were skipped
 		} else if err != nil {
 			now.gone = nil
 			return err
@@ -468,7 +492,7 @@ func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[
 			now.read[number] = p
 		}
 	}
-	now.all = true
+	now.all, now.unread = true, total-now.known(old)
 	return nil
 }
 
@@ -476,18 +500,20 @@ func (s *Service) readAllPulls(ctx context.Context, r forge.Repository, old map[
 func (s *Service) store(ctx context.Context, repository, hints int64, until time.Time, now state) error {
 	var failures int
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		var first, firstPulls bool
+		var first bool
+		p := now.pulls
 		// If a message has arrived in the meantime, it may be about something that this look has missed.
-		err := tx.QueryRow(ctx, `UPDATE followed SET leased_until = NULL, checked_at = now(),
-			failures = CASE WHEN $5 THEN failures + 1 WHEN $6 THEN failures ELSE 0 END,
-			problem = CASE WHEN $5 OR $6 THEN $9 END,
+		err := tx.QueryRow(ctx, `UPDATE followed SET leased_until = NULL, failures = 0, problem = NULL, checked_at = now(),
 			due_at = CASE WHEN hints <> $3 THEN now() ELSE least(now() + $4::interval * (0.9 + random() * 0.2),
-				CASE WHEN $5 THEN `+later+` WHEN $6 THEN pulls_wait END) END,
-			pulls_read_at = CASE WHEN $7 THEN now() ELSE pulls_read_at END,
-			pulls_wait = CASE WHEN $8 THEN `+later+` WHEN $5 OR $6 THEN pulls_wait END
-			FROM (SELECT checked_at IS NULL AS first, pulls_read_at IS NULL AS first_pulls FROM followed WHERE repository_id = $1 FOR UPDATE) AS before
-			WHERE repository_id = $1 AND leased_until = $2 RETURNING before.first, before.first_pulls, failures`,
-			repository, until, hints, interval, now.pulls.err != nil, now.pulls.waits, now.pulls.all, now.pulls.allErr, pullProblem).Scan(&first, &firstPulls, &failures)
+				CASE WHEN $5 THEN `+later("pulls_failures")+` WHEN $6 THEN pulls_wait END) END,
+			pulls_failures = CASE WHEN $5 THEN pulls_failures + 1 WHEN $6 THEN pulls_failures ELSE 0 END,
+			pulls_wait = CASE WHEN $7 THEN `+later("pulls_failures")+` WHEN $5 OR $6 THEN pulls_wait END,
+			pulls_read_at = CASE WHEN $8 THEN now() ELSE pulls_read_at END,
+			pulls_unread = CASE WHEN $8 THEN $9 ELSE pulls_unread END,
+			pulls_missing = $5 OR $6 OR $10 OR CASE WHEN $8 THEN $9 ELSE pulls_unread END <> 0
+			FROM (SELECT checked_at IS NULL AS first FROM followed WHERE repository_id = $1 FOR UPDATE) AS before
+			WHERE repository_id = $1 AND leased_until = $2 RETURNING before.first, pulls_failures`,
+			repository, until, hints, interval, p.err != nil, p.waits, p.allErr, p.all, p.unread, p.skipped > 0).Scan(&first, &failures)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return errOvertaken
 		} else if err != nil {
@@ -495,8 +521,7 @@ func (s *Service) store(ctx context.Context, repository, hints int64, until time
 		}
 		batch := &pgx.Batch{}
 		change := func(kind, name string, before, after *string) {
-			// Everything is new at the first look, but nothing has changed.
-			if kind == "ref" && !first || kind == "pull_request" && !firstPulls {
+			if !first { // everything is new at the first look, but nothing has changed
 				batch.Queue("INSERT INTO changes (repository_id, kind, name, before, after) VALUES ($1, $2, $3, $4, $5)", repository, kind, name, before, after)
 			}
 		}
@@ -573,7 +598,7 @@ func (s *Service) failed(ctx context.Context, repository, hints int64, until tim
 	}
 	var failures int
 	err := s.db.QueryRow(ctx, `UPDATE followed SET leased_until = NULL, failures = failures + 1, problem = $4,
-		due_at = CASE WHEN hints = $3 THEN `+later+` ELSE now() END
+		due_at = CASE WHEN hints = $3 THEN `+later("failures")+` ELSE now() END
 		WHERE repository_id = $1 AND leased_until = $2 RETURNING failures`,
 		repository, until, hints, problem).Scan(&failures)
 	if errors.Is(err, pgx.ErrNoRows) { // overtaken, or not followed any more

@@ -40,6 +40,10 @@ paths:
                 type: object
                 properties:
                   repositories: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Repository" } }
+                  skipped:
+                    type: integer
+                    minimum: 1
+                    description: So many are missing on this page, because the forge's answer about them is too long.
                   next_cursor: { type: string, description: Absent on the last page. }
                 required: [repositories]
                 additionalProperties: false
@@ -187,9 +191,10 @@ components:
           description: >-
             Not_shared: Giteon's own account can't read the repository any more. An administrator of the repository can
             follow it again. No_messages: Giteon can't check the forge's messages any more, so it only looks every ten
-            minutes. Following it again repairs that too. Pull_requests: Giteon notices branches and tags, but can't read
-            all pull requests. One of them may have a text of more than a million characters, which an administrator of
-            the repository can shorten, or there are more than about 4,000. Too_large: the repository has too many
+            minutes. Following it again repairs that too. Pull_requests: Giteon notices branches and tags, but not all
+            pull requests. The forge may not answer in time, as with more than about 4,000 of them, or its answer about
+            one may be too long, for example because of a very long text. An administrator of the repository can delete
+            that one. Changes that Giteon has missed appear once it can read them. Too_large: the repository has too many
             branches, tags and pull requests, about 28,000. Interrupted: Giteon itself ended during the last look.
             Unavailable: the forge does not answer.
         checked_at: { type: string, format: date-time, description: When Giteon last saw the repository }

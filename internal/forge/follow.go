@@ -33,7 +33,7 @@ type PullRequest struct {
 // replaces what isn't, so two of them can look the same.
 func (c *Client) Refs(ctx context.Context, access string, r Repository) ([]Ref, error) {
 	var refs []Ref
-	_, err := c.getList(ctx, access, "repos/"+r.FullName+"/git/refs", nil, &refs)
+	_, err := c.getLong(ctx, access, "repos/"+r.FullName+"/git/refs", nil, &refs)
 	if r.Empty && errors.Is(err, ErrNotFound) { // it means that there is no branch, but there can be tags
 		return nil, nil
 	} else if err != nil {
@@ -57,39 +57,37 @@ func (p PullRequest) check() error {
 	return nil
 }
 
-// PullRequest returns one, or ErrNotFound.
+// PullRequest returns one, or ErrNotFound, or ErrTooLarge.
 func (c *Client) PullRequest(ctx context.Context, access string, r Repository, number int64) (p PullRequest, err error) {
-	if _, err = c.getList(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &p); err == nil {
+	if _, err = c.getLong(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &p); err == nil {
 		err = p.check()
 	}
 	return p, err
 }
 
-// PullRequests returns those that changed at this time or later, and how many there are in all. The last changed ones
-// come first, so one that changes while we read moves to a page that we have read already, and is missing.
-func (c *Client) PullRequests(ctx context.Context, access string, r Repository, since time.Time) (all []PullRequest, total int, err error) {
+// PullRequests returns those that changed at this time or later, how many it had to skip because the forge's answer about
+// them is too long, and how many there are in all. The last changed ones come first, so one that changes while we read
+// moves to a page that we have read already, and is missing.
+func (c *Client) PullRequests(ctx context.Context, access string, r Repository, since time.Time) (all []PullRequest, skipped, total int, err error) {
 	const limit = 50
+	query := url.Values{"state": {"all"}, "sort": {"recentupdate"}}
 	for page := 1; ; page++ {
-		var list []PullRequest
-		header, err := c.getList(ctx, access, "repos/"+r.FullName+"/pulls", url.Values{"state": {"all"}, "sort": {"recentupdate"},
-			"page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(limit)}}, &list)
+		list, more, count, err := readPage[PullRequest](ctx, c, access, "repos/"+r.FullName+"/pulls", query, page, limit, maxList)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, 0, err
 		}
-		if total, err = strconv.Atoi(header.Get("X-Total-Count")); err != nil {
-			return nil, 0, fmt.Errorf("%w: the number of pull requests is missing", ErrUnavailable)
-		}
+		skipped, total = skipped+more, count
 		for _, p := range list {
 			if err := p.check(); err != nil {
-				return nil, 0, err
+				return nil, 0, 0, err
 			}
 			if p.UpdatedAt.Before(since) {
-				return all, total, nil
+				return all, skipped, total, nil
 			}
 			all = append(all, p)
 		}
-		if len(list) < limit {
-			return all, total, nil
+		if len(list)+more < limit {
+			return all, skipped, total, nil
 		}
 	}
 }
