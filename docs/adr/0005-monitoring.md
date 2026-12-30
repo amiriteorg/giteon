@@ -15,7 +15,7 @@ machine. The rules are in `infra/config/prometheus/alerts.yml`, and the
 - **A backup's pause raises nothing** as long as it is shorter than two minutes. A longer one looks like an
   outage, and then backups have to change.
 - **Silence is an alarm.** One alert is always active and calls an address every few minutes. It also stops
-  when another alert could not be delivered. A service outside this machine has to notice the silence.
+  for 20 minutes when another alert could not be delivered. A service outside this machine has to notice the silence.
 - **Only Grafana has a port,** on an address that is never public. It keeps nothing: the dashboard comes
   from this repository.
 - **No private data.** The metrics have service names, status codes and times, but no paths, users or

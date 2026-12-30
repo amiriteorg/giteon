@@ -160,6 +160,9 @@ func TestCertificateRenewal(t *testing.T) {
 	if now, err := os.ReadFile(filepath.Join(tls, "edge.crt")); err != nil || !bytes.Equal(now, foreign) {
 		t.Errorf("a certificate from elsewhere was replaced (%v)", err)
 	}
+	// A damaged one is of no use to anybody.
+	write(t, filepath.Join(tls, "edge.crt"), "damaged")
+	fingerprint("git.second.localhost")
 }
 
 // GIT-010: each application role is unprivileged and can open only its own database.

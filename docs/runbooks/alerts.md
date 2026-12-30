@@ -35,7 +35,7 @@ Both files take effect without a restart. Treat the addresses as secrets.
 | `ErrorRateHigh` | More than 5% of the requests fail for 4 minutes | Look at the log of the service that the alert names, then PostgreSQL's. |
 | `DiskFilling`, `DiskAlmostFull` | Over 70%, over 80% of the space or of the number of files | Find the cause with `docker system df`, `df -i` and `du`. Unused images are safe to remove. Never delete files in Forgejo's or PostgreSQL's volume by hand. |
 | `CertificateExpiring` | Less than 14 days left | Renewal has failed. In the lab, `lab.sh up` makes a new certificate. It leaves one from elsewhere alone. |
-| `BackupLate` | No backup from the last 26 hours, or none at all | Run `backup.sh` and read its output. Then look at the schedule. |
+| `BackupLate` | No backup from the last 26 hours, or none at all | Run `backup.sh` and read its output. Then look at the schedule. For an instance that no longer exists, delete its files in `.lab/metrics`. |
 | `BackupFailed` | The last run stopped with an error | Read its output. A second run may be enough. Check that the service is up again. |
 | `NotReporting` | A source of data is gone for 5 minutes | Alerts that depend on it can't fire. Restart that service. |
 | `Watchdog` | Always active. It goes to the heartbeat service only | Nothing. If it stops, look at Alertmanager's log: an alert could not be delivered, or the monitoring is down. |

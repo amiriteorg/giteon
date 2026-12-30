@@ -156,12 +156,13 @@ tests:
   - name: the watchdog
     interval: 15s
     input_series:
-      - { series: 'alertmanager_notifications_failed_total{receiver_name="owner",reason="a"}', values: "0x40 1x80" }
-      - { series: 'alertmanager_notifications_failed_total{receiver_name="heartbeat",reason="a"}', values: "0+1x120" }
+      - { series: 'alertmanager_notifications_failed_total{receiver_name="owner",reason="a"}', values: "0x40 1x100" }
+      - { series: 'alertmanager_notifications_failed_total{receiver_name="heartbeat",reason="a"}', values: "0+1x140" }
     promql_expr_test:
       - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 10m, exp_samples: [{ labels: "{}", value: 1 }] }
       - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 11m }
-      - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 21m, exp_samples: [{ labels: "{}", value: 1 }] }
+      - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 29m }
+      - { expr: 'count(ALERTS{alertname="Watchdog"})', eval_time: 31m, exp_samples: [{ labels: "{}", value: 1 }] }
 
   - name: no backup at all, and a failed run
     interval: 15s

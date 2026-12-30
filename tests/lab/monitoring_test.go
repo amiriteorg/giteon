@@ -103,7 +103,8 @@ func TestMonitoring(t *testing.T) {
 			var tree any
 			prometheus(t, env.project, "parse_query", url.Values{"query": {expr}}, &tree)
 			for _, s := range selectors(tree) {
-				if !strings.Contains(s, `"ALERTS"`) && len(query(t, env.project, s)) == 0 {
+				// ALERTS and ALERTS_FOR_STATE exist only while an alert is active; see TestAlertsArrive.
+				if !strings.Contains(s, `"ALERTS`) && len(query(t, env.project, s)) == 0 {
 					t.Errorf("nothing matches %s in %s", s, expr)
 				}
 			}
@@ -336,6 +337,15 @@ func TestAlertsArrive(t *testing.T) {
 		return len(query(t, project, `ALERTS{alertname=~"DiskFilling|Http3Down", alertstate="firing"}`)) == 2
 	})
 	time.Sleep(45 * time.Second)
+
+	// The dashboard shows them all, also those two.
+	for _, expr := range expressions(t) {
+		if strings.Contains(expr, "ALERTS_FOR_STATE") {
+			if rows := query(t, project, expr); len(rows) != len(want)+2 {
+				t.Errorf("the dashboard lists %d alerts, want %d: %+v", len(rows), len(want)+2, rows)
+			}
+		}
+	}
 
 	got := received()
 	if names := slices.Sorted(maps.Keys(got["/alerts/"+token])); !slices.Equal(names, want) {

@@ -44,8 +44,9 @@ init_secrets() {
 init_tls() {
   (umask 077 && mkdir -p "$GITEON_TLS_DIR")
   chmod 700 "$GITEON_TLS_DIR"
-  if [ -s "$GITEON_TLS_DIR/edge.crt" ] &&
-    ! openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -issuer | grep -q 'Giteon lab CA'; then
+  local issuer
+  if issuer=$(openssl x509 -in "$GITEON_TLS_DIR/edge.crt" -noout -issuer 2>/dev/null) &&
+    [[ $issuer != *"Giteon lab CA"* ]]; then
     say "keeping $GITEON_TLS_DIR/edge.crt, which was not made here"
     return
   fi
