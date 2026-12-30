@@ -42,6 +42,8 @@ endpoint = https://<account>.eu.r2.cloudflarestorage.com
 region = auto
 acl = private
 no_check_bucket = true
+# Debian 13's rclone asks for a version after each upload, which R2 refuses. offsite.sh compares anyway.
+no_head = true
 
 [offsite]
 type = alias
