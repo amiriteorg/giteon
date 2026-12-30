@@ -7,7 +7,6 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/forge"
 )
 
@@ -79,26 +78,19 @@ type change struct {
 
 func (a *api) listChanges(ctx context.Context, w http.ResponseWriter, r *http.Request, _ string, repository forge.Repository) error {
 	limit, ok := number(r, "limit", defaultLimit, maxLimit)
-	after := changes.Newest
-	if raw := r.URL.Query().Get("after"); raw != "" {
-		var err error
-		after, err = strconv.ParseInt(raw, 10, 64)
-		ok = ok && err == nil && after >= 0
-	}
 	if !ok {
 		return errInvalid
 	}
-	list, err := a.changes.List(ctx, repository.ID, after, limit)
+	list, cursor, err := a.changes.List(ctx, repository.ID, r.URL.Query().Get("after"), limit)
 	if err != nil {
 		return err
 	}
 	answer := struct {
 		Changes []change `json:"changes"`
 		Cursor  string   `json:"cursor"`
-	}{Changes: make([]change, len(list)), Cursor: strconv.FormatInt(max(after, 0), 10)}
+	}{Changes: make([]change, len(list)), Cursor: cursor}
 	for i, c := range list {
-		answer.Cursor = strconv.FormatInt(c.ID, 10)
-		answer.Changes[i] = change{ID: answer.Cursor, Kind: c.Kind, Name: c.Name, Before: c.Before, After: c.After, SeenAt: c.SeenAt}
+		answer.Changes[i] = change{ID: strconv.FormatInt(c.ID, 10), Kind: c.Kind, Name: c.Name, Before: c.Before, After: c.After, SeenAt: c.SeenAt}
 	}
 	write(w, http.StatusOK, answer)
 	return nil

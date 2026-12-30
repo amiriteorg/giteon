@@ -25,7 +25,8 @@ type fakeForge struct {
 	users     map[int64]string
 	members   map[int64][]int64 // who may see a repository
 	content   map[int64]*content
-	slow      func(path string) // called before each answer to Giteon's own account
+	slow      func(path string)      // called before each answer to Giteon's own account
+	refuse    func(call string) bool // called before each answer to anybody, with "GET /api/v1/user"
 	consent   map[int64]*consent
 	narrow    map[int64][]string // the scopes of a person who agreed to fewer than Giteon asks for
 	codes     map[string]code
@@ -94,6 +95,13 @@ func newForge(t *testing.T) *fakeForge {
 				slow(r.URL.Path)
 			}
 		}
+		f.mu.Lock()
+		refuse := f.refuse
+		f.mu.Unlock()
+		if refuse != nil && refuse(r.Method+" "+r.URL.Path) {
+			answer(w, 502, nil)
+			return
+		}
 		if status := f.get(func() int { return f.status }); status != 0 {
 			answer(w, status, map[string]any{"message": "secret detail"})
 			return
@@ -119,7 +127,7 @@ func (f *fakeForge) set(change func()) {
 func (f *fakeForge) repository(id, user int64) map[string]any {
 	return map[string]any{
 		"id": id, "full_name": fmt.Sprintf("owner/repo-%d", id), "description": "a <b>description</b>", "private": true,
-		"empty":             f.content[id] == nil || len(f.content[id].refs) == 0,
+		"empty":             f.content[id].empty(),
 		"has_pull_requests": f.content[id] == nil || !f.content[id].noPulls,
 		"default_branch":    "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",

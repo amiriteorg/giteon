@@ -149,12 +149,16 @@ var errInvalid = errors.New("invalid request")
 func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, message := http.StatusInternalServerError, "internal", "Something went wrong here. Try again later."
 	switch {
-	case errors.Is(err, errInvalid):
+	case errors.Is(err, errInvalid), errors.Is(err, changes.ErrCursor):
 		status, code, message = http.StatusBadRequest, "invalid_request", "A parameter has a value that is not allowed."
 	case errors.Is(err, changes.ErrSignature):
 		status, code, message = http.StatusUnauthorized, "unauthenticated", "The signature is wrong."
 	case errors.Is(err, changes.ErrNotFollowed):
 		status, code, message = http.StatusConflict, "not_followed", "Giteon does not follow this repository."
+	case errors.Is(err, changes.ErrBusy):
+		status, code, message = http.StatusConflict, "busy", "Somebody else is changing this at the moment. Try again."
+	case errors.Is(err, changes.ErrLostCursor):
+		status, code, message = http.StatusGone, "cursor_lost", "Some changes may be missing after this cursor. Read the current state, then go on without a cursor."
 	case errors.Is(err, forge.ErrSignedOut):
 		status, code, message = http.StatusUnauthorized, "unauthenticated", "Sign in first."
 	case errors.Is(err, forge.ErrForbidden):

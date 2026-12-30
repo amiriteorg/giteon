@@ -30,14 +30,17 @@ var (
 	ErrNotFound = errors.New("the forge has no such thing, or does not say")
 	// ErrUnavailable covers everything else, from a timeout to an answer that makes no sense.
 	ErrUnavailable = errors.New("the forge did not answer as expected")
+	// ErrTooLarge means that the answer is longer than Giteon wants to read.
+	ErrTooLarge = fmt.Errorf("%w: its answer is too large", ErrUnavailable)
 )
 
 // Scopes is what a person consents to. Forgejo asks once and keeps the first answer until the person withdraws
 // it, so this has to cover what Giteon will do for them and not only what it does today.
 var scopes = []string{"openid", "read:user", "read:organization", "write:repository", "write:issue"}
 
-// All refs of a repository come in one answer, about 300 bytes for each.
-const maxAnswer = 64 << 20
+// All refs of a repository come in one answer, about 300 bytes for each, so this is enough for some 28,000. A user can
+// make many more, and Giteon has to hold several answers at a time.
+const maxAnswer = 8 << 20
 
 // Tokens act for one person.
 type Tokens struct {
@@ -279,7 +282,10 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 	if into == nil {
 		return res.Header, nil
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, maxAnswer)).Decode(into); err != nil {
+	limited := &io.LimitedReader{R: res.Body, N: maxAnswer}
+	if err := json.NewDecoder(limited).Decode(into); err != nil && limited.N <= 0 {
+		return nil, ErrTooLarge
+	} else if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
 	return res.Header, nil

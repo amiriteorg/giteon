@@ -23,17 +23,23 @@ comes with GIT-029, when Giteon has somebody to send messages to.
 - **One look at a time for each repository.** If a message arrives during a look, another look follows. If a look takes
   longer than two minutes, its result is thrown away.
 - **After a failure, Giteon tries again**, after ten seconds at first and once an hour in the end. After five failures
-  the API says `stuck`, with the reason. After 30 days without an answer it forgets the repository.
+  the API says `stuck`, with the reason. After 30 days without an answer it forgets the repository. A look during which
+  giteond died is a failure too, so that no repository can end it again and again.
 - **Everybody who reads changes keeps a place in the list**, by the last answer's cursor. So nothing is missed after an
-  outage of the reader either, for 90 days.
+  outage of the reader either, for 90 days. A cursor also names the list. If the database was restored or the repository
+  was not followed for a while, Giteon refuses older cursors with `cursor_lost`, because it can't know what is missing.
+- **Pull requests are compared by their number too.** Forgejo lists the last changed ones first, so usually Giteon reads
+  only those. If the number of all doesn't fit, one was deleted, and it reads all of them. It also does that once a day,
+  because an administrator can close one with an old date.
 
 ## What Forgejo 15 does
 
 - It tries to deliver each message once. If nobody answers, the message is gone.
 - `GET /repos/{owner}/{repo}/git/refs` returns all branches, tags and heads of pull requests in one answer, as they were
   at one moment. Lists in pages can miss one that moves in between.
-- An empty repository answers that request with 404. So does the list of pull requests if they are switched off, as they
-  are for mirrors.
+- A repository without any ref answers that request with 404. One without a branch is `empty`, but can have tags. The list
+  of pull requests is a 404 in both cases, and if pull requests are switched off, as they are for mirrors.
+- Its JSON replaces what isn't UTF-8 in the name of a ref. Two such names can become the same.
 
 ## Limits
 
@@ -45,7 +51,11 @@ comes with GIT-029, when Giteon has somebody to send messages to.
 - The first look reads all pull requests, 50 at a time. If that takes longer than a minute, it fails. We haven't
   tried a repository of that size.
 - If Giteon's account in the forge is replaced, as after `lab.sh sign-out-everybody`, or gets another name, an
-  administrator has to follow each private repository again. The API shows `not_shared` until then.
+  administrator has to follow each repository again. The API shows `not_shared` until then for a private one. Giteon
+  can still read a public one, but no messages, so it notices changes within ten minutes and shows `no_messages`.
+- An answer of the forge may have 8 MiB. That is enough for some 28,000 branches, tags and pull requests in a repository.
+  Beyond that the API shows `too_large`.
+- Refs whose names aren't UTF-8 are left out.
 - Users can point their own webhooks at giteond. It answers them as it answers anybody on the internet.
 
 The tests are in `cmd/giteond/changes_test.go` (with a forge that loses, repeats and delays) and

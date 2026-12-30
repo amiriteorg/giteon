@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
@@ -15,6 +16,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/amiriteorg/giteon/internal/apitest"
 )
 
 const (
@@ -30,6 +33,21 @@ type content struct {
 	calls int // how often somebody asked for the refs
 	// Somebody has switched pull requests off, or the repository is a mirror.
 	noPulls bool
+}
+
+// ours returns the hooks that send messages to Giteon.
+func (c *content) ours() (hooks []map[string]any) {
+	for _, h := range c.hooks {
+		if strings.Contains(h["url"].(string), "/internal/") {
+			hooks = append(hooks, h)
+		}
+	}
+	return hooks
+}
+
+// empty is what Forgejo calls a repository without a branch. It can still have tags.
+func (c *content) empty() bool {
+	return c == nil || !slices.ContainsFunc(slices.Collect(maps.Keys(c.refs)), func(name string) bool { return strings.HasPrefix(name, "refs/heads/") })
 }
 
 type pull struct {
@@ -70,10 +88,11 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		answer(w, 200, list)
 	})
 	in("GET pulls", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
-		if c.noPulls {
+		if c.noPulls || c.empty() {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(c.pulls)))
 		if r.FormValue("state") != "all" || r.FormValue("sort") != "recentupdate" {
 			answer(w, 422, nil)
 			return
@@ -86,6 +105,15 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			list = append(list, map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated})
 		}
 		answer(w, 200, list)
+	})
+	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		for _, p := range c.pulls {
+			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+				answer(w, 200, map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated})
+				return
+			}
+		}
+		answer(w, 404, map[string]any{"message": "secret detail"})
 	})
 	in("PUT collaborators/{who}", true, func(w http.ResponseWriter, r *http.Request, id int64, _ *content) {
 		var body struct{ Permission string }
@@ -102,9 +130,12 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		f.members[id] = slices.DeleteFunc(f.members[id], func(user int64) bool { return user == reader })
 		w.WriteHeader(204)
 	})
-	in("GET hooks", true, func(w http.ResponseWriter, _ *http.Request, _ int64, c *content) {
+	in("GET hooks", true, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		page, _ := strconv.Atoi(r.FormValue("page"))
+		limit, _ := strconv.Atoi(r.FormValue("limit"))
+		page, limit = max(page, 1), min(limit, 50)
 		list := []any{} // Forgejo doesn't tell the secret
-		for _, h := range c.hooks {
+		for _, h := range c.hooks[min(len(c.hooks), (page-1)*limit):min(len(c.hooks), page*limit)] {
 			list = append(list, map[string]any{"id": h["id"], "config": map[string]any{"url": h["url"], "content_type": "json"}})
 		}
 		answer(w, 200, list)
@@ -142,10 +173,11 @@ func (f *fakeForge) message(t *testing.T, repository int64, body string) (addres
 	t.Helper()
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if n := len(f.content[repository].hooks); n != 1 {
-		t.Fatalf("the repository has %d hooks", n)
+	hooks := f.content[repository].ours()
+	if len(hooks) != 1 {
+		t.Fatalf("the repository has %d hooks", len(hooks))
 	}
-	h := f.content[repository].hooks[0]
+	h := hooks[0]
 	mac := hmac.New(sha256.New, []byte(h["secret"].(string)))
 	mac.Write([]byte(body))
 	return h["url"].(string), hex.EncodeToString(mac.Sum(nil))
@@ -237,19 +269,33 @@ func (s *server) waitForChanges(t *testing.T, c *http.Client, repository int64, 
 		}
 	}()
 	waitFor(t, "the changes", func() bool { got, _ = s.list(t, c, repository, "0"); return len(got) >= len(want) })
-	if !slices.Equal(got, want) {
+	s.quiet(t) // the next look must not find anything else
+	if got, _ = s.list(t, c, repository, "0"); !slices.Equal(got, want) {
 		t.Error("other changes than expected")
 	}
 }
+
+// quiet waits until all looks have ended.
+func (s *server) quiet(t *testing.T) {
+	t.Helper()
+	waitFor(t, "the end of all looks", func() bool { return s.count(t, "followed WHERE leased_until IS NOT NULL OR due_at <= now()") == 0 })
+}
+
+func (s *server) looks() int { return s.forge.get(func() int { return s.forge.content[1].calls }) }
 
 // Forgejo sends each message once, in any order, and a network can repeat one. Giteon has to end up with the forge's
 // state every time.
 func TestMessages(t *testing.T) {
 	for name, tell := range map[string]func(t *testing.T, s *server){
 		"delivered": func(t *testing.T, s *server) { s.tell(t, 1, "second") },
-		"twice":     func(t *testing.T, s *server) { s.tell(t, 1, "second"); s.tell(t, 1, "second") },
+		"twice": func(t *testing.T, s *server) {
+			s.tell(t, 1, "second")
+			s.quiet(t)
+			s.tell(t, 1, "second")
+		},
 		"in the wrong order": func(t *testing.T, s *server) {
 			s.tell(t, 1, "second")
+			s.quiet(t)
 			s.tell(t, 1, "first")
 		},
 		"lost": func(t *testing.T, s *server) {
@@ -386,13 +432,12 @@ func TestSlowLook(t *testing.T) {
 		s.tell(t, 1, "")
 		<-looking
 		s.tell(t, 1, "")
-		hints := s.count(t, "followed WHERE due_at <= now()")
+		before := s.looks() // without the one that is held
 		release()
-		if hints != 1 {
-			t.Error("the message was lost")
+		s.quiet(t)
+		if n := s.looks() - before; n != 2 {
+			t.Errorf("%d looks, want the held one and another", n)
 		}
-		before := s.forge.get(func() int { return s.forge.content[1].calls })
-		waitFor(t, "a second look", func() bool { return s.forge.get(func() int { return s.forge.content[1].calls }) > before })
 	})
 	t.Run("overtaken", func(t *testing.T) {
 		waitFor(t, "quiet", func() bool { return s.count(t, "followed WHERE leased_until IS NULL AND due_at > now()") == 1 })
@@ -401,6 +446,7 @@ func TestSlowLook(t *testing.T) {
 		s.tell(t, 1, "")
 		<-looking
 		s.exec(t, "UPDATE followed SET leased_until = now() - interval '1 second', due_at = now()") // two minutes later
+		waitFor(t, "the end of the lease", func() bool { return s.count(t, "followed WHERE leased_until IS NULL") == 1 })
 		s.forge.push(1, "refs/heads/main", "b2")
 		s.tell(t, 1, "")
 		s.waitForChanges(t, c, 1, "refs/heads/main a1 b2")
@@ -482,4 +528,281 @@ func TestWhoMayFollow(t *testing.T) {
 	if got := slices.Collect(maps.Keys(s.forge.content[2].refs)); len(got) != 1 || s.count(t, "followed") != 1 {
 		t.Error("the other repository is gone too")
 	}
+}
+
+// What Forgejo says about a repository without a branch is special: there are no pull requests, not even an empty list.
+func TestEmptyRepository(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.follow(t, c, 1)
+	s.forge.push(1, "refs/tags/v1", "a1")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "refs/tags/v1 - a1")
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "refs/tags/v1 - a1", "refs/heads/main - a1")
+}
+
+// Pull requests can change without a newer time, and be deleted.
+func TestPullRequestsInThePast(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	set := func(change func(c *content)) {
+		s.forge.set(func() { change(s.forge.content[1]) })
+		s.tell(t, 1, "")
+	}
+	s.forge.set(func() {
+		for n := range int64(60) {
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{n + 1, "open", false, at.Add(time.Duration(n) * time.Hour)})
+		}
+	})
+	s.follow(t, c, 1)
+
+	set(func(c *content) { // it was the first to begin, and the last to be written
+		c.pulls[58].state, c.pulls[58].updated = "closed", at.Add(59*time.Hour-time.Second)
+	})
+	want := []string{"59 open closed"}
+	s.waitForChanges(t, c, 1, want...)
+
+	set(func(c *content) { c.pulls = slices.Delete(c.pulls, 9, 10) })
+	want = append(want, "10 open -")
+	s.waitForChanges(t, c, 1, want...)
+
+	set(func(c *content) { c.pulls[0].state = "closed" }) // through the API, with the old time
+	s.quiet(t)
+	s.waitForChanges(t, c, 1, want...)
+	s.exec(t, "UPDATE followed SET pulls_read_at = now() - interval '25 hours'")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, append(want, "1 open closed")...)
+}
+
+// One that moves to the first page while Giteon reads the others was not deleted.
+func TestPullRequestMovesDuringALook(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	at := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+	s.forge.set(func() {
+		for n := range int64(60) {
+			s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{n + 1, "open", false, at.Add(time.Duration(n) * time.Hour)})
+		}
+	})
+	s.follow(t, c, 1)
+	var pages atomic.Int32
+	s.forge.set(func() {
+		s.forge.slow = func(path string) {
+			if strings.HasSuffix(path, "/pulls") && pages.Add(1) == 2 {
+				s.forge.set(func() {
+					s.forge.content[1].pulls[0].state, s.forge.content[1].pulls[0].updated = "closed", at.Add(100*time.Hour)
+				})
+			}
+		}
+	})
+	s.exec(t, "UPDATE followed SET pulls_read_at = now() - interval '25 hours'")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "1 open closed")
+	if pages.Load() < 2 {
+		t.Error("control: Giteon has not read the second page")
+	}
+}
+
+// A user can make a repository with more refs than Giteon can hold. That is this repository's problem only.
+func TestTooManyRefs(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.forge.push(2, "refs/heads/main", "a1")
+	s.follow(t, c, 1)
+	s.follow(t, c, 2)
+	s.forge.set(func() {
+		for n := range 100_000 {
+			s.forge.content[1].refs[fmt.Sprintf("refs/heads/some-longer-name-%d", n)] = strings.Repeat("a", 40)
+		}
+	})
+	s.tell(t, 1, "")
+	if body := s.waitForState(t, c, 1, "late"); !strings.Contains(body, `"problem":"too_large"`) {
+		t.Errorf("no reason: %s", body)
+	}
+	s.forge.push(2, "refs/heads/main", "b2")
+	s.tell(t, 2, "")
+	s.waitForState(t, c, 2, "following")
+	waitFor(t, "the other repository's change", func() bool { lines, _ := s.list(t, c, 2, "0"); return len(lines) == 1 })
+}
+
+// A look that ends giteond must not go on ending it.
+func TestLookThatNeverEnds(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.follow(t, c, 1)
+	before := s.looks()
+	for range 5 {
+		s.exec(t, "UPDATE followed SET leased_until = now() - interval '1 second', due_at = now() - interval '2 minutes'")
+		waitFor(t, "the end of the lease", func() bool { return s.count(t, "followed WHERE leased_until IS NULL") == 1 })
+	}
+	if body := s.waitForState(t, c, 1, "stuck"); !strings.Contains(body, `"problem":"interrupted"`) {
+		t.Errorf("no reason: %s", body)
+	}
+	if n := s.looks() - before; n != 0 {
+		t.Errorf("Giteon has looked %d times without a pause", n)
+	}
+	s.due(t)
+	s.waitForState(t, c, 1, "following")
+}
+
+// Doing it again must not end the messages, whatever happens in between.
+func TestFollowAgain(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.forge.set(func() {
+		for n := range 60 { // somebody else's
+			s.forge.content[1].hooks = append(s.forge.content[1].hooks, map[string]any{"id": int64(1000 + n), "url": "https://example.invalid/", "secret": "x"})
+		}
+	})
+	s.follow(t, c, 1)
+	hooks := func() int { return s.forge.get(func() int { return len(s.forge.content[1].ours()) }) }
+	newest := func() int {
+		return s.forge.get(func() (id int) {
+			for _, h := range s.forge.content[1].ours() {
+				id = h["id"].(int)
+			}
+			return id
+		})
+	}
+	path := "/api/v1/repos/1/following"
+
+	// Two at once: one is refused, and the other works.
+	began, end := make(chan struct{}), make(chan struct{})
+	var held atomic.Bool
+	const makeHook = "POST /api/v1/repos/owner/repo-1/hooks"
+	hold := func() {
+		began, end = make(chan struct{}), make(chan struct{})
+		held.Store(false)
+		s.forge.set(func() {
+			s.forge.refuse = func(call string) bool {
+				if call == makeHook && held.CompareAndSwap(false, true) {
+					close(began)
+					<-end
+				}
+				return false
+			}
+		})
+	}
+	hold()
+	first := make(chan int, 1)
+	go func() { res, _ := s.request(t, c, "PUT", path); first <- res.StatusCode }()
+	<-began
+	for _, method := range []string{"PUT", "DELETE"} {
+		if res, body := s.request(t, c, method, path); res.StatusCode != 409 || !strings.Contains(body, `"busy"`) {
+			t.Errorf("%s at the same time = %d %s", method, res.StatusCode, body)
+		}
+	}
+	close(end)
+	if status := <-first; status != 200 || hooks() != 1 {
+		t.Errorf("the first = %d, and there are %d hooks", status, hooks())
+	}
+	s.tell(t, 1, "")
+
+	// The browser goes away.
+	old := newest()
+	hold()
+	ctx, leave := context.WithCancel(t.Context())
+	gone := make(chan struct{})
+	go func() {
+		defer close(gone)
+		req, _ := http.NewRequestWithContext(ctx, "PUT", s.URL+path, nil)
+		if res, err := c.Do(req); err == nil {
+			_ = res.Body.Close()
+			t.Error("control: the request did not end early")
+		}
+	}()
+	<-began
+	leave()
+	<-gone
+	close(end)
+	waitFor(t, "the end of the change", func() bool { return hooks() == 1 && newest() != old })
+	s.tell(t, 1, "")
+
+	// The forge refuses the new hook. The old one stays.
+	s.forge.set(func() { s.forge.refuse = func(call string) bool { return call == makeHook } })
+	if res, _ := s.request(t, c, "PUT", path); res.StatusCode != 503 || hooks() != 1 {
+		t.Errorf("without a new hook = %d, and there are %d", res.StatusCode, hooks())
+	}
+	s.forge.set(func() { s.forge.refuse = nil })
+	s.tell(t, 1, "")
+
+	if res, body := s.request(t, c, "DELETE", path); res.StatusCode != 204 || hooks() != 0 {
+		t.Errorf("unfollow = %d %s, and there are %d hooks", res.StatusCode, body, hooks())
+	}
+}
+
+// After sign-out-everybody, the key is another one. Giteon can still read a public repository, but no messages.
+func TestMessagesWithAnotherKey(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.follow(t, c, 1)
+	s.exec(t, "UPDATE followed SET secret = '\\x00'")
+	address, signature := s.forge.message(t, 1, "")
+	if status := s.send(t, address, signature, ""); status != http.StatusUnauthorized {
+		t.Errorf("control: the message = %d", status)
+	}
+	if body := s.waitForState(t, c, 1, "late"); !strings.Contains(body, `"problem":"no_messages"`) {
+		t.Errorf("no reason: %s", body)
+	}
+	s.follow(t, c, 1)
+	s.tell(t, 1, "")
+}
+
+// A cursor from before a restore, or from before somebody unfollowed, can't tell what is missing.
+func TestLostCursor(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.follow(t, c, 1)
+	_, none := s.list(t, c, 1, "")
+	s.forge.push(1, "refs/heads/main", "b2")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "refs/heads/main a1 b2")
+	if lines, _ := s.list(t, c, 1, none); len(lines) != 1 {
+		t.Errorf("after the first cursor: %q", lines)
+	}
+	_, last := s.list(t, c, 1, "")
+	refused := func(cursor string, status int, code string) {
+		t.Helper()
+		if res, body := s.request(t, c, "GET", "/api/v1/repos/1/changes?after="+cursor); res.StatusCode != status || !strings.Contains(body, code) {
+			t.Errorf("after %q = %d %s, want %d %s", cursor, res.StatusCode, body, status, code)
+		}
+	}
+	body := s.want(t, c, "/api/v1/repos/1/changes?after="+last, 200)
+	if apitest.Load(t).Check(t, apitest.Changes, body); strings.TrimSpace(body) != `{"changes":[],"cursor":"`+last+`"}` {
+		t.Errorf("control: after the last cursor: %s", body)
+	}
+	for _, wrong := range []string{"4", "-1", "x-4", last + "x", last[:16] + "--1", last[:17]} {
+		refused(wrong, 400, "invalid_request")
+	}
+	refused("0123456789abcdef-4", 410, "cursor_lost")
+	if res, body := s.request(t, c, "DELETE", "/api/v1/repos/1/following"); res.StatusCode != 204 {
+		t.Fatalf("unfollow = %d %s", res.StatusCode, body)
+	}
+	s.follow(t, c, 1)
+	refused(last, 410, "cursor_lost")
+}
+
+// Forgejo's JSON turns different bytes that aren't UTF-8 into the same character.
+func TestNamesThatAreNotText(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	s.forge.push(1, "refs/heads/main", "a1")
+	s.forge.push(1, "refs/heads/caf\xe8", "a1")
+	s.forge.push(1, "refs/heads/caf\xe9", "b2")
+	s.follow(t, c, 1)
+	s.forge.push(1, "refs/heads/main", "b2")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "refs/heads/main a1 b2")
+	s.tell(t, 1, "")
+	s.waitForChanges(t, c, 1, "refs/heads/main a1 b2")
 }

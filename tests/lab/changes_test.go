@@ -133,6 +133,30 @@ func TestChanges(t *testing.T) {
 	})
 	wait([]string{number + " open merged", "refs/heads/main " + after[:10] + " " + head[:10]})
 
+	// The forge lets an administrator close one with any time, and delete one. Neither has a newer time.
+	t.Run("pull requests in the past", func(t *testing.T) {
+		look := func() {
+			t.Helper()
+			sql(fmt.Sprintf("UPDATE followed SET due_at = now(), pulls_read_at = now() - interval '25 hours' WHERE repository_id = %d", made.ID))
+		}
+		env.mustGit(t, alice, dir, "push", "-q", "origin", "topic~:refs/heads/past")
+		wait([]string{"refs/heads/past - " + after[:10]})
+		env.commit(t, alice, dir, "three.txt", "3")
+		third := strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD"))
+		env.mustGit(t, alice, dir, "push", "-q", "origin", "topic:refs/heads/past")
+		wait([]string{"refs/heads/past " + after[:10] + " " + third[:10]})
+		env.api(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": "Three", "head": "past", "base": "main"}, http.StatusCreated, &pull)
+		number := fmt.Sprint(pull.Number)
+		wait([]string{number + " - open", "refs/pull/" + number + "/head - " + third[:10]})
+		env.api(t, alice, "PATCH", "/repos/"+repo+"/issues/"+number, map[string]any{"state": "closed", "updated_at": "2020-01-01T00:00:00Z"}, http.StatusCreated, nil)
+		look()
+		wait([]string{number + " open closed"})
+		env.api(t, alice, "DELETE", "/repos/"+repo+"/issues/"+number, nil, http.StatusNoContent, nil)
+		sql(fmt.Sprintf("UPDATE followed SET due_at = now() WHERE repository_id = %d", made.ID))
+		wait([]string{number + " closed -", "refs/pull/" + number + "/head " + third[:10] + " -"})
+		env.mustGit(t, alice, dir, "reset", "-q", "--hard", "HEAD~")
+	})
+
 	t.Run("messages are lost", func(t *testing.T) {
 		out, err := env.docker(t, "stop", env.container("giteond"))
 		must(t, out, err)
@@ -196,6 +220,30 @@ func TestChanges(t *testing.T) {
 		env.mustGit(t, alice, dir, "push", "-q", "origin", ":refs/heads/later")
 		wait([]string{"refs/heads/later " + head[:10] + " -"})
 		waitForState("following")
+	})
+
+	t.Run("an empty repository", func(t *testing.T) {
+		name := "empty-" + randomHex(3)
+		var empty struct {
+			ID       int64
+			FullName string `json:"full_name"`
+		}
+		env.api(t, alice, "POST", "/user/repos", map[string]any{"name": name, "private": true}, http.StatusCreated, &empty)
+		following := fmt.Sprintf("%s/api/v1/repos/%d/following", env.url(env.giteonHost), empty.ID)
+		if status, _, body := a.visit(t, "PUT", following, nil); status != http.StatusOK {
+			t.Fatalf("follow = %d %s", status, body)
+		}
+		waitFor(t, "the first look", func() bool {
+			_, _, body := a.visit(t, "GET", following, nil)
+			return strings.Contains(body, `"state":"following"`)
+		})
+		var lines []string
+		for _, ref := range []string{"refs/tags/v1", "refs/heads/main"} { // a tag without a branch is still an empty repository
+			env.mustGit(t, alice, dir, "push", "-q", strings.Replace(strings.TrimSpace(env.mustGit(t, alice, dir, "remote", "get-url", "origin")), repo, empty.FullName, 1), "v1^{commit}:"+ref)
+			lines = append(lines, ref+" - "+after[:10])
+			slices.Sort(lines)
+			waitFor(t, ref, func() bool { return slices.Equal(a.changes(t, empty.ID, "0").lines(), lines) })
+		}
 	})
 
 	do(a, "DELETE", http.StatusNoContent)

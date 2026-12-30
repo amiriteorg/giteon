@@ -227,7 +227,7 @@ func TestAPIContract(t *testing.T) {
 		"issues only":     {"bob", "/api/v1/repos/{id}", "/api/v1/repos/5", 200, apitest.Repository, `"permission":"none"`, 0},
 		"following":       {"alice", "/api/v1/repos/{id}/following", "/api/v1/repos/1/following", 200, apitest.Following, `"state":"following"`, 0},
 		"changes":         {"alice", "/api/v1/repos/{id}/changes", "/api/v1/repos/1/changes", 200, apitest.Changes, `"name":"refs/heads/topic","before":null,"after":"a1"`, 0},
-		"no new changes":  {"alice", "", "/api/v1/repos/1/changes?after=77", 200, apitest.Changes, `{"changes":[],"cursor":"77"}`, 0},
+		"another list":    {"alice", "", "/api/v1/repos/1/changes?after=0123456789abcdef-77", 410, apitest.Error, "cursor_lost", 0},
 		"odd change":      {"alice", "", "/api/v1/repos/1/changes?after=-1", 400, apitest.Error, "invalid_request", 0},
 		"not followed":    {"alice", "", "/api/v1/repos/2/changes", 409, apitest.Error, "not_followed", 0},
 		"not the code":    {"bob", "", "/api/v1/repos/5/changes", 403, apitest.Error, "forbidden", 0},

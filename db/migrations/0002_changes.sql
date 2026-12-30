@@ -9,6 +9,7 @@ CREATE TABLE followed (
   leased_until  timestamptz, -- somebody is looking
   failures      integer NOT NULL DEFAULT 0, -- in a row
   problem       text, -- why the last look failed
+  pulls_read_at timestamptz, -- the last time that all pull requests were read, and not only those with a new time
   followed_at   timestamptz NOT NULL DEFAULT now(),
   checked_at    timestamptz -- the last look that worked
 );
