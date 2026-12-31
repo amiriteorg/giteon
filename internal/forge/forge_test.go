@@ -3,9 +3,12 @@ package forge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -140,4 +143,59 @@ func TestLargeAnswers(t *testing.T) {
 	if failed, _ := try(maxPage, 1, repository); len(failed) != 0 { // it can't be read in smaller parts
 		t.Errorf("the same text in a single repository: %v", failed)
 	}
+}
+
+// A merge says little about what it brought. The title of the pull request does.
+func TestSubject(t *testing.T) {
+	for message, want := range map[string]string{
+		"Say more\n\nIn detail.": "Say more",
+		"  \n Say more \r\n":     "Say more",
+		"":                       "",
+		"Merge pull request 'Let it in' (#8) from here into main":                        "Let it in",
+		"Merge pull request 'It's (#7)' (#8) from here into main\n\nReviewed":            "It's (#7)",
+		"Merge pull request #8 from owner/branch\n\nLet it in\n\nIn detail.":             "Let it in",
+		"Merge pull request #8 from owner/branch":                                        "Merge pull request #8 from owner/branch",
+		"Merge pull request '' (#8) from here into main":                                 "Merge pull request '' (#8) from here into main",
+		"Merge branch 'main' into topic\n\nIn detail.":                                   "Merge branch 'main' into topic",
+		strings.Repeat("ä", 200):                                                         strings.Repeat("ä", 200),
+		strings.Repeat("ä", 201) + "\n\nx":                                               strings.Repeat("ä", 200) + "…",
+		"Merge pull request '" + strings.Repeat("ä", 201) + "' (#8) from here into main": strings.Repeat("ä", 200) + "…",
+	} {
+		var c Commit
+		c.Content.Message = message
+		if got := c.Subject(); got != want {
+			t.Errorf("%q is called %q, want %q", message, got, want)
+		}
+	}
+}
+
+// Giteon remembers the first lines of commits, and there must be no whole messages behind them.
+func TestCommitsWithoutTheirMessages(t *testing.T) {
+	const long, lists = 30_000, 100
+	forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Total-Count", "1")
+		_, _ = fmt.Fprintf(w, `[{"sha": "%s", "commit": {"message": "Short\n%s", "author": {"name": "carol"}}}]`, r.FormValue("sha"), strings.Repeat("x", long))
+	}))
+	defer forge.Close()
+	base, _ := url.Parse(forge.URL)
+	c := New(base, base, "", "", "")
+	used := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before, kept := used(), [][]Commit{}
+	for n := range lists {
+		list, _, err := c.Commits(t.Context(), "token", Repository{FullName: "a/b"}, fmt.Sprint(n), "", 1)
+		if err != nil || len(list) != 1 || list[0].Content.Message != "Short" {
+			t.Fatalf("= %+v, %v", list, err)
+		}
+		kept = append(kept, list)
+	}
+	if after := used(); after > before+lists*5000 {
+		t.Errorf("%d lists of one commit keep %d bytes", len(kept), after-before)
+	}
+	runtime.KeepAlive(kept)
 }

@@ -1,4 +1,31 @@
 {{define "repositories"}}
+  {{- if or .Waiting .MoreWaiting .NoWaiting}}
+  <section class="decisions" aria-labelledby="waiting">
+    <div class="legend">
+      <h2 id="waiting">Waiting for a decision</h2>
+      <p><a href="{{.Forge}}pulls">See all pull requests</a></p>
+    </div>
+    {{- if .Waiting}}
+    <ul class="rows work">
+      {{- range .Waiting}}
+      <li>
+        <h3><a href="{{.HTMLURL}}">{{.Title}}</a></h3>
+        <p class="about"><a href="/repositories/{{.Repository.ID}}">{{.Repository.FullName}}</a>, by {{.User.Login}}</p>
+        <p class="facts">Changed <time datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.UpdatedAt.Format "2 January 2006"}}</time></p>
+        <p class="when"><a class="button plain" href="{{.HTMLURL}}">Review #{{.Number}}</a></p>
+      </li>
+      {{- end}}
+    </ul>
+    {{- end}}
+    {{- if .NoWaiting}}
+    <p class="note">Giteon couldn't read them. You can see them in the forge.</p>
+    {{- else if and .MoreWaiting .Waiting}}
+    <p class="note">These changed last. There may be more.</p>
+    {{- else if .MoreWaiting}}
+    <p class="note">Giteon found none among the last changes in everything that you can see. There may be others.</p>
+    {{- end}}
+  </section>
+  {{- end}}
   <div class="heading">
     <h1>Repositories</h1>
     {{- if gt (len .Repositories) 7}}
@@ -7,10 +34,10 @@
     <a class="button" href="{{.Forge}}repo/create">New repository</a>
   </div>
   {{- if .Repositories}}
-  <ul class="rows">
+  <ul class="rows repositories">
     {{- range .Repositories}}
     <li>
-      <h2><a href="{{.HTMLURL}}">{{.FullName}}</a></h2>
+      <h2><a href="/repositories/{{.ID}}">{{.FullName}}</a></h2>
       <p class="about">{{.Description}}</p>
       <p class="working">{{range index $.Working .ID}}<a href="/agents"><span class="dot"></span><span class="hidden">Agent </span>{{.}}</a>{{end}}</p>
       <p class="facts">{{if .Private}}Private{{else}}Public{{end}}{{if .Archived}}, archived{{end}}</p>

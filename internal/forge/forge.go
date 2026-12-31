@@ -199,6 +199,7 @@ type Repository struct {
 	Private       bool      `json:"private"`
 	Archived      bool      `json:"archived"`
 	Empty         bool      `json:"empty"`
+	Issues        bool      `json:"has_issues"`
 	PullRequests  bool      `json:"has_pull_requests"` // mirrors have none, and an administrator can switch them off
 	DefaultBranch string    `json:"default_branch"`
 	ObjectFormat  string    `json:"object_format_name"`

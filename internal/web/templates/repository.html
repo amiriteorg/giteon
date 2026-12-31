@@ -1,0 +1,132 @@
+{{define "repository"}}
+  <div class="heading">
+    <div>
+      <h1>{{.FullName}}</h1>
+      {{- with .Description}}
+      <p>{{.}}</p>
+      {{- end}}
+      {{- if .Archived}}
+      <p>It is archived, so nobody can change it.</p>
+      {{- end}}
+    </div>
+    <nav class="places" aria-label="{{.FullName}} in the forge">
+      {{- if .Permissions.Pull}}
+      <a class="button plain" href="{{.HTMLURL}}">Code</a>
+      {{- end}}
+      {{- if .Issues}}
+      <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
+      {{- end}}
+      {{- if and .PullRequests .Permissions.Pull}}
+      <a class="button plain" href="{{.HTMLURL}}/pulls">Pull requests</a>
+      {{- end}}
+    </nav>
+  </div>
+  {{- if not .Permissions.Pull}}
+  <div class="empty">
+    <h2>You can't see the code</h2>
+    <p>Its owner shares other parts of this repository with you, but not the code.</p>
+  </div>
+  {{- else}}
+  {{- if not .Empty}}
+  <section class="history own-history" aria-labelledby="open-work">
+    {{- if .Latest}}
+    {{template "picture" .Wide}}
+    {{template "picture" .Small}}
+    {{- end}}
+    <div class="legend">
+      <h2 id="open-work">{{if .Nothing}}Nothing is open{{else}}Open work{{end}}</h2>
+      {{- if .Latest}}
+      <p aria-hidden="true">A dot is a commit{{if .Lettered}}, and a letter is work in this list{{end}}</p>
+      {{- end}}
+    </div>
+    {{- if .Work}}
+    <ul class="rows work">
+      {{- range .Work}}
+      <li{{if .Key}} data-track="{{.Key}}"{{end}}>
+        <h3>{{if .Key}}<span class="ring{{if .Agent}} active{{end}}" aria-hidden="true">{{.Key}}</span>{{end}}{{if .Pull}}<a href="{{.Pull.HTMLURL}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</h3>
+        <p class="about">{{with .Branch}}<code>{{.}}</code>{{end}}{{if .Copy}} in a copy{{end}}{{if .Agent}}, by the agent {{.Agent}}{{else if .Pull}}{{if .Branch}}, {{end}}by {{.Pull.User.Login}}{{else if .Author}}, last commit by “{{.Author}}”{{end}}</p>
+        <p class="facts">{{if .Counted}}{{.Commits}} commit{{if ne .Commits 1}}s{{end}}{{end}}{{with .Pull}}{{if or .Additions .Deletions}} <span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}{{end}}
+          <span class="behind">{{if not .Counted}}Giteon couldn't read its commits{{else if .Gone}}{{.Into}} is gone{{else if .Behind}}{{.Behind}} commit{{if ne .Behind 1}}s{{end}} behind {{.Into}}{{else}}Up to date with {{.Into}}{{end}}</span></p>
+        <p class="when">{{if .Pull}}<a class="button plain" href="{{.Pull.HTMLURL}}">{{if .Pull.Draft}}See draft{{else}}Review{{end}} #{{.Pull.Number}}</a>{{else if and $.PullRequests (not $.Archived) (not $.TitlesOnly)}}<a class="button plain" href="{{.Compare}}">Compare<span class="hidden"> {{.Branch}} and open a pull request</span></a>{{end}}</p>
+      </li>
+      {{- end}}
+    </ul>
+    {{- end}}
+    {{- if .Nothing}}
+    <p class="note">Everything is merged. A branch shows up here as soon as somebody pushes it.</p>
+    {{- end}}
+    {{- if .Missing}}
+    <p class="note">{{if eq .Missing 1}}One branch or pull request is{{else}}{{.Missing}} branches or pull requests are{{end}} missing here, because Giteon couldn't read {{if eq .Missing 1}}it{{else}}them{{end}}.</p>
+    {{- end}}
+    {{- if .Blind}}
+    <p class="note">You can't see the pull requests of this repository. There may be more, and some of this may be merged already.</p>
+    {{- end}}
+    {{- if .Titles}}
+    <p class="note">Giteon couldn't read everything about the pull requests. Their titles are here, and their branches may stand below them once more.</p>
+    {{- end}}
+    {{- if .Unsure}}
+    <p class="note">Some of this may be merged already. Giteon couldn't find out.</p>
+    {{- end}}
+    {{- if or .NoBranches .NoPulls}}
+    <p class="note">Giteon couldn't read the {{if .NoBranches}}branches{{if .NoPulls}} and the {{end}}{{end}}{{if .NoPulls}}pull requests{{end}}, so there may be more.</p>
+    {{- end}}
+    {{- if or .More .Missing .NoBranches .NoPulls .TitlesOnly}}
+    <p class="note">{{if .More}}Giteon shows ten at most, pull requests first. {{end}}See all <a href="{{.HTMLURL}}/branches">branches</a>{{if .PullRequests}} and <a href="{{.HTMLURL}}/pulls">pull requests</a>{{end}}</p>
+    {{- end}}
+  </section>
+  {{- end}}
+  <div class="sides">
+    <div>
+    {{- if .Empty}}
+      <div class="empty">
+        <h2>Nothing is in it yet</h2>
+        <p>Push something that you have, from its folder:</p>
+        <div class="copy"><pre id="first">{{.First}}</pre><button class="plain" type="button" data-copy="first" hidden>Copy commands</button></div>
+      </div>
+    {{- else}}
+      <section class="latest" aria-labelledby="latest">
+        <h2 id="latest">Last on {{.DefaultBranch}}</h2>
+        {{- if .Latest}}
+        <ol>
+          {{- range .Latest}}
+          <li><a href="{{.HTMLURL}}">{{.Subject}}</a> <span>{{.Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span></li>
+          {{- end}}
+        </ol>
+        <p><a href="{{.History}}">See all {{.Commits}}</a></p>
+        {{- else}}
+        <p>Giteon couldn't read it. <a href="{{.History}}">Look at it in the forge</a></p>
+        {{- end}}
+      </section>
+    {{- end}}
+    </div>
+    <div class="side">
+      {{- if not .Empty}}
+      <section class="get">
+        <h2>Get it</h2>
+        <div class="copy"><pre id="clone">{{.Clone}}</pre><button class="plain" type="button" data-copy="clone" hidden>Copy command</button></div>
+      </section>
+      {{- end}}
+      <section class="here">
+        <h2>Agents here</h2>
+        {{- range .Agents}}
+        <p><span class="dot"></span>{{.Agent.Name}} <span>until <time datetime="{{.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Until.Format "2 January 2006"}}</time></span></p>
+        {{- else}}
+        <p>None may work here.</p>
+        {{- end}}
+        {{- if not .Archived}}
+        <p><a href="/agents">{{if .Permissions.Admin}}Let one in{{else}}Your agents{{end}}</a></p>
+        {{- end}}
+      </section>
+    </div>
+  </div>
+  {{- end}}
+{{end}}
+{{define "picture"}}
+    <svg class="tracks {{if gt .Width 1000.0}}wide{{else}}narrow{{end}}" viewBox="0 0 {{.Width}} {{.Height}}" aria-hidden="true">
+      <path class="main" d="{{.Main}}"/>
+      {{- range .Tracks}}
+      <g{{if not .To}} class="open{{if .Active}} active{{end}}" data-track="{{.Key}}"{{end}}><path class="hit" d="{{.Path}}"/><path d="{{.Path}}"/>{{range .Dots}}<circle cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"/>{{end}}{{if not .To}}<circle class="end" cx="{{.End.X}}" cy="{{.End.Y}}" r="{{.End.R}}"/><text x="{{.End.X}}" y="{{.End.Y}}">{{.Key}}</text>{{end}}</g>
+      {{- end}}
+      <g class="main">{{range .Dots}}<circle cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"/>{{end}}</g>
+    </svg>
+{{- end}}

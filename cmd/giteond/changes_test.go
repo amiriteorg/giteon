@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -38,6 +39,8 @@ type content struct {
 	// This page of the pull requests can't be read, and how often somebody has tried.
 	failPage string
 	failed   int
+	commits  map[string]commit
+	blind    int64 // this person may not see the pull requests
 }
 
 // ours returns the hooks that send messages to Giteon.
@@ -62,13 +65,26 @@ type pull struct {
 	updated time.Time
 	text    string
 	long    bool // the answer about it is too long, however short each text in it is
+	draft   bool
+	added   int
+
+	title, from, head, base string // the last two are commits
+	into                    string // main, if not set
+	source                  int64  // the repository of the branch from
 }
 
 func (p pull) answer() map[string]any {
-	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long)}
+	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
+		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
+		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
+		"draft": p.draft, "additions": p.added, "deletions": 0}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/repos/issues/search", f.as(f.search))
+	blind := func(r *http.Request, c *content) bool {
+		return c.blind != 0 && f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] == c.blind
+	}
 	in := func(pattern string, write bool, next func(w http.ResponseWriter, r *http.Request, id int64, c *content)) {
 		method, path, _ := strings.Cut(pattern, " ")
 		mux.HandleFunc(method+" /api/v1/repos/owner/{name}/"+path, f.as(func(w http.ResponseWriter, r *http.Request, user int64) {
@@ -99,21 +115,25 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		answer(w, 200, list)
 	})
 	in("GET pulls", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
-		if c.noPulls || c.empty() {
+		if c.noPulls || c.empty() || blind(r, c) {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
-		w.Header().Set("X-Total-Count", strconv.Itoa(len(c.pulls)))
+		pulls := c.pulls
+		if state := r.FormValue("state"); state != "all" {
+			pulls = slices.DeleteFunc(slices.Clone(pulls), func(p pull) bool { return p.state != state })
+		}
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(pulls)))
 		if c.failPage != "" && r.FormValue("page") == c.failPage {
 			c.failed++
 			answer(w, 502, nil)
 			return
 		}
-		if r.FormValue("state") != "all" || r.FormValue("sort") != "recentupdate" {
+		if r.FormValue("sort") != "recentupdate" {
 			answer(w, 422, nil)
 			return
 		}
-		sorted := slices.SortedStableFunc(slices.Values(c.pulls), func(a, b pull) int { return b.updated.Compare(a.updated) })
+		sorted := slices.SortedStableFunc(slices.Values(pulls), func(a, b pull) int { return b.updated.Compare(a.updated) })
 		page, _ := strconv.Atoi(r.FormValue("page"))
 		limit, _ := strconv.Atoi(r.FormValue("limit"))
 		list := []any{}
@@ -121,6 +141,26 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			list = append(list, p.answer())
 		}
 		answer(w, 200, list)
+	})
+	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
+		if c.noPulls || r.FormValue("type") != "pulls" || r.FormValue("state") != "open" || r.FormValue("sort") != "recentupdate" {
+			answer(w, 422, nil)
+			return
+		}
+		f.listed(w, r, map[int64]*content{id: c})
+	})
+	in("GET branches", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.branches(w, r) })
+	in("GET commits", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.history(w, r) })
+	in("GET pulls/{base}/{head}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		if blind(r, c) {
+			answer(w, 404, map[string]any{"message": "secret detail"})
+			return
+		}
+		c.between(w, r)
+	})
+	in("GET git/refs/pull/{number}/head", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		name := "refs/pull/" + r.PathValue("number") + "/head"
+		answer(w, 200, []any{map[string]any{"ref": name, "object": map[string]string{"sha": c.refs[name]}}})
 	})
 	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		for _, p := range c.pulls {

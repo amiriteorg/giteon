@@ -16,7 +16,7 @@ for (const button of all("[data-copy]")) {
 }
 
 for (const input of all("[data-find]")) {
-  const rows = all(".rows li"), none = document.querySelector("[data-none]");
+  const rows = all(".repositories li"), none = document.querySelector("[data-none]");
   input.parentElement.hidden = false;
   const find = () => {
     const words = input.value.toLowerCase().split(/\s+/);
@@ -51,4 +51,21 @@ if (pulls.length) {
       });
     }
   }
+}
+
+// The open work of a repository: a track and its row light up together, and a click on a track leads to the row.
+for (const track of all(".tracks [data-track]")) {
+  const row = document.querySelector(`.work [data-track="${track.dataset.track}"]`);
+  const both = all(`[data-track="${track.dataset.track}"]`);
+  const light = (on) => both.forEach((one) => one.classList.toggle("on", on));
+  for (const one of [track, row]) {
+    one.addEventListener("pointerenter", () => light(true));
+    one.addEventListener("pointerleave", () => light(false));
+  }
+  row.addEventListener("focusin", () => light(true));
+  row.addEventListener("focusout", () => light(false));
+  track.addEventListener("click", () => {
+    row.scrollIntoView({ block: "center" });
+    row.querySelector("a")?.focus({ preventScroll: true });
+  });
 }

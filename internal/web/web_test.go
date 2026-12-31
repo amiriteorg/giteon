@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -18,14 +19,24 @@ import (
 // pages are all kinds of pages with everything that they can show.
 func pages(t *testing.T) map[string]string {
 	now := time.Now()
-	repositories := []forge.Repository{{ID: 1, FullName: "maria/one", HTMLURL: "https://git.example/maria/one", UpdatedAt: now}, {ID: 2, FullName: "maria/two", Empty: true}}
+	repositories := []forge.Repository{{ID: 1, FullName: "maria/one", HTMLURL: "https://git.example/maria/one", Issues: true, UpdatedAt: now}, {ID: 2, FullName: "maria/two", Empty: true}}
 	fixer := agents.Agent{ID: 1, Name: "fixer", UsedAt: &now}
 	in := place{ID: 1, Name: "maria/one", URL: "https://git.example/maria/one", Until: now}
+	open := &repositoryPage{Repository: repositories[0], Agents: []agents.Access{{Agent: fixer, Until: now}}, More: true, Commits: 2}
+	open.Permissions.Pull, open.PullRequests = true, true
+	commits := []forge.Commit{{ID: "b", HTMLURL: "https://git.example/maria/one/commit/b"}, {ID: "a"}}
+	open.Work = []*work{{Branch: "agents/fixer/x", list: commits[:1]}, {Branch: "y", Pull: &forge.OpenPull{Number: 1, HTMLURL: "https://git.example/maria/one/pulls/1"}}}
+	open.describe(commits)
+	empty := *open
+	empty.Latest = nil
 	all := map[string]string{}
 	for name, c := range map[string]content{
-		"front":        {Front: "https://giteon.example"},
-		"repositories": {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
-		"none":         {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
+		"repository":       {Title: "maria/one", Person: "maria", Repository: open},
+		"empty repository": {Title: "maria/one", Person: "maria", Repository: &empty},
+		"hidden code":      {Title: "maria/one", Person: "maria", Repository: &repositoryPage{Repository: repositories[0]}},
+		"front":            {Front: "https://giteon.example"},
+		"repositories":     {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true, Waiting: []forge.Waiting{{Number: 1, Title: "x"}}},
+		"none":             {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
 		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
 			List: []agentView{{fixer, []place{in}}}, Others: []guest{{fixer, "jonas", in}}}},
 		"message": {Title: "No", Text: "No.", Link: "/", Action: "Back", RequestID: "1"},
@@ -178,5 +189,26 @@ func TestForgeHasTheSameColours(t *testing.T) {
 		if here, there := values(style), values(theme); here != there || strings.Count(here, "#") != 2 {
 			t.Errorf("%s: %q here, and %q in the forge", name, here, there)
 		}
+	}
+}
+
+func TestPagesOfAllTogether(t *testing.T) {
+	l, now := newLooks(), t.Context()
+	soon, cancel := context.WithTimeout(now, 50*time.Millisecond)
+	defer cancel()
+	var ends []func()
+	for person := range int64(pagesAtOnce) {
+		end, ok := l.begin(now, person)
+		if !ok {
+			t.Fatalf("no place for person %d", person)
+		}
+		ends = append(ends, end)
+	}
+	if _, ok := l.begin(soon, 99); ok {
+		t.Errorf("a place for more than %d", pagesAtOnce)
+	}
+	time.AfterFunc(50*time.Millisecond, ends[0])
+	if _, ok := l.begin(now, 99); !ok || len(l.of) != pagesAtOnce {
+		t.Errorf("no place after somebody has left, and %d people are counted", len(l.of))
 	}
 }
