@@ -481,14 +481,14 @@ func TestRepositoryPage(t *testing.T) {
 			Head   struct{ SHA string }
 		}
 		waitFor(t, "a pull request for "+branch, func() bool { // the forge has to notice the branch first
-			status, body := env.do(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"head": branch, "base": "main", "title": title})
+			status, body := env.do(t, alice, "POST", "/api/v1/repos/"+repo+"/pulls", map[string]any{"head": branch, "base": "main", "title": title})
 			return status == http.StatusCreated && json.Unmarshal(body, &pull) == nil
 		})
 		if branch != "merged" {
 			continue
 		}
 		waitFor(t, "the merge", func() bool {
-			status, _ := env.do(t, alice, "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, pull.Number), map[string]any{"Do": "merge", "head_commit_id": pull.Head.SHA})
+			status, _ := env.do(t, alice, "POST", fmt.Sprintf("/api/v1/repos/%s/pulls/%d/merge", repo, pull.Number), map[string]any{"Do": "merge", "head_commit_id": pull.Head.SHA})
 			return status == http.StatusOK
 		})
 	}
