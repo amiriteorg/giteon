@@ -1,0 +1,102 @@
+{{define "repository"}}
+  <div class="heading">
+    <div>
+      <h1>{{.FullName}}</h1>
+      {{- with .Description}}
+      <p>{{.}}</p>
+      {{- end}}
+    </div>
+    <nav class="places" aria-label="{{.FullName}} in the forge">
+      {{- if .Permissions.Pull}}
+      <a class="button plain" href="{{.HTMLURL}}">Code</a>
+      {{- end}}
+      <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
+      {{- if .PullRequests}}
+      <a class="button plain" href="{{.HTMLURL}}/pulls">Pull requests</a>
+      {{- end}}
+    </nav>
+  </div>
+  {{- if .Latest}}
+  <section class="history own-history" aria-labelledby="open-work">
+    {{template "picture" .Wide}}
+    {{template "picture" .Small}}
+    <div class="legend">
+      <h2 id="open-work">{{if .Work}}Open work{{else}}Nothing is open{{end}}</h2>
+      <p aria-hidden="true">{{if .Work}}<span><i class="ring"></i>still open</span> {{end}}<span><i></i>a commit, larger the more it changes</span></p>
+    </div>
+  </section>
+  {{- if .Work}}
+  <ul class="rows work">
+    {{- range .Work}}
+    <li data-track="{{.Key}}">
+      <h3>{{if .Agent}}<span class="dot"></span>{{end}}{{if .Pull}}<a href="{{.Pull.HTMLURL}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</h3>
+      <p class="about"><code>{{.Branch}}</code>{{if .Copy}} in {{.Author}}'s copy{{end}}, by {{with .Agent}}the agent {{.}}{{else}}{{.Author}}{{end}}</p>
+      <p class="facts">{{.Commits}} commit{{if ne .Commits 1}}s{{end}}{{if not .Partly}} <span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span>{{end}}
+        <span class="behind">{{if .Behind}}{{.Behind}} commit{{if ne .Behind 1}}s{{end}} behind{{else}}Up to date with{{end}} {{.Into}}</span></p>
+      <p class="when">{{if .Pull}}<a class="button plain" href="{{.Pull.HTMLURL}}">{{if .Pull.Draft}}Look at{{else}}Review{{end}} #{{.Pull.Number}}</a>{{else if $.PullRequests}}<a class="button plain" href="{{.Compare}}">Compare<span class="hidden"> {{.Branch}} and open a pull request</span></a>{{end}}</p>
+    </li>
+    {{- end}}
+  </ul>
+  {{- if .More}}
+  <p class="note">This is what changed last. <a href="{{.HTMLURL}}/branches">See all branches</a></p>
+  {{- end}}
+  {{- else}}
+  <p class="note">Everything is merged. A branch shows up here as soon as somebody pushes it.</p>
+  {{- end}}
+  {{- end}}
+  {{- if not .Permissions.Pull}}
+  <div class="empty">
+    <h2>You can't see the code</h2>
+    <p>Its owner shares other parts of this repository with you, but not the code.</p>
+  </div>
+  {{- else}}
+  <div class="sides">
+    <div>
+    {{- if .Latest}}
+      <section class="latest" aria-labelledby="latest">
+        <h2 id="latest">Last on {{.DefaultBranch}}</h2>
+        <ol>
+          {{- range .Latest}}
+          <li><a href="{{.HTMLURL}}">{{.Subject}}</a> <span>{{.Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span></li>
+          {{- end}}
+        </ol>
+        <p><a href="{{.HTMLURL}}/commits/branch/{{.DefaultBranch}}">See all {{.Commits}}</a></p>
+      </section>
+    {{- else}}
+      <div class="empty">
+        <h2>Nothing is in it yet</h2>
+        <p>Push something that you have, from its folder:</p>
+        <div class="copy"><pre id="first">git remote add origin {{.CloneURL}}
+git push -u origin HEAD:{{.DefaultBranch}}</pre><button class="plain" type="button" data-copy="first" hidden>Copy commands</button></div>
+      </div>
+    {{- end}}
+    </div>
+    <div class="side">
+      {{- if .Latest}}
+      <section class="get">
+        <h2>Get it</h2>
+        <div class="copy"><pre id="https">git clone {{.CloneURL}}</pre><button class="plain" type="button" data-copy="https" hidden>Copy command</button></div>
+      </section>
+      {{- end}}
+      <section class="here">
+        <h2>Agents here</h2>
+        {{- range .Agents}}
+        <p><span class="dot"></span>{{.Agent.Name}} <span>until <time datetime="{{.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Until.Format "2 January 2006"}}</time></span></p>
+        {{- else}}
+        <p>None may work here.</p>
+        {{- end}}
+        <p><a href="/agents">{{if .Permissions.Admin}}Let one in{{else}}Your agents{{end}}</a></p>
+      </section>
+    </div>
+  </div>
+  {{- end}}
+{{end}}
+{{define "picture"}}
+    <svg class="tracks {{if gt .Width 1000.0}}wide{{else}}narrow{{end}}" viewBox="0 0 {{.Width}} {{.Height}}" aria-hidden="true">
+      <path class="main" d="{{.Main}}"/>
+      {{- range .Tracks}}
+      <g{{if not .To}} class="open{{if .Active}} active{{end}}" data-track="{{.Key}}"{{end}}><path class="hit" d="{{.Path}}"/><path d="{{.Path}}"/>{{range .Dots}}<circle cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"/>{{end}}{{if not .To}}<circle class="end" cx="{{.End.X}}" cy="{{.End.Y}}" r="{{.End.R}}"/>{{end}}</g>
+      {{- end}}
+      <g class="main">{{range .Dots}}<circle cx="{{.X}}" cy="{{.Y}}" r="{{.R}}"/>{{end}}</g>
+    </svg>
+{{- end}}

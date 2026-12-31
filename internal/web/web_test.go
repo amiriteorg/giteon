@@ -21,11 +21,21 @@ func pages(t *testing.T) map[string]string {
 	repositories := []forge.Repository{{ID: 1, FullName: "maria/one", HTMLURL: "https://git.example/maria/one", UpdatedAt: now}, {ID: 2, FullName: "maria/two", Empty: true}}
 	fixer := agents.Agent{ID: 1, Name: "fixer", UsedAt: &now}
 	in := place{ID: 1, Name: "maria/one", URL: "https://git.example/maria/one", Until: now}
+	open := &repositoryPage{Repository: repositories[0], Agents: []agents.Access{{Agent: fixer, Until: now}}, More: true, Commits: 2}
+	open.Permissions.Pull, open.PullRequests = true, true
+	commits := []forge.Commit{{ID: "b", HTMLURL: "https://git.example/maria/one/commit/b"}, {ID: "a"}}
+	open.Work = []*work{{Branch: "agents/fixer/x", list: commits[:1]}, {Branch: "y", Pull: &forge.OpenPull{Number: 1, HTMLURL: "https://git.example/maria/one/pulls/1"}}}
+	open.describe(commits)
+	empty := *open
+	empty.Latest = nil
 	all := map[string]string{}
 	for name, c := range map[string]content{
-		"front":        {Front: "https://giteon.example"},
-		"repositories": {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
-		"none":         {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
+		"repository":       {Title: "maria/one", Person: "maria", Repository: open},
+		"empty repository": {Title: "maria/one", Person: "maria", Repository: &empty},
+		"hidden code":      {Title: "maria/one", Person: "maria", Repository: &repositoryPage{Repository: repositories[0]}},
+		"front":            {Front: "https://giteon.example"},
+		"repositories":     {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
+		"none":             {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
 		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
 			List: []agentView{{fixer, []place{in}}}, Others: []guest{{fixer, "jonas", in}}}},
 		"message": {Title: "No", Text: "No.", Link: "/", Action: "Back", RequestID: "1"},

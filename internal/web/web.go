@@ -48,7 +48,8 @@ type content struct {
 	Working      map[int64][]string // names of the person's agents in a repository
 	Skipped      int                // repositories about which the forge's answer is too long
 	More         bool
-	Agents       *agentsPage // instead of the repositories
+	Agents       *agentsPage     // instead of the repositories
+	Repository   *repositoryPage // the same
 
 	Front string // for everybody who isn't signed in: the address of this Giteon, without a slash
 
@@ -77,10 +78,8 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, w
 	mux.HandleFunc("POST /auth/logout", s.signOut)
 	mux.HandleFunc("GET /auth/signed-out", s.signedOut)
 	mux.HandleFunc("GET /static/", serveFile)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
-		s.show(w, http.StatusNotFound, content{Title: "There is nothing here",
-			Text: "The address may be wrong, or the page has moved.", Link: "/", Action: "Go to your repositories"})
-	})
+	mux.HandleFunc("GET /repositories/{id}", s.repository)
+	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { s.notFound(w) })
 }
 
 func (s *site) home(w http.ResponseWriter, r *http.Request) {
@@ -109,6 +108,12 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.show(w, http.StatusOK, c)
+}
+
+// notFound doesn't say whether something is there that the person may not see.
+func (s *site) notFound(w http.ResponseWriter) {
+	s.show(w, http.StatusNotFound, content{Title: "There is nothing here",
+		Text: "The address may be wrong, or the page has moved. It may also be something that you can't see.", Link: "/", Action: "Go to your repositories"})
 }
 
 func (s *site) callback(w http.ResponseWriter, r *http.Request) {

@@ -38,6 +38,7 @@ type content struct {
 	// This page of the pull requests can't be read, and how often somebody has tried.
 	failPage string
 	failed   int
+	commits  map[string]commit
 }
 
 // ours returns the hooks that send messages to Giteon.
@@ -62,10 +63,15 @@ type pull struct {
 	updated time.Time
 	text    string
 	long    bool // the answer about it is too long, however short each text in it is
+
+	title, from, head, base string // the last two are commits
+	source                  int64  // the repository of the branch from
 }
 
 func (p pull) answer() map[string]any {
-	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long)}
+	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
+		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
+		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": "main", "sha": p.base}}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
@@ -103,17 +109,21 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
-		w.Header().Set("X-Total-Count", strconv.Itoa(len(c.pulls)))
+		pulls := c.pulls
+		if state := r.FormValue("state"); state != "all" {
+			pulls = slices.DeleteFunc(slices.Clone(pulls), func(p pull) bool { return p.state != state })
+		}
+		w.Header().Set("X-Total-Count", strconv.Itoa(len(pulls)))
 		if c.failPage != "" && r.FormValue("page") == c.failPage {
 			c.failed++
 			answer(w, 502, nil)
 			return
 		}
-		if r.FormValue("state") != "all" || r.FormValue("sort") != "recentupdate" {
+		if r.FormValue("sort") != "recentupdate" {
 			answer(w, 422, nil)
 			return
 		}
-		sorted := slices.SortedStableFunc(slices.Values(c.pulls), func(a, b pull) int { return b.updated.Compare(a.updated) })
+		sorted := slices.SortedStableFunc(slices.Values(pulls), func(a, b pull) int { return b.updated.Compare(a.updated) })
 		page, _ := strconv.Atoi(r.FormValue("page"))
 		limit, _ := strconv.Atoi(r.FormValue("limit"))
 		list := []any{}
@@ -122,6 +132,8 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		}
 		answer(w, 200, list)
 	})
+	in("GET branches", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.branches(w, r) })
+	in("GET commits", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.history(w, r) })
 	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		for _, p := range c.pulls {
 			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {

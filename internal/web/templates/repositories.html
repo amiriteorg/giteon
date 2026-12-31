@@ -10,7 +10,7 @@
   <ul class="rows">
     {{- range .Repositories}}
     <li>
-      <h2><a href="{{.HTMLURL}}">{{.FullName}}</a></h2>
+      <h2><a href="/repositories/{{.ID}}">{{.FullName}}</a></h2>
       <p class="about">{{.Description}}</p>
       <p class="working">{{range index $.Working .ID}}<a href="/agents"><span class="dot"></span><span class="hidden">Agent </span>{{.}}</a>{{end}}</p>
       <p class="facts">{{if .Private}}Private{{else}}Public{{end}}{{if .Archived}}, archived{{end}}</p>

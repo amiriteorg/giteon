@@ -8,6 +8,8 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"net/http"
 	"os"
 	"os/exec"
@@ -458,5 +460,76 @@ func TestLook(t *testing.T) {
 	}
 	if status, _, page := get(c, forge+"/"); status != http.StatusOK || !strings.Contains(page, `href="`+giteon+`/agents"`) || !strings.Contains(page, "theme-forgejo-auto.css") {
 		t.Errorf("after signing in, the forge's first page = %d %.500s", status, page)
+	}
+}
+
+// Giteon's page about a repository shows the work that is open there, and the forge's page leads to it.
+func TestRepositoryPage(t *testing.T) {
+	alice, bob := env.newUser(t, "alice"), env.newUser(t, "bob")
+	repo, dir := env.newRepo(t, alice, "tides")
+	env.mustGit(t, alice, dir, "checkout", "-q", "-b", "topic")
+	env.commit(t, alice, dir, "neap.txt", "seven days\n")
+	env.commit(t, alice, dir, "spring.txt", "seven more\n")
+	env.mustGit(t, alice, dir, "checkout", "-q", "-b", "side/quest", "main")
+	env.commit(t, alice, dir, "moon.txt", "full\n")
+	env.mustGit(t, alice, dir, "checkout", "-q", "-b", "merged", "main")
+	env.commit(t, alice, dir, "sun.txt", "bright\n")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "topic", "side/quest", "merged")
+	for branch, title := range map[string]string{"merged": "Look at the sun", "topic": "Neap & spring tides"} {
+		var pull struct {
+			Number int
+			Head   struct{ SHA string }
+		}
+		waitFor(t, "a pull request for "+branch, func() bool { // the forge has to notice the branch first
+			status, body := env.do(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"head": branch, "base": "main", "title": title})
+			return status == http.StatusCreated && json.Unmarshal(body, &pull) == nil
+		})
+		if branch != "merged" {
+			continue
+		}
+		waitFor(t, "the merge", func() bool {
+			status, _ := env.do(t, alice, "POST", fmt.Sprintf("/repos/%s/pulls/%d/merge", repo, pull.Number), map[string]any{"Do": "merge", "head_commit_id": pull.Head.SHA})
+			return status == http.StatusOK
+		})
+	}
+	var made struct{ ID int64 }
+	env.api(t, alice, "GET", "/repos/"+repo, nil, http.StatusOK, &made)
+	path := fmt.Sprintf("/repositories/%d", made.ID)
+
+	a, b := env.giteonBrowser(t, alice), env.giteonBrowser(t, bob)
+	words := func(page string) string {
+		return strings.Join(strings.Fields(html.UnescapeString(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(page, " "))), " ")
+	}
+	page := a.giteon(t, path, http.StatusOK)
+	_, work, _ := strings.Cut(page, `<ul class="rows work">`)
+	work, _, _ = strings.Cut(work, "</ul>")
+	for _, part := range []string{"Neap & spring tides topic , by " + alice.name + " 2 commits +2 −0 2 commits behind main Review #", "add moon.txt side/quest , by", "1 commit +1 −0 2 commits behind main Compare"} {
+		if !strings.Contains(words(work), part) {
+			t.Errorf("the open work lacks %q: %s", part, words(work))
+		}
+	}
+	if n := strings.Count(work, "<li"); n != 2 {
+		t.Errorf("%d rows of open work, want 2: %s", n, words(work))
+	}
+	if text := words(page); !strings.Contains(text, "Look at the sun "+alice.name) || !strings.Contains(text, "git clone "+env.httpsRemote(repo)) {
+		t.Errorf("the page lacks the last merge, or the address: %s", text)
+	}
+	// These links lead to the forge. The one for comparing leads to where Alice can open a pull request.
+	for _, link := range regexp.MustCompile(`href="(`+regexp.QuoteMeta(env.url(env.gitHost))+`/[^"]*)"`).FindAllStringSubmatch(page, -1) {
+		if status, _, body := a.visit(t, "GET", html.UnescapeString(link[1]), nil); status != http.StatusOK || strings.Contains(link[1], "/compare/") && !strings.Contains(body, "moon.txt") {
+			t.Errorf("%s = %d", link[1], status)
+		}
+	}
+
+	if body := b.giteon(t, path, http.StatusNotFound); strings.Contains(body, "tides") {
+		t.Errorf("Bob may not see the repository: %s", body)
+	}
+	env.api(t, alice, "PUT", "/repos/"+repo+"/collaborators/"+bob.name, map[string]any{"permission": "read"}, http.StatusNoContent, nil)
+	b.giteon(t, path, http.StatusOK)
+	env.api(t, alice, "DELETE", "/repos/"+repo+"/collaborators/"+bob.name, nil, http.StatusNoContent, nil)
+	b.giteon(t, path, http.StatusNotFound)
+
+	if _, _, page := a.visit(t, "GET", env.url(env.gitHost)+"/"+repo, nil); !strings.Contains(page, `href="`+env.url(env.giteonHost)+path+`"`) {
+		t.Error("the forge's page about the repository doesn't lead to Giteon's")
 	}
 }

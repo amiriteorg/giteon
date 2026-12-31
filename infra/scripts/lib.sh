@@ -79,13 +79,16 @@ compose() {
   # The same for giteond. Before init_sign_in, some of these files don't exist.
   GITEOND_FILES_SHA256=$({ cat "$GITEON_SECRETS_DIR"/giteon_{oauth_client,token_key,reader} 2>/dev/null || true; } | sha256 | cut -d' ' -f1)
   export GITEOND_FILES_SHA256
-  # And for the forge, whose bar links to Giteon.
-  local link=$GITEON_FORGE_TEMPLATES_DIR/extra_links.tmpl
-  if [ "$(cat "$link" 2>/dev/null)" != "$(forge_link)" ]; then
-    { mkdir -p "$GITEON_FORGE_TEMPLATES_DIR" && forge_link >"$link.$$" && chmod 755 "$GITEON_FORGE_TEMPLATES_DIR" &&
-      chmod 644 "$link.$$" && mv -f "$link.$$" "$link"; } 2>/dev/null || say "warning: could not write $link"
-  fi
-  FORGE_LOOK_SHA256=$({ find "$ROOT/infra/config/forgejo" "$ROOT/assets/fonts" -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat && forge_link; } | sha256 | cut -d' ' -f1)
+  # And for the forge, whose pages link to Giteon.
+  local part file
+  for part in links tabs; do
+    file=$GITEON_FORGE_TEMPLATES_DIR/extra_$part.tmpl
+    if [ "$(cat "$file" 2>/dev/null)" != "$("forge_$part")" ]; then
+      { mkdir -p "$GITEON_FORGE_TEMPLATES_DIR" && "forge_$part" >"$file.$$" && chmod 755 "$GITEON_FORGE_TEMPLATES_DIR" &&
+        chmod 644 "$file.$$" && mv -f "$file.$$" "$file"; } 2>/dev/null || say "warning: could not write $file"
+    fi
+  done
+  FORGE_LOOK_SHA256=$({ find "$ROOT/infra/config/forgejo" "$ROOT/assets/fonts" -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat && forge_links && forge_tabs; } | sha256 | cut -d' ' -f1)
   export FORGE_LOOK_SHA256
   if docker compose version >/dev/null 2>&1; then
     docker compose "${files[@]}" "$@"
@@ -94,7 +97,11 @@ compose() {
   fi
 }
 
-forge_link() { printf '<a class="item" href="%sagents">Agents</a>\n' "$GITEON_URL"; }
+# What Giteon adds to the forge's bar, and to its pages about a repository.
+forge_links() { printf '<a class="item" href="%sagents">Agents</a>\n' "$GITEON_URL"; }
+forge_tabs() {
+  printf '{{if .IsSigned}}<a class="item" href="%srepositories/{{.Repository.ID}}">{{svg "octicon-git-branch"}} Open work</a>{{end}}\n' "$GITEON_URL"
+}
 
 # Runs a command silently, but shows everything it printed if it fails.
 quietly() {

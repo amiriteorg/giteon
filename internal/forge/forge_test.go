@@ -141,3 +141,24 @@ func TestLargeAnswers(t *testing.T) {
 		t.Errorf("the same text in a single repository: %v", failed)
 	}
 }
+
+// A merge says little about what it brought. The title of the pull request does.
+func TestSubject(t *testing.T) {
+	for message, want := range map[string]string{
+		"Say more\n\nIn detail.": "Say more",
+		"  \n Say more \r\n":     "Say more",
+		"":                       "",
+		"Merge pull request 'Let it in' (#8) from here into main":             "Let it in",
+		"Merge pull request 'It's (#7)' (#8) from here into main\n\nReviewed": "It's (#7)",
+		"Merge pull request #8 from owner/branch\n\nLet it in\n\nIn detail.":  "Let it in",
+		"Merge pull request #8 from owner/branch":                             "Merge pull request #8 from owner/branch",
+		"Merge pull request '' (#8) from here into main":                      "Merge pull request '' (#8) from here into main",
+		"Merge branch 'main' into topic\n\nIn detail.":                        "Merge branch 'main' into topic",
+	} {
+		var c Commit
+		c.Content.Message = message
+		if got := c.Subject(); got != want {
+			t.Errorf("%q is called %q, want %q", message, got, want)
+		}
+	}
+}

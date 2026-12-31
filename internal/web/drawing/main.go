@@ -3,11 +3,9 @@
 package main
 
 import (
-	"cmp"
 	"fmt"
 	"html"
 	"log"
-	"math"
 	"os"
 	"os/exec"
 	"regexp"
@@ -15,36 +13,50 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/amiriteorg/giteon/internal/tracks"
 )
 
 type commit struct {
-	hash, subject string
-	parents       []string
-	at            time.Time
-	lines         int // changed
-	pull          int // 0 on the main line
-	x, y          float64
+	tracks.Commit
+	subject, body string
 }
 
 type pull struct {
-	number     int
-	title      string
-	base, last *commit // where it leaves another line, and its merge
-	commits    []*commit
-	side       float64
+	number int
+	title  string
+	merge  *commit
+	line   tracks.Line
 }
 
 var merge = regexp.MustCompile(`^Merge pull request #(\d+) `)
 
 func main() {
-	commits, order := read()
-	pulls := assign(commits, order)
+	head := strings.TrimSpace(git("rev-parse", "main"))
+	commits := read()
+	var dots []tracks.Commit
+	for _, c := range commits {
+		dots = append(dots, c.Commit)
+	}
+	var pulls []*pull
+	var lines []tracks.Line
+	for _, l := range tracks.Merged(head, dots) {
+		c := commits[slices.IndexFunc(commits, func(c *commit) bool { return c.ID == l.To })]
+		found := merge.FindStringSubmatch(c.subject)
+		if found == nil {
+			log.Fatal("not a pull request: ", c.subject)
+		}
+		p := &pull{title: strings.Split(c.body, "\n")[0], merge: c, line: l}
+		p.number, _ = strconv.Atoi(found[1])
+		p.line.Key = found[1]
+		pulls, lines = append(pulls, p), append(lines, p.line)
+	}
 	var b strings.Builder
 	b.WriteString("{{/* Made by internal/web/drawing. Don't edit it. */ -}}\n{{define \"tracks\"}}\n")
-	draw(&b, "wide", order, pulls, 1300, 420, 1)
-	draw(&b, "narrow", order, pulls, 350, 300, .62)
+	draw(&b, "wide", tracks.Draw(head, dots, lines, tracks.Size{Width: 1300, Height: 420, Scale: 1}))
+	draw(&b, "narrow", tracks.Draw(head, dots, lines, tracks.Size{Width: 350, Height: 300, Scale: .62}))
 	b.WriteString("{{end}}\n{{define \"pulls\"}}\n")
-	list(&b, pulls)
+	list(&b, commits, pulls)
 	b.WriteString("{{end}}\n")
 	if err := os.WriteFile("templates/history.html", []byte(b.String()), 0o644); err != nil {
 		log.Fatal(err)
@@ -59,133 +71,50 @@ func git(args ...string) string {
 	return string(out)
 }
 
-// read returns every commit of main, the oldest first.
-func read() (map[string]*commit, []*commit) {
-	all := map[string]*commit{}
-	var order []*commit
+// read returns every commit of main, parents before their children.
+func read() (all []*commit) {
 	for _, one := range strings.Split(git("log", "--topo-order", "--reverse", "--numstat", "--format=%x1e%H%x1f%P%x1f%ct%x1f%s%x1f%b%x1f", "main"), "\x1e")[1:] {
 		part := strings.Split(one, "\x1f")
 		seconds, _ := strconv.ParseInt(part[2], 10, 64)
-		c := &commit{hash: part[0], parents: strings.Fields(part[1]), at: time.Unix(seconds, 0).UTC(), subject: part[3]}
+		c := &commit{Commit: tracks.Commit{ID: part[0], Parents: strings.Fields(part[1]), At: time.Unix(seconds, 0).UTC()}, subject: part[3], body: strings.TrimSpace(part[4])}
 		for line := range strings.Lines(part[5]) {
 			for _, n := range strings.Fields(line)[:min(2, len(strings.Fields(line)))] {
 				count, _ := strconv.Atoi(n)
-				c.lines += count
+				c.Lines += count
 			}
 		}
-		if merge.MatchString(c.subject) { // the title of the pull request is in the body
-			c.subject += "\n" + strings.TrimSpace(part[4])
-		}
-		all[c.hash] = c
-		order = append(order, c)
+		all = append(all, c)
 	}
-	slices.SortStableFunc(order, func(a, b *commit) int { return cmp.Compare(a.at.Unix(), b.at.Unix()) })
-	return all, order
+	return all
 }
 
-func assign(all map[string]*commit, order []*commit) []*pull {
-	seen := map[*commit]bool{}
-	for c := all[strings.TrimSpace(git("rev-parse", "main"))]; c != nil; c = first(all, c) {
-		seen[c] = true // the main line
-	}
-	var pulls []*pull
-	for _, c := range order {
-		found := merge.FindStringSubmatch(c.subject)
-		if found == nil {
-			continue
+func draw(b *strings.Builder, name string, p tracks.Picture) {
+	fmt.Fprintf(b, "<svg class=\"tracks %s\" viewBox=\"0 0 %g %g\" aria-hidden=\"true\">\n<path class=\"main\" d=\"%s\"/>\n", name, p.Width, p.Height, p.Main)
+	each := func(list []tracks.Dot) {
+		for _, d := range list {
+			fmt.Fprintf(b, "<circle cx=\"%s\" cy=\"%s\" r=\"%s\"/>", d.X, d.Y, d.R)
 		}
-		p := &pull{last: c, title: strings.Split(c.subject, "\n")[1], side: 1}
-		p.number, _ = strconv.Atoi(found[1])
-		if len(pulls)%2 == 0 {
-			p.side = -1
-		}
-		for x := all[c.parents[1]]; x != nil && !seen[x]; x = first(all, x) {
-			seen[x], x.pull = true, p.number
-			p.commits = append([]*commit{x}, p.commits...)
-			p.base = first(all, x)
-		}
-		pulls = append(pulls, p)
 	}
-	return pulls
-}
-
-func first(all map[string]*commit, c *commit) *commit {
-	if len(c.parents) == 0 {
-		return nil
-	}
-	return all[c.parents[0]]
-}
-
-func draw(b *strings.Builder, name string, order []*commit, pulls []*pull, width, height, scale float64) {
-	const points = 48
-	left, right := 14*scale, width-14*scale
-	middle := height * .5
-	for i, c := range order {
-		c.x, c.y = left+(right-left)*float64(i)/float64(len(order)-1), middle
-	}
-	most := 0
-	for _, p := range pulls {
-		most = max(most, len(p.commits))
-	}
-	fmt.Fprintf(b, "<svg class=\"tracks %s\" viewBox=\"0 0 %g %g\" aria-hidden=\"true\">\n", name, width, height)
-	fmt.Fprintf(b, "<path class=\"main\" d=\"M%s %sH%s\"/>\n", f(order[0].x), f(middle), f(order[len(order)-1].x))
-	for _, p := range pulls {
-		from, to := p.base, p.last
-		tall := height * .43 * math.Pow(float64(len(p.commits))/float64(most), .55)
-		// The arc leaves its base and comes back to the main line, like the track of a particle in a magnetic field.
-		at := func(x float64) float64 {
-			u := (x - from.x) / (to.x - from.x)
-			return from.y + (middle-from.y)*u*u*(3-2*u) + p.side*tall*math.Pow(math.Sin(math.Pi*math.Pow(u, .85)), .8)
-		}
+	for i, t := range p.Tracks {
 		class := ""
-		if p == pulls[len(pulls)-1] {
+		if i == len(p.Tracks)-1 {
 			class = " class=\"on\""
 		}
-		var track strings.Builder
-		fmt.Fprintf(&track, "M%s %s", f(from.x), f(from.y))
-		top := from.x
-		for i := 1; i <= points; i++ {
-			// Close together at both ends, where the arc is steep.
-			x := from.x + (to.x-from.x)*(1-math.Cos(math.Pi*float64(i)/points))/2
-			y := at(x)
-			if i == points {
-				y = middle
-			}
-			if (y-at(top))*p.side > 0 {
-				top = x
-			}
-			fmt.Fprintf(&track, "L%s %s", f(x), f(y))
-		}
-		fmt.Fprintf(b, "<g data-pull=\"%d\"%s><path class=\"hit\" d=\"%[3]s\"/><path d=\"%[3]s\"/>", p.number, class, track.String())
-		for _, c := range p.commits {
-			c.y = at(c.x)
-			dot(b, c, scale)
-		}
-		offset := -9.0
-		if p.side > 0 {
-			offset = 20
-		}
+		fmt.Fprintf(b, "<g data-pull=\"%s\"%s><path class=\"hit\" d=\"%[3]s\"/><path d=\"%[3]s\"/>", t.Key, class, t.Path)
+		each(t.Dots)
 		if name == "wide" {
-			fmt.Fprintf(b, "<text x=\"%s\" y=\"%s\">#%d</text>", f(top), f(at(top)+offset), p.number)
+			fmt.Fprintf(b, "<text x=\"%s\" y=\"%s\">#%s</text>", t.Top.X, t.Top.Y, t.Key)
 		}
 		b.WriteString("</g>\n")
 	}
 	b.WriteString("<g class=\"main\">")
-	for _, c := range order {
-		if c.pull == 0 {
-			dot(b, c, scale)
-		}
-	}
+	each(p.Dots)
 	b.WriteString("</g>\n</svg>\n")
-}
-
-func dot(b *strings.Builder, c *commit, scale float64) {
-	fmt.Fprintf(b, "<circle cx=\"%s\" cy=\"%s\" r=\"%s\"/>", f(c.x), f(c.y), f(scale*(2.4+.62*math.Log2(1+float64(c.lines)/40))))
 }
 
 var number = regexp.MustCompile(` \(GIT-\d+(, GIT-\d+)*\)$`)
 
-func list(b *strings.Builder, pulls []*pull) {
+func list(b *strings.Builder, commits []*commit, pulls []*pull) {
 	b.WriteString("<ol class=\"pulls\" aria-live=\"polite\">\n")
 	for _, p := range slices.Backward(pulls) {
 		class := ""
@@ -194,12 +123,13 @@ func list(b *strings.Builder, pulls []*pull) {
 		}
 		fmt.Fprintf(b, "<li data-pull=\"%d\"%s>\n<div><h3><a href=\"https://github.com/amiriteorg/giteon/pull/%[1]d\">%[3]s</a></h3>\n", p.number, class, html.EscapeString(plain(p.title)))
 		plural := "s"
-		if len(p.commits) == 1 {
+		if len(p.line.Commits) == 1 {
 			plural = ""
 		}
-		fmt.Fprintf(b, "<p>Pull request %d, %d commit%s, merged on %s</p>\n"+steps+"</div>\n<ul>\n", p.number, len(p.commits), plural, p.last.at.Format("2 January 2006"))
-		for _, c := range p.commits {
-			fmt.Fprintf(b, "<li><code>%s</code> %s</li>\n", c.hash[:7], html.EscapeString(number.ReplaceAllString(c.subject, "")))
+		fmt.Fprintf(b, "<p>Pull request %d, %d commit%s, merged on %s</p>\n"+steps+"</div>\n<ul>\n", p.number, len(p.line.Commits), plural, p.merge.At.Format("2 January 2006"))
+		for _, id := range p.line.Commits {
+			c := commits[slices.IndexFunc(commits, func(c *commit) bool { return c.ID == id })]
+			fmt.Fprintf(b, "<li><code>%s</code> %s</li>\n", id[:7], html.EscapeString(number.ReplaceAllString(c.subject, "")))
 		}
 		b.WriteString("</ul></li>\n")
 	}
@@ -215,5 +145,3 @@ func plain(title string) string {
 	title = strings.TrimPrefix(number.ReplaceAllString(title, ""), "feat: ")
 	return strings.ToUpper(title[:1]) + title[1:]
 }
-
-func f(x float64) string { return strconv.FormatFloat(math.Round(x*10)/10, 'f', -1, 64) }

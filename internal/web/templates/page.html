@@ -51,6 +51,8 @@
 {{- template "front" .}}
 {{- else if .Agents}}
 {{- template "agents" .Agents}}
+{{- else if .Repository}}
+{{- template "repository" .Repository}}
 {{- else if .Person}}
 {{- template "repositories" .}}
 {{- else}}
