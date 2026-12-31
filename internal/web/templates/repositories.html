@@ -1,10 +1,11 @@
 {{define "repositories"}}
-  {{- if .Waiting}}
+  {{- if or .Waiting .MoreWaiting .NoWaiting}}
   <section class="decisions" aria-labelledby="waiting">
     <div class="legend">
       <h2 id="waiting">Waiting for a decision</h2>
       <p><a href="{{.Forge}}pulls">See all pull requests</a></p>
     </div>
+    {{- if .Waiting}}
     <ul class="rows work">
       {{- range .Waiting}}
       <li>
@@ -15,6 +16,14 @@
       </li>
       {{- end}}
     </ul>
+    {{- end}}
+    {{- if .NoWaiting}}
+    <p class="note">Giteon couldn't read them in time. You can see them in the forge.</p>
+    {{- else if and .MoreWaiting .Waiting}}
+    <p class="note">These changed last. There may be more.</p>
+    {{- else if .MoreWaiting}}
+    <p class="note">Giteon found none among the last changes in everything that you can see. There may be older ones.</p>
+    {{- end}}
   </section>
   {{- end}}
   <div class="heading">

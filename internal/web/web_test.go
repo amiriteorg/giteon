@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"io/fs"
 	"log/slog"
 	"net/http"
@@ -192,20 +193,22 @@ func TestForgeHasTheSameColours(t *testing.T) {
 }
 
 func TestPagesOfAllTogether(t *testing.T) {
-	l := looks{of: map[int64]int{}}
+	l, now := newLooks(), t.Context()
+	soon, cancel := context.WithTimeout(now, 50*time.Millisecond)
+	defer cancel()
 	var ends []func()
 	for person := range int64(pagesAtOnce) {
-		end, ok := l.begin(person)
+		end, ok := l.begin(now, person)
 		if !ok {
 			t.Fatalf("no place for person %d", person)
 		}
 		ends = append(ends, end)
 	}
-	if _, ok := l.begin(99); ok {
+	if _, ok := l.begin(soon, 99); ok {
 		t.Errorf("a place for more than %d", pagesAtOnce)
 	}
-	ends[0]()
-	if _, ok := l.begin(99); !ok || len(l.of) != pagesAtOnce {
+	time.AfterFunc(50*time.Millisecond, ends[0])
+	if _, ok := l.begin(now, 99); !ok || len(l.of) != pagesAtOnce {
 		t.Errorf("no place after somebody has left, and %d people are counted", len(l.of))
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
@@ -68,13 +69,14 @@ type pull struct {
 	added   int
 
 	title, from, head, base string // the last two are commits
+	into                    string // main, if not set
 	source                  int64  // the repository of the branch from
 }
 
 func (p pull) answer() map[string]any {
 	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
 		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
-		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": "main", "sha": p.base},
+		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
 		"draft": p.draft, "additions": p.added, "deletions": 0}
 }
 
@@ -136,6 +138,13 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			list = append(list, p.answer())
 		}
 		answer(w, 200, list)
+	})
+	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
+		if c.noPulls || r.FormValue("type") != "pulls" || r.FormValue("state") != "open" || r.FormValue("sort") != "recentupdate" {
+			answer(w, 422, nil)
+			return
+		}
+		f.listed(w, r, map[int64]*content{id: c})
 	})
 	in("GET branches", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.branches(w, r) })
 	in("GET commits", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.history(w, r) })

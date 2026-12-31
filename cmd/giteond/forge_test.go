@@ -32,6 +32,7 @@ type fakeForge struct {
 	git       http.HandlerFunc       // serves the repositories, if set
 	names     map[int64]string       // of repositories that were renamed
 	main      map[int64]string       // default branches, if not main
+	archived  int64                  // nobody can change this repository
 	refuse    func(call string) bool // called before each answer to anybody, with "GET /api/v1/user"
 	long      int64                  // the answer about this repository is too long
 	texts     map[int64]string       // something about a repository that Giteon doesn't need
@@ -145,7 +146,8 @@ func (f *fakeForge) repository(id, user int64) map[string]any {
 	return map[string]any{
 		"topics": tooMuch(id == f.long), "text": f.texts[id],
 		"id": id, "full_name": "owner/" + f.name(id), "description": "a <b>description</b>", "private": true,
-		"empty":             f.content[id].empty(),
+		"empty":      f.content[id].empty(),
+		"has_issues": id == 3, "archived": id == f.archived,
 		"has_pull_requests": f.content[id] == nil || !f.content[id].noPulls,
 		"default_branch":    cmp.Or(f.main[id], "main"), "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",

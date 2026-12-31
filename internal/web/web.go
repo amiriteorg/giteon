@@ -50,6 +50,8 @@ type content struct {
 	Repositories []forge.Repository
 	Working      map[int64][]string // names of the person's agents in a repository
 	Waiting      []forge.Waiting    // pull requests in them that the person may decide about
+	MoreWaiting  bool               // there may be others
+	NoWaiting    bool               // they couldn't be read
 	Skipped      int                // repositories about which the forge's answer is too long
 	More         bool
 	Agents       *agentsPage     // instead of the repositories
@@ -68,12 +70,12 @@ type site struct {
 	url       *url.URL
 	publicURL string
 	log       *slog.Logger
-	looks     looks
+	looks     *looks
 }
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{auth: service, forge: client, agents: working, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: looks{of: map[int64]int{}}}
+	s := &site{auth: service, forge: client, agents: working, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks()}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -102,7 +104,9 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		for _, r := range c.Repositories {
 			writes[r.ID] = r.Permissions.Push && !r.Archived
 		}
-		if c.Waiting, err = s.waiting(ctx, access, writes); err != nil {
+		if c.Waiting, c.MoreWaiting, err = s.waiting(ctx, access, writes); errors.Is(err, forge.ErrUnavailable) {
+			c.NoWaiting = true // the rest of the page doesn't need it
+		} else if err != nil {
 			return err
 		}
 		places, err := s.agents.AccessOf(ctx, user.ID)
@@ -125,16 +129,19 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 }
 
 // waiting returns the pull requests that this person may decide about, the last changed first. The forge also tells about
-// public repositories of others, so only those count in which the person may write.
-func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool) (list []forge.Waiting, err error) {
+// public repositories of others, so only those count in which the person may write. More says that there may be others.
+func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool) (list []forge.Waiting, more bool, err error) {
 	if !slices.Contains(slices.Collect(maps.Values(writes)), true) {
-		return nil, nil
+		return nil, false, nil
 	}
-	if list, err = s.forge.Waiting(ctx, access, 50); err != nil {
-		return nil, err
+	const looked, shown = 50, 5
+	ctx, cancel := context.WithTimeout(ctx, LongestLook/3)
+	defer cancel()
+	if list, more, err = s.forge.Waiting(ctx, access, looked); err != nil {
+		return nil, false, err
 	}
 	list = slices.DeleteFunc(list, func(w forge.Waiting) bool { return !writes[w.Repository.ID] || w.PullRequest.Draft })
-	return list[:min(len(list), 5)], nil
+	return list[:min(len(list), shown)], more || len(list) > shown, nil
 }
 
 // notFound doesn't say whether something is there that the person may not see.
@@ -149,11 +156,13 @@ func (s *site) callback(w http.ResponseWriter, r *http.Request) {
 		if id, err := strconv.ParseInt(c.Value, 10, 64); err == nil && id > 0 {
 			to = "/repositories/" + strconv.FormatInt(id, 10)
 		}
-		http.SetCookie(w, &http.Cookie{Name: wantedCookie, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 	}
 	if err := s.auth.Finish(w, r); err != nil {
-		s.fail(w, r, err)
+		s.fail(w, r, err) // the cookie stays, for the next try
 		return
+	}
+	if to != "/" {
+		setWanted(w, "", -1)
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
@@ -162,9 +171,18 @@ func (s *site) callback(w http.ResponseWriter, r *http.Request) {
 // use it to send people elsewhere.
 const wantedCookie = "__Host-giteon-wanted"
 
+func setWanted(w http.ResponseWriter, value string, seconds int) {
+	http.SetCookie(w, &http.Cookie{Name: wantedCookie, Value: value, Path: "/", MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+}
+
 // signInFor lets somebody sign in and leads them to a repository then. The forge's page about it has a link here.
 func (s *site) signInFor(w http.ResponseWriter, r *http.Request, repository int64) {
-	http.SetCookie(w, &http.Cookie{Name: wantedCookie, Value: strconv.FormatInt(repository, 10), Path: "/", MaxAge: 600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	setWanted(w, strconv.FormatInt(repository, 10), 600)
+	if s.auth.HasSession(r) { // if the forge refuses even new tokens, leading there by itself would go in a circle
+		s.show(w, http.StatusUnauthorized, content{Title: "Your sign-in has ended",
+			Text: "Sign in again, and you get to the repository.", Link: "/auth/login", Action: "Sign in"})
+		return
+	}
 	http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 }
 

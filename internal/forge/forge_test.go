@@ -148,12 +148,15 @@ func TestSubject(t *testing.T) {
 		"Say more\n\nIn detail.": "Say more",
 		"  \n Say more \r\n":     "Say more",
 		"":                       "",
-		"Merge pull request 'Let it in' (#8) from here into main":             "Let it in",
-		"Merge pull request 'It's (#7)' (#8) from here into main\n\nReviewed": "It's (#7)",
-		"Merge pull request #8 from owner/branch\n\nLet it in\n\nIn detail.":  "Let it in",
-		"Merge pull request #8 from owner/branch":                             "Merge pull request #8 from owner/branch",
-		"Merge pull request '' (#8) from here into main":                      "Merge pull request '' (#8) from here into main",
-		"Merge branch 'main' into topic\n\nIn detail.":                        "Merge branch 'main' into topic",
+		"Merge pull request 'Let it in' (#8) from here into main":                        "Let it in",
+		"Merge pull request 'It's (#7)' (#8) from here into main\n\nReviewed":            "It's (#7)",
+		"Merge pull request #8 from owner/branch\n\nLet it in\n\nIn detail.":             "Let it in",
+		"Merge pull request #8 from owner/branch":                                        "Merge pull request #8 from owner/branch",
+		"Merge pull request '' (#8) from here into main":                                 "Merge pull request '' (#8) from here into main",
+		"Merge branch 'main' into topic\n\nIn detail.":                                   "Merge branch 'main' into topic",
+		strings.Repeat("ä", 200):                                                         strings.Repeat("ä", 200),
+		strings.Repeat("ä", 201) + "\n\nx":                                               strings.Repeat("ä", 200) + "…",
+		"Merge pull request '" + strings.Repeat("ä", 201) + "' (#8) from here into main": strings.Repeat("ä", 200) + "…",
 	} {
 		var c Commit
 		c.Content.Message = message

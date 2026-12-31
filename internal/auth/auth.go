@@ -307,6 +307,12 @@ func (s *Service) session(r *http.Request) (user int64, id []byte) {
 	return user, s.sessionID(c.Value)
 }
 
+// HasSession says whether a browser was signed in. That can have ended.
+func (s *Service) HasSession(r *http.Request) bool {
+	_, id := s.session(r)
+	return id != nil
+}
+
 func (s *Service) sessionID(cookie string) []byte {
 	mac := hmac.New(sha256.New, s.sessionKey)
 	mac.Write([]byte(cookie))

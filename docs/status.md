@@ -10,7 +10,7 @@ had to change in them. One of the limit on signing in found 5. Signing in to Git
 left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10, 7, 6, 5 and 3, and in the sixth
 round nothing that had to change. For agents, four rounds found 12, 4, 3 and 2. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
 repeated in a rare case. The last fixes to the other parts have tests but no further review.
-A review of the look found 14 things, and all are fixed. No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
+A review of the look found 14 things, and two of a repository's page found 9 and 10. All are fixed. No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
 | Package | State | What proves it |
 |---|---|---|

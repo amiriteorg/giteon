@@ -32,8 +32,9 @@ type Commit struct {
 	} `json:"commit"`
 }
 
-// One page needs several of these lists, so they get less than others. It is enough for 6 KB about each of 40 commits.
-const maxHistory = 256 << 10
+// One page needs several of these lists, so they get less than others. It is enough for 6 KB about each of 40 commits. If
+// it isn't, Commits asks again for a few of them, with more space for each.
+const maxHistory, fewCommits = 256 << 10, 8
 
 // Subject is the first line of the message, or for the merge of a pull request what that is called.
 func (c Commit) Subject() string {
@@ -60,14 +61,22 @@ func cut(text string) string {
 }
 
 // Commits returns the last ones up to from, without those that not has too, if it is set. The newest come first. Total
-// says how many there are, also with ErrTooLarge. It doesn't ask how many lines they change, because the forge has to
+// says how many there are, also with ErrTooLarge. If people have written much into them, it returns fewer. It doesn't ask how many lines they change, because the forge has to
 // compare every commit for that, and somebody can make one that takes seconds.
 func (c *Client) Commits(ctx context.Context, access string, r Repository, from, not string, most int) (list []Commit, total int, err error) {
-	query := url.Values{"sha": {from}, "stat": {"false"}, "files": {"false"}, "verification": {"false"}, "page": {"1"}, "limit": {strconv.Itoa(most)}}
+	query := url.Values{"sha": {from}, "stat": {"false"}, "files": {"false"}, "verification": {"false"}, "page": {"1"}}
 	if not != "" {
 		query.Set("not", not)
 	}
-	header, err := c.do(ctx, access, http.MethodGet, "repos/"+r.FullName+"/commits", query, nil, &list, size{maxPage, maxHistory})
+	read := func(most int, kept int64) (http.Header, error) {
+		list = nil
+		query.Set("limit", strconv.Itoa(most))
+		return c.do(ctx, access, http.MethodGet, "repos/"+r.FullName+"/commits", query, nil, &list, size{maxPage, kept})
+	}
+	header, err := read(most, maxHistory)
+	if errors.Is(err, ErrTooLarge) && most > fewCommits {
+		header, err = read(fewCommits, maxAnswer)
+	}
 	if err != nil && !errors.Is(err, ErrTooLarge) {
 		return nil, 0, err
 	}
@@ -123,19 +132,29 @@ type OpenPull struct {
 	Deletions int       `json:"deletions"`
 }
 
-// OpenPulls returns the ones that changed last. It returns ErrNotFound to whoever may not see
-// them, even if they may see the code.
-func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, most int) (list []OpenPull, err error) {
+// OpenPulls returns the ones that changed last, and how many of them are missing because the forge says too much about
+// them. It returns ErrNotFound to whoever may not see them, even if they may see the code. For each, the forge compares
+// two branches first, and one large change can take it seconds.
+func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, most int) (list []OpenPull, skipped int, err error) {
 	if !r.PullRequests {
-		return nil, nil
+		return nil, 0, nil
 	}
-	list, _, _, err = readPage[OpenPull](ctx, c, access, "repos/"+r.FullName+"/pulls", url.Values{"state": {"open"}, "sort": {"recentupdate"}}, 1, most, maxAnswer)
+	list, skipped, _, err = readPage[OpenPull](ctx, c, access, "repos/"+r.FullName+"/pulls", url.Values{"state": {"open"}, "sort": {"recentupdate"}}, 1, most, maxAnswer)
 	for _, one := range list {
 		if one.Number <= 0 {
-			return nil, fmt.Errorf("%w: a pull request without a number", ErrUnavailable)
+			return nil, 0, fmt.Errorf("%w: a pull request without a number", ErrUnavailable)
 		}
 	}
-	return list, err
+	return list, skipped, err
+}
+
+// OpenPullTitles returns the same without the branches and the size of the change, so the forge has nothing to compare.
+func (c *Client) OpenPullTitles(ctx context.Context, access string, r Repository, most int) (list []OpenPull, skipped int, err error) {
+	some, skipped, _, err := c.waiting(ctx, access, "repos/"+r.FullName+"/issues", most)
+	for _, one := range some {
+		list = append(list, OpenPull{Number: one.Number, Title: one.Title, Draft: one.PullRequest.Draft, HTMLURL: one.HTMLURL, User: one.User, UpdatedAt: one.UpdatedAt})
+	}
+	return list, skipped, err
 }
 
 // Merged says whether everything on a branch, up to its last commit id, was merged by a pull request into base. After a
@@ -187,13 +206,19 @@ type Waiting struct {
 	} `json:"repository"`
 }
 
-// Waiting returns the open pull requests that changed last, in all repositories that the person may see.
-func (c *Client) Waiting(ctx context.Context, access string, most int) (list []Waiting, err error) {
-	list, _, _, err = readPage[Waiting](ctx, c, access, "repos/issues/search", url.Values{"type": {"pulls"}, "state": {"open"}, "sort": {"recentupdate"}}, 1, most, maxAnswer)
+// Waiting returns the open pull requests that changed last, in all repositories that the person may see. More says that
+// there are others.
+func (c *Client) Waiting(ctx context.Context, access string, most int) (list []Waiting, more bool, err error) {
+	list, skipped, total, err := c.waiting(ctx, access, "repos/issues/search", most)
+	return list, skipped > 0 || total > most, err
+}
+
+func (c *Client) waiting(ctx context.Context, access, path string, most int) (list []Waiting, skipped, total int, err error) {
+	list, skipped, total, err = readPage[Waiting](ctx, c, access, path, url.Values{"type": {"pulls"}, "state": {"open"}, "sort": {"recentupdate"}}, 1, most, maxAnswer)
 	for _, one := range list {
 		if one.Number <= 0 || one.Repository.ID <= 0 {
-			return nil, fmt.Errorf("%w: a pull request without a number or a repository", ErrUnavailable)
+			return nil, 0, 0, fmt.Errorf("%w: a pull request without a number or a repository", ErrUnavailable)
 		}
 	}
-	return list, err
+	return list, skipped, total, err
 }
