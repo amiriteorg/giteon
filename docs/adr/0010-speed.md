@@ -41,7 +41,8 @@ It showed faults more than slowness. With 40 agents, one push in ten failed.
   that. Now Giteon reads a list without what they contain. The forge counts that list as issues, so the token of Giteon's own account
   may now read issues too, in the repositories that were shared with it. It can still write nothing.
 - **Pages wait in line too.** 16 pages about repositories are put together at once. A free place goes to whoever has the fewest of them, and then to
-  whoever came first. Before, it went to anybody, and some were refused after two seconds because others were luckier.
+  whoever came first. Before, it went to anybody, and some were refused after two seconds because others were luckier. A page now waits for up to
+  six seconds, because two were not longer than the line itself when 50 people opened one.
 
 ## What is remembered, and what isn't
 
@@ -52,7 +53,33 @@ of changed lines also depends on the branch that a pull request is for.
 
 ## Results
 
-The version before and this one are still being compared. The numbers follow here.
+Measured on 2026-12-31 with `make lab-load` in two fresh virtual machines with 4 processors each, which did nothing else. The people and agents ran on
+the same machine. Each did the version before (`f740a64`) and this one, in the opposite order, and less than 0.2 % of the processor time was taken
+away. The two differed by 2 % in the middle, and by 18 % at most. These are the 95 % values, so one in twenty took longer:
+
+| What happens at the same time | Before | Now |
+|---|---:|---:|
+| 50 agents of one person start and do a small task | 4.7 s, **60 % failed** | 5.5 s, none failed |
+| 40 agents push | 4.5 s, 11 a second, 0.4 % failed | 3.3 s, 15 a second, none failed |
+| 40 agents clone | 3.5 s | 2.9 s |
+| 40 agents ask for a lease | 107 ms | 36 ms |
+| 50 clients ask the API for a repository | 76 ms | 35 ms |
+| 50 people open a repository's page about every two seconds | 2.2 s, 0.2 % refused | 70 ms, none refused |
+| 50 people open one without a pause | 2.9 s, 38 % refused | 0.7 s, none refused |
+| The same, with about 30 more branches of agents in each repository | 3.9 s, 50 % refused | 0.9 s, none refused |
+| 50 people open one while 40 agents work | 7.8 s, 53 % failed | 1.3 s, none failed |
+| They open the first page meanwhile | 1.5 s | 0.1 s |
+
+The docket's targets:
+
+- **The API below 150 ms with 50 clients:** reached, 39 ms at most.
+- **A page below 200 ms with 50 people:** reached when they take two seconds between pages, and not when they take none. This machine makes about 100 pages
+  about repositories in a second then.
+- **Git not more than 10 % slower than without Giteon:** reached for cloning (0 to 10 %) and for pushes of one agent (1 %) and ten (8 %). **Not reached when 40
+  push at once: 16 %.** Giteon asks the forge about the access at each request, and that stays.
+
+An earlier attempt on a Mac that did much else was given up: the lab's virtual machine stood still at times, and the same version took 13 seconds
+for something and then 60.
 
 ## Limits
 
@@ -70,4 +97,6 @@ The version before and this one are still being compared. The numbers follow her
   those who wait. What it wanted isn't done.
 - While agents work without a pause on all processors, a repository's page takes longer. Nothing gives people
   priority over agents yet.
+- On a fast machine, `make lab-load` can use up the 28,000 ports that Linux has for connections, as it opens about 600 in a second. Then some are
+  dropped, also on the way past Giteon. That happened in one of the turns above. With 64,000 ports, none of 46,000 was dropped.
 - All of this is one machine. Spreading the forge over several was not tried.

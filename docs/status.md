@@ -1,6 +1,6 @@
 # Status
 
-**2026-12-31.** The tests ran on one Mac, in the lab VM. The server playbook and the email alerts were also
+**2026-12-31.** The tests ran on one Mac, in the lab VM, and later in fresh Debian 13 machines. The server playbook and the email alerts were also
 tried on a real Debian 13 server, first closed to the internet and then open. Nobody can register, and nothing
 is visible without signing in. Other agents reviewed the access, transport and backup code twice. The first
 review found 11 defects, the second 6 in the fixes. For the monitoring, and for backups that are interrupted,
@@ -26,7 +26,7 @@ A review of the look found 14 things, and three of a repository's page found 9, 
 | GIT-021 Noticing changes | Done in the lab | `TestChanges`, `TestRegistration`, `TestSignOutEverybody`, `cmd/giteond/changes_test.go`, above all `TestMessages`, `TestForgeOutage`, `TestFollowAgain`, `TestLostCursor`, `TestWhoMayFollow`, `TestLookThatNeverEnds` and `TestLongTexts`, and `internal/forge`: `TestLargeAnswers`, `TestShortened`. [ADR 0007](adr/0007-changes.md) |
 | GIT-040 Agents | Done in the lab | `TestAgents`, `cmd/giteond/agents_test.go` and `transfers_test.go`, above all `TestAgentPushes`, `TestLeaseEnds`, `TestNewKeyDuringALease`, `TestSignInOfAnAgentsOwner`, `TestDocumentedCommands`, `TestHeldPush`, `TestTransferEndsWithAccess` and `TestTransfersAtOnce`, and `internal/gateway`: `TestReadPush`, `TestRefusal`, `FuzzReadPush`. [ADR 0008](adr/0008-agents.md) |
 | GIT-022 Website | **Begun**: the look of both sites, the front page, what waits for a decision, and a page for each repository with its open work. Files, changes and pull requests are still Forgejo's pages | `TestLook`, `TestRepositoryPage`, `TestWhoSeesARepositoryPage`, `TestOddThingsAreOnlyMissing`, `TestWhatIsMerged`, `TestPagesAtOnce`, `TestSignInForARepository`, `TestWaitingForADecision`, and `internal/web`: `TestPagesKeepToThePolicy`, `TestFiles`, `TestForgeHasTheSameColours`. [ADR 0009](adr/0009-look.md) |
-| GIT-044 Speed with many agents | Done in the lab. The docket's 200 ms for a page are not reached when 50 people open one without a pause | `make lab-load`, `TestForgeOutlivesManyPushes`, `TestAgentsLeaveRoomForPages`, `TestCodeWithoutPullRequests`, `TestLongTurns`, `TestPushesTakeTurns`, `TestTransfersWaitInLine`, `TestPullRequestsAreComparedOnce`, `TestPushesOfOthersComeBetween`, `TestLooksGoInOrder`, `TestConnectionsAreKept`. [ADR 0010](adr/0010-speed.md) |
+| GIT-044 Speed with many agents | Done in the lab. Two targets of the docket are not reached: 200 ms for a page when 50 people open one without a pause, and 10 % for Git when 40 agents push at once (it is 16 %) | `make lab-load`, `TestForgeOutlivesManyPushes`, `TestAgentsLeaveRoomForPages`, `TestCodeWithoutPullRequests`, `TestLongTurns`, `TestPushesTakeTurns`, `TestTransfersWaitInLine`, `TestPullRequestsAreComparedOnce`, `TestPushesOfOthersComeBetween`, `TestLooksGoInOrder`, `TestPagesWait`, `TestConnectionsAreKept`. [ADR 0010](adr/0010-speed.md) |
 | GIT-015, 023 and later | Not started | |
 
 The contract's own README still says "proposed", because changing it would change the approved digest.
@@ -35,9 +35,10 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 36 tests passed in 1531 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Lab suite, `make lab-test` | On a fresh Debian 13 machine, 36 of 37 tests passed in 1425 s, none skipped. `TestOffsiteCopy` needs rclone 1.65 or newer for its storage, and Debian has 1.60. It passed there with a current one. The alerts take 8 minutes, because they use their real delays |
 | Backup of a nearly empty lab | Writes blocked for 14 s |
 | Restore of it | 19 s. All 135 tables, every ref and every file identical |
+| 50 agents of one person that start at once, with 4 processors | None fails. Before GIT-044, 60 % did ([more numbers](adr/0010-speed.md)) |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |
 | Chrome 159 | 7 of 7 requests over HTTP/3 when told to require it. In ordinary visits it often chose HTTP/2 |
 
