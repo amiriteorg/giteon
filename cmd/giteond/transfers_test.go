@@ -447,6 +447,13 @@ func TestTransfersAtOnce(t *testing.T) {
 			t.Errorf("%s = %d", name, status)
 		}
 	}
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", address+"/git/1.git/info/refs?service=git-upload-pack", nil)
+	req.Header.Set("Authorization", "Bearer "+w.token)
+	if res, err := http.DefaultClient.Do(req); err != nil {
+		t.Error(err)
+	} else if res.Body.Close(); res.StatusCode != 429 || res.Header.Get("Retry-After") != "10" {
+		t.Errorf("Git isn't told to wait: %d %v", res.StatusCode, res.Header)
+	}
 	for _, in := range ends {
 		_ = in.Close()
 		await(t, done)

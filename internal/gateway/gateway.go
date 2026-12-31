@@ -122,6 +122,8 @@ func (g *gateway) start(w http.ResponseWriter, r *http.Request) (l agents.Lease,
 		return true
 	}
 	if !count(1) {
+		// From version 2.54, Git tries again by itself. Without this, it does so at once, thousands of times a second.
+		w.Header().Set("Retry-After", "10")
 		g.refuse(w, http.StatusTooManyRequests, fmt.Sprintf("All agents of a person can have %d transfers at the same time. Try again later.", g.limits.Most))
 		return l, nil, false
 	}
