@@ -65,7 +65,7 @@ func TestPagesKeepToThePolicy(t *testing.T) {
 		"script-src":  regexp.MustCompile(`<script[^>]*\ssrc="([^"]*)"`),
 		"style-src":   regexp.MustCompile(`<link rel="stylesheet" href="([^"]*)"`),
 		"font-src":    regexp.MustCompile(`<link rel="preload" href="([^"]*)" as="font"|url\("?([^")]*)"?\) format`),
-		"img-src":     regexp.MustCompile(`<link rel="icon" href="([^"]*)"|\ssrc(?:set)?="([^"]*\.(?:webp|png|svg)|data:[^"]*|https?:[^"]*)"|image: url\("?([^")]*)"?\)`),
+		"img-src":     regexp.MustCompile(`<link rel="icon" href="([^"]*)"|\ssrc(?:set)?="([^"]*\.(?:avif|webp|png|svg)|data:[^"]*|https?:[^"]*)"|image: url\("?([^")]*)"?\)`),
 		"form-action": regexp.MustCompile(`<form[^>]*\saction="([^"]*)"`),
 	}
 	check := func(page string) (wrong []string, used map[string]bool) {
@@ -133,7 +133,7 @@ func TestFiles(t *testing.T) {
 		return w
 	}
 	named := regexp.MustCompile(`/static/[0-9a-f]{12}/[a-z-]+\.([a-z0-9]+)`)
-	kinds := map[string]string{"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "png": "image/png", "svg": "image/svg+xml", "webp": "image/webp", "woff2": "font/woff2"}
+	kinds := map[string]string{"avif": "image/avif", "css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "png": "image/png", "svg": "image/svg+xml", "webp": "image/webp", "woff2": "font/woff2"}
 	todo := []string{pages(t)["front"]}
 	seen := map[string]bool{}
 	for len(todo) > 0 {
@@ -163,8 +163,8 @@ func TestFiles(t *testing.T) {
 	if len(seen) != len(files) {
 		t.Errorf("the front page and its style use %d files of %d", len(seen), len(files))
 	}
-	if strings.Contains(string(files[addresses["style.css"]].content), `url("host`) {
-		t.Error("the style names a font without its address")
+	if bare := regexp.MustCompile(`url\("[^/][^"]*"\)`).Find(files[addresses["style.css"]].content); bare != nil {
+		t.Errorf("the style names a file without its address: %s", bare)
 	}
 }
 
@@ -178,15 +178,20 @@ func TestForgeHasTheSameColours(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"page", "raised", "line", "edge", "ink", "quiet", "track", "light"} {
-		values := func(css []byte) string { // for light and dark, in this order
+	for _, name := range []string{"page", "raised", "line", "edge", "ink", "quiet", "track", "accent", "field"} {
+		// For light and dark, in this order. The style has both in one line, and the theme one after the other.
+		values := func(css []byte) string {
 			var got []string
-			for _, found := range regexp.MustCompile(`[ {]--`+name+`: (#[0-9a-f]+);`).FindAllSubmatch(css, -1) {
-				got = append(got, string(found[1]))
+			for _, found := range regexp.MustCompile(`[ {]--`+name+`: ([^;]+);`).FindAllSubmatch(css, -1) {
+				got = append(got, regexp.MustCompile(`#[0-9a-f]{6}\b`).FindAllString(string(found[1]), -1)...)
 			}
 			return strings.Join(got, " ")
 		}
-		if here, there := values(style), values(theme); here != there || strings.Count(here, "#") != 2 {
+		want := 2
+		if name == "field" {
+			want = 1
+		}
+		if here, there := values(style), values(theme); here != there || strings.Count(here, "#") != want {
 			t.Errorf("%s: %q here, and %q in the forge", name, here, there)
 		}
 	}

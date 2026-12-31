@@ -24,7 +24,7 @@ type file struct {
 var files, addresses = func() (map[string]file, map[string]string) {
 	files, addresses := map[string]file{}, map[string]string{}
 	kinds := map[string]string{
-		".css": "text/css; charset=utf-8", ".png": "image/png", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".woff2": "font/woff2",
+		".avif": "image/avif", ".css": "text/css; charset=utf-8", ".png": "image/png", ".js": "text/javascript; charset=utf-8", ".svg": "image/svg+xml", ".webp": "image/webp", ".woff2": "font/woff2",
 	}
 	add := func(from fs.FS, name string) {
 		content, err := fs.ReadFile(from, name)
@@ -41,10 +41,11 @@ var files, addresses = func() (map[string]file, map[string]string) {
 		address := "/static/" + hex.EncodeToString(hash[:6]) + "/" + base
 		files[address], addresses[base] = file{content, kinds[path.Ext(name)]}, address
 	}
-	for _, name := range []string{"icon.svg", "fonts/host-grotesk.woff2", "fonts/geist-mono.woff2"} {
+	for _, name := range []string{"icon.svg", "fonts/inter.woff2", "fonts/inter-bold.woff2", "fonts/cormorant-garamond.woff2", "fonts/dm-mono.woff2"} {
 		add(assets.Files, name)
 	}
-	for _, name := range []string{"static/giteon.js", "static/card.png", "static/review-dark.webp", "static/review-light.webp", "static/review-phone-dark.webp",
+	for _, name := range []string{"static/giteon.js", "static/card.png", "static/lineage.avif", "static/lineage.webp", "static/lineage-phone.avif",
+		"static/lineage-phone.webp", "static/review-dark.webp", "static/review-light.webp", "static/review-phone-dark.webp",
 		"static/review-phone-light.webp", "static/style.css"} {
 		add(static, name)
 	}
