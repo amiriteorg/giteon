@@ -187,7 +187,7 @@ func (a *api) allow(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	x, err := a.agents.Allow(ctx, access, person.ID, repository, n, body.Until)
+	x, err := a.agents.Allow(ctx, person.ID, repository, n, body.Until)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,7 @@ func (a *api) disallow(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	if err != nil {
 		return err
 	}
-	if err := a.agents.Disallow(ctx, access, person.ID, repository, n); err != nil {
+	if err := a.agents.Disallow(ctx, person.ID, repository, n); err != nil {
 		return err
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -262,12 +262,12 @@ func failAgent(err error) (status int, code, message string) {
 		{agents.ErrUntil, http.StatusBadRequest, "invalid_request", "The end has to be in the next 90 days."},
 		{agents.ErrTaken, http.StatusConflict, "name_taken", "An agent has this name, or had it."},
 		{agents.ErrTooMany, http.StatusTooManyRequests, "too_many", "There are too many already. Remove some, or wait until some have ended."},
+		{agents.ErrNames, http.StatusTooManyRequests, "too_many", "You have used as many names as Giteon allows. The names of agents that you removed count too."},
 		{agents.ErrNoAgent, http.StatusNotFound, "not_found", "There is no such agent, or it is somebody else's."},
 		{agents.ErrToken, http.StatusUnauthorized, "unauthenticated", "This needs the key of an agent."},
 		{agents.ErrNotAllowed, http.StatusForbidden, "forbidden", "The agent may not work in this repository."},
 		{agents.ErrOwner, http.StatusForbidden, "forbidden", "The agent's owner may not write to this repository."},
 		{agents.ErrOwnerAway, http.StatusForbidden, "forbidden", "The agent's owner has to sign in to Giteon first."},
-		{agents.ErrNotShared, http.StatusForbidden, "forbidden", "Agents have no access to this repository any more. An administrator of it can let them in again."},
 	} {
 		if errors.Is(err, known.err) {
 			return known.status, known.code, known.message

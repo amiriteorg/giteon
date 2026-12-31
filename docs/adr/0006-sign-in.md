@@ -37,8 +37,9 @@ We tried each of these with the real one:
 | makes a new client secret whenever a registration changes | writes the new one and restarts giteond |
 | spends about 60 ms on comparing a client's secret, also for nonsense from anybody | the edge limits those requests ([ADR 0002](0002-edge-transport.md)) |
 
-Asking for all of it at once has a cost: giteond could already write to the repositories of everybody who is signed in, although it
-only reads so far. So whoever takes over a running giteond can do that too, until people withdraw their consent.
+Asking for all of it at once has a cost: giteond can write to all repositories of everybody who is signed in, although it
+does so only for their agents ([ADR 0008](0008-agents.md)) and for following a repository. So whoever takes over a running
+giteond can do that too, until people withdraw their consent.
 
 ## Limits
 

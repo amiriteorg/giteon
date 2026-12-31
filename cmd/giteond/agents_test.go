@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/cgi"
@@ -17,7 +18,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,9 +26,9 @@ import (
 	"github.com/amiriteorg/giteon/internal/apitest"
 )
 
-// serveGit gives the fake forge real repositories, number 1 and 2, with Git's own server. Like Forgejo, it knows an
-// account by its token, and refuses main and hidden refs.
-func (s *server) serveGit(t *testing.T) (root string) {
+// serveGit gives the fake forge real repositories, number 1 and 2, with Git's own server. Like Forgejo, it knows a
+// person by their token, whatever the user name is. It says who has pushed.
+func (s *server) serveGit(t *testing.T) (root string, pushers func() []string) {
 	t.Helper()
 	root = t.TempDir()
 	for n := range 2 {
@@ -48,17 +48,34 @@ func (s *server) serveGit(t *testing.T) (root string) {
 	}
 	backend := &cgi.Handler{Path: path, Args: []string{"http-backend"}, Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1", "GIT_CONFIG_GLOBAL=/dev/null"},
 		InheritEnv: []string{"PATH"}, Stderr: io.Discard}
+	var pushed []string
 	s.forge.set(func() {
 		s.forge.git = func(w http.ResponseWriter, r *http.Request) {
-			name, token, _ := r.BasicAuth()
-			id, _ := strconv.ParseInt(strings.TrimSuffix(strings.TrimPrefix(strings.Split(r.URL.Path, "/")[2], "repo-"), ".git"), 10, 64)
-			known := false
+			_, token, _ := r.BasicAuth()
+			_, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/owner/"), "/")
+			write := strings.Contains(r.URL.String(), "git-receive-pack")
+			status := http.StatusUnauthorized
 			s.forge.set(func() {
 				user := s.forge.access[token]
-				known = user != 0 && s.forge.users[user] == name && slices.Contains(s.forge.members[id], user)
+				if user == 0 {
+					return
+				}
+				status = http.StatusNotFound
+				for id := range int64(3) {
+					if r.URL.Path != "/owner/"+s.forge.name(id)+".git/"+rest || !slices.Contains(s.forge.members[id], user) {
+						continue
+					}
+					if status = http.StatusOK; write && !s.forge.writes(id, user) {
+						status = http.StatusForbidden
+					} else if write && r.Method == "POST" {
+						pushed = append(pushed, s.forge.users[user])
+					}
+					r.URL.Path = fmt.Sprintf("/owner/repo-%d.git/%s", id, rest)
+					return
+				}
 			})
-			if !known {
-				http.Error(w, "secret detail", http.StatusUnauthorized)
+			if status != http.StatusOK {
+				http.Error(w, "secret detail", status)
 				return
 			}
 			// CGI wants to know the length before it begins.
@@ -75,7 +92,10 @@ func (s *server) serveGit(t *testing.T) (root string) {
 			b.ServeHTTP(w, r)
 		}
 	})
-	return root
+	return root, func() (all []string) {
+		s.forge.set(func() { all = slices.Clone(pushed) })
+		return all
+	}
 }
 
 // tryGit runs Git without the settings of whoever runs the tests.
@@ -98,6 +118,8 @@ func git(t *testing.T, dir string, env []string, args ...string) string {
 	return strings.TrimSpace(out)
 }
 
+const helper = `!f() { echo username=agent; echo "password=$LEASE"; }; f`
+
 // gitEnv has Git trust the test's server, and use a lease as the documentation says.
 func (s *server) gitEnv(t *testing.T, lease string) []string {
 	t.Helper()
@@ -105,8 +127,7 @@ func (s *server) gitEnv(t *testing.T, lease string) []string {
 	if err := os.WriteFile(ca, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.Certificate().Raw}), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return []string{"GIT_SSL_CAINFO=" + ca, "LEASE=" + lease, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper",
-		`GIT_CONFIG_VALUE_0=!f() { echo username=agent; echo "password=$LEASE"; }; f`}
+	return []string{"GIT_SSL_CAINFO=" + ca, "LEASE=" + lease, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential." + s.URL + ".helper", "GIT_CONFIG_VALUE_0=" + helper}
 }
 
 // call sends JSON and checks the answer's status and form.
@@ -166,7 +187,7 @@ func (s *server) lease(t *testing.T, key string, repository int) (token, address
 
 func TestAgentPushes(t *testing.T) {
 	s := newServer(t)
-	root := s.serveGit(t)
+	root, pushers := s.serveGit(t)
 	c := s.signIn(t, alice)
 	id, key := s.newAgent(t, c, "fixer")
 	s.call(t, c, "PUT", "/api/v1/repos/1/agents/"+id, in(time.Hour), 200, apitest.Access)
@@ -206,6 +227,12 @@ func TestAgentPushes(t *testing.T) {
 		t.Errorf("cloned %s, want %s", got, head)
 	}
 
+	// The forge sees the agent's owner. So what it does by itself with a push, it does only where they may.
+	seen := pushers()
+	if got := slices.Compact(slices.Clone(seen)); !slices.Equal(got, []string{"alice"}) {
+		t.Errorf("the forge has seen pushes of %q", got)
+	}
+
 	// Git's own server would take every one of these.
 	for _, args := range [][]string{
 		{"HEAD:refs/heads/main"}, {":refs/heads/main"}, {"HEAD:refs/heads/agents/other/one"}, {"HEAD:refs/heads/agents/fixer"}, {"HEAD:refs/heads/agents/fixers/one"},
@@ -223,11 +250,41 @@ func TestAgentPushes(t *testing.T) {
 	if after := refs(); after != before {
 		t.Errorf("a refused push has changed something: %s", after)
 	}
+	if got := pushers(); len(got) != len(seen) {
+		t.Errorf("refused pushes have reached the forge: %q", got)
+	}
 	if out, err := tryGit(t, work, env, "push", bare, "HEAD:refs/tags/v1"); err != nil {
 		t.Errorf("control: without Giteon: %s", out)
 	}
-	if log := s.log.take(); strings.Contains(log, token) || strings.Contains(log, key) || strings.Contains(log, writerToken) || !strings.Contains(log, `"msg":"push"`) {
-		t.Errorf("the log has a secret, or no push:\n%s", log)
+
+	// The default branch isn't the agent's, whatever its name is.
+	push := func(want string) {
+		t.Helper()
+		out, err := tryGit(t, work, env, "push", "--force", "origin", "HEAD:refs/heads/agents/fixer/main")
+		if (err == nil) != (want == "") || !strings.Contains(out, want) {
+			t.Errorf("= %v: %s, want %q", err, out, want)
+		}
+		git(t, work, env, "commit", "-q", "--amend", "--date", "now", "-m", want+" next")
+	}
+	push("")
+	s.forge.set(func() { s.forge.main[1] = "agents/fixer/main" })
+	push("which only people can change")
+	s.forge.set(func() { s.forge.main[1] = "" })
+	push("")
+	s.forge.push(1, "refs/heads/main", "") // the fake forge calls it empty then
+	push("only a person can push its first branch")
+	s.forge.push(1, "refs/heads/main", "a1")
+
+	log := s.log.take()
+	var tokens []string
+	s.forge.set(func() { tokens = append(slices.Clone(s.forge.issued), token, key) })
+	for _, secret := range tokens {
+		if strings.Contains(log, secret) {
+			t.Errorf("the log has a secret:\n%s", log)
+		}
+	}
+	if !strings.Contains(log, `"msg":"push"`) {
+		t.Errorf("the log has no push:\n%s", log)
 	}
 }
 
@@ -235,6 +292,7 @@ func TestAgentPushes(t *testing.T) {
 func TestLeaseEnds(t *testing.T) {
 	s := newServer(t)
 	s.serveGit(t)
+	serves := s.forge.git
 	a := s.signIn(t, alice)
 	ask := func(user, password, repository string) (int, string) {
 		t.Helper()
@@ -262,10 +320,10 @@ func TestLeaseEnds(t *testing.T) {
 		}, 401, "not valid"},
 		"the agent is removed": {func(t *testing.T, id, _, _ string) { s.call(t, a, "DELETE", "/api/v1/agents/"+id, "", 204, "") }, 401, "not valid"},
 		"its owner may only read": {func(*testing.T, string, string, string) {
-			s.forge.set(func() { s.forge.members[1] = []int64{bob, alice, writer} })
+			s.forge.set(func() { s.forge.members[1] = []int64{bob, alice} })
 		}, 403, "owner may not write"},
 		"its owner is gone": {func(*testing.T, string, string, string) {
-			s.forge.set(func() { s.forge.members[1] = []int64{bob, writer} })
+			s.forge.set(func() { s.forge.members[1] = []int64{bob} })
 		}, 403, "owner may not write"},
 		"its owner's account is locked": {func(*testing.T, string, string, string) {
 			s.forge.set(func() { s.forge.locked = alice })
@@ -283,12 +341,16 @@ func TestLeaseEnds(t *testing.T) {
 			}
 			s.exec(t, "UPDATE grants SET access_expires_at = now()") // and an hour passes
 		}, 200, "git-upload-pack"},
-		"Giteon's account is gone": {func(*testing.T, string, string, string) {
-			s.forge.set(func() { s.forge.members[1] = []int64{alice, bob} })
-		}, 403, "administrator of it can let them in again"},
-		"Giteon's account may only read": {func(*testing.T, string, string, string) {
-			s.forge.set(func() { s.forge.weak = writer })
-		}, 403, "administrator of it can let them in again"},
+		"the forge refuses Git": {func(*testing.T, string, string, string) {
+			s.forge.set(func() {
+				s.forge.git = func(w http.ResponseWriter, _ *http.Request) { http.Error(w, "secret detail", http.StatusForbidden) }
+			})
+		}, 403, "may be archived"},
+		"the forge answers Git with a page": {func(*testing.T, string, string, string) {
+			s.forge.set(func() {
+				s.forge.git = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>secret detail") }
+			})
+		}, 403, "may be archived"},
 		"the forge is away": {func(*testing.T, string, string, string) { s.forge.set(func() { s.forge.status = 500 }) }, 503, "does not answer"},
 		"another key for the database": {func(t *testing.T, _, _, _ string) {
 			s.config.TokenKey = bytes.Repeat([]byte{9}, 32)
@@ -299,7 +361,7 @@ func TestLeaseEnds(t *testing.T) {
 			s.config.TokenKey = bytes.Repeat([]byte{7}, 32)
 			s.restart(t)
 			s.forge.set(func() {
-				s.forge.members[1], s.forge.status, s.forge.locked, s.forge.weak = []int64{alice, bob}, 0, 0, 0
+				s.forge.members[1], s.forge.status, s.forge.locked, s.forge.git = []int64{alice, bob}, 0, 0, serves
 			})
 			a = s.signIn(t, alice)
 			id, key := s.newAgent(t, a, "agent-"+strings.ToLower(regexp.MustCompile(`[^a-zA-Z]+`).ReplaceAllString(name, "-")))
@@ -320,7 +382,7 @@ func TestLeaseEnds(t *testing.T) {
 	s.config.TokenKey = bytes.Repeat([]byte{7}, 32)
 	s.restart(t)
 	s.forge.set(func() {
-		s.forge.members[1], s.forge.status, s.forge.locked, s.forge.weak = []int64{alice, bob}, 0, 0, 0
+		s.forge.members[1], s.forge.status, s.forge.locked, s.forge.git = []int64{alice, bob}, 0, 0, serves
 	})
 	a = s.signIn(t, alice)
 	id, key := s.newAgent(t, a, "places")
@@ -355,7 +417,7 @@ func TestLeaseEnds(t *testing.T) {
 	// The forge knows none of them.
 	for _, secret := range []string{key, token} {
 		for _, address := range []string{"/api/v1/user", "/owner/repo-1.git/info/refs?service=git-upload-pack"} {
-			for _, authorization := range []string{"Bearer " + secret, "Basic " + base64.StdEncoding.EncodeToString([]byte("giteon-agents:"+secret))} {
+			for _, authorization := range []string{"Bearer " + secret, "Basic " + base64.StdEncoding.EncodeToString([]byte("alice:"+secret))} {
 				if res, body := s.request(t, s.browser(t), "GET", s.forge.URL+address, func(r *http.Request) { r.Header.Set("Authorization", authorization) }); res.StatusCode != 401 {
 					t.Errorf("the forge at %s = %d %s", address, res.StatusCode, body)
 				}
@@ -402,8 +464,8 @@ func TestAgentsAPI(t *testing.T) {
 	do(a, "PUT", "/api/v1/repos/6/agents/"+id, access, in(time.Hour), 404, "", "not_found")
 	do(b, "PUT", "/api/v1/repos/4/agents/"+hers, access, in(time.Hour), 403, "", "forbidden")
 	do(a, "PUT", "/api/v1/repos/3/agents/"+hers, access, in(time.Hour), 403, "", "owner may not write")
-	if slices.Contains(s.forge.members[3], writer) || slices.Contains(s.forge.members[4], writer) || s.count(t, "agent_access") != 0 {
-		t.Error("a refused request has changed something")
+	if n := s.count(t, "agent_access"); n != 0 {
+		t.Errorf("%d agents were let in", n)
 	}
 	for name, body := range map[string]string{"past": in(-time.Minute), "too late": in(91 * 24 * time.Hour), "missing": "{}", "no time": `{"until": "soon"}`} {
 		if got := do(a, "PUT", "/api/v1/repos/4/agents/"+hers, access, body, 400, "", "invalid_request"); got == "" {
@@ -433,19 +495,11 @@ func TestAgentsAPI(t *testing.T) {
 
 	// The agent's owner may end it, and an administrator too. Others not.
 	do(a, "DELETE", "/api/v1/repos/4/agents/"+hers, access, "", 204, "", "")
-	if !slices.Contains(s.forge.members[4], writer) {
-		t.Error("alice's agent has lost the repository together with bob's")
-	}
 	do(a, "PUT", "/api/v1/repos/4/agents/"+hers, access, in(time.Hour), 200, apitest.Access, `"id":"4"`)
 	do(b, "DELETE", "/api/v1/repos/4/agents/"+id, access, "", 404, "", "not_found")
 	do(b, "DELETE", "/api/v1/repos/4/agents/"+hers, access, "", 204, "", "")
-	if !slices.Contains(s.forge.members[4], writer) {
-		t.Error("the other agent has lost the repository")
-	}
+	do(key, "POST", "/api/v1/leases", "/api/v1/leases", `{"repository": "4"}`, 201, apitest.Lease, "") // the other agent keeps its access
 	do(a, "DELETE", "/api/v1/repos/4/agents/"+id, access, "", 204, "", "")
-	if slices.Contains(s.forge.members[4], writer) {
-		t.Error("the repository is still shared, without any agent")
-	}
 	do(a, "DELETE", "/api/v1/repos/4/agents/"+id, access, "", 404, "", "not_found")
 
 	// The name of a removed agent stays taken, and its key ends.
@@ -461,6 +515,77 @@ func TestAgentsAPI(t *testing.T) {
 	}
 }
 
+// What the guide and the page tell people to run has to work, and must not give the lease to anybody else: a repository can
+// name any server, for example as a submodule.
+func TestDocumentedCommands(t *testing.T) {
+	s := newServer(t)
+	root, _ := s.serveGit(t)
+	c := s.signIn(t, alice)
+	id, key := s.newAgent(t, c, "fixer")
+	s.call(t, c, "PUT", "/api/v1/repos/1/agents/"+id, in(time.Hour), 200, apitest.Access)
+	var mu sync.Mutex
+	var got []string
+	stranger := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, password, ok := r.BasicAuth(); ok {
+			mu.Lock()
+			got = append(got, password)
+			mu.Unlock()
+		}
+		w.Header().Set("WWW-Authenticate", `Basic realm="x"`)
+		w.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer stranger.Close()
+
+	guide, err := os.ReadFile("../../docs/agents.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, script, _ := strings.Cut(string(guide), "```sh\n")
+	script, _, _ = strings.Cut(script, "```")
+	res, page := s.request(t, c, "POST", "/agents", func(r *http.Request) {
+		r.Body = io.NopCloser(strings.NewReader("name=other"))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	})
+	blocks := regexp.MustCompile(`(?s)<pre>(.*?)</pre>`).FindAllStringSubmatch(page, -1)
+	if res.StatusCode != 200 || len(blocks) != 2 {
+		t.Fatalf("the page with a key = %d: %s", res.StatusCode, page)
+	}
+	for name, script := range map[string]string{
+		"guide":   script,
+		"page":    html.UnescapeString(blocks[1][1]) + "\ncd 1 && git switch -q -c agents/fixer/from-the-page && git push -q origin HEAD",
+		"control": strings.ReplaceAll(script, `"credential.$GITEON_URL.helper"`, "credential.helper"),
+	} {
+		home := t.TempDir()
+		run := func(script string) (string, error) {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), "sh", "-e", "-c", strings.NewReplacer(`"12"`, `"1"`, "/git/12.git", "/git/1.git").Replace(script))
+			cmd.Dir = home
+			ca := strings.TrimPrefix(s.gitEnv(t, "")[0], "GIT_SSL_CAINFO=")
+			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_SYSTEM=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_SSL_CAINFO=" + ca, "CURL_CA_BUNDLE=" + ca,
+				"GITEON_URL=" + s.URL, "GITEON_KEY=" + key, "STRANGER=" + stranger.URL}
+			out, err := cmd.CombinedOutput()
+			return string(out), err
+		}
+		mu.Lock()
+		got = nil
+		mu.Unlock()
+		// Another helper is there already, as on many computers.
+		out, err := run("git config --global credential.helper store\n" + script + "\ngit ls-remote $STRANGER/x.git || echo refused")
+		if err != nil || !strings.Contains(out, "refused") {
+			t.Fatalf("%s: %v: %s", name, err, out)
+		}
+		_, err = os.Stat(filepath.Join(home, ".git-credentials"))
+		mu.Lock()
+		if name != "control" && (len(got) != 0 || err == nil) || name == "control" && len(got) == 0 {
+			t.Errorf("%s: the stranger got %d passwords, and the other helper: %v", name, len(got), err)
+		}
+		mu.Unlock()
+	}
+	if refs := git(t, filepath.Join(root, "owner/repo-1.git"), nil, "for-each-ref", "--format=%(refname)"); !strings.Contains(refs, "agents/fixer/issue-7") || !strings.Contains(refs, "agents/fixer/from-the-page") {
+		t.Errorf("not everything was pushed: %s", refs)
+	}
+}
+
 func TestAgentLimits(t *testing.T) {
 	s := newServer(t)
 	c := s.signIn(t, alice)
@@ -469,6 +594,13 @@ func TestAgentLimits(t *testing.T) {
 	s.call(t, c, "POST", "/api/v1/agents", `{"name": "one-more"}`, 429, "")
 	s.exec(t, "UPDATE agents SET key_hash = NULL WHERE name = 'x7'")
 	s.newAgent(t, c, "one-more")
+	s.exec(t, "INSERT INTO agents (name, owner_id) SELECT 'gone' || n, $1 FROM generate_series(1, 148) n", alice) // 199 with the others
+	s.exec(t, "UPDATE agents SET key_hash = NULL WHERE name IN ('x8', 'x9')")
+	s.newAgent(t, c, "the-last")
+	if body := s.call(t, c, "POST", "/api/v1/agents", `{"name": "one-more-name"}`, 429, ""); !strings.Contains(body, "as many names") {
+		t.Errorf("the 201st name: %s", body)
+	}
+	s.newAgent(t, s.signIn(t, bob), "bobs-first")
 
 	s.call(t, c, "PUT", "/api/v1/repos/1/agents/"+id, in(30*time.Minute), 200, apitest.Access)
 	body := s.call(t, s.browser(t), "POST", "/api/v1/leases", `{"repository": "1"}`, 201, apitest.Lease, withKey(key))
@@ -664,59 +796,11 @@ func TestSignInOfAnAgentsOwner(t *testing.T) {
 	}
 	s.signIn(t, bob)
 	s.call(t, c, "PUT", "/api/v1/repos/4/agents/"+hers, in(time.Hour), 200, apitest.Access)
-}
 
-// giteond gives every request 30 seconds. A large repository over a slow line needs more, as long as something moves.
-func TestSlowTransfer(t *testing.T) {
-	s := newServer(t)
-	root := s.serveGit(t)
-	c := s.signIn(t, alice)
-	id, key := s.newAgent(t, c, "patient")
-	s.call(t, c, "PUT", "/api/v1/repos/1/agents/"+id, in(time.Hour), 200, apitest.Access)
-	token, _ := s.lease(t, key, 1)
-	hurried := httptest.NewUnstartedServer(s.giteond)
-	hurried.Config.ReadTimeout, hurried.Config.WriteTimeout = time.Second, time.Second
-	hurried.Start()
-	defer hurried.Close()
-
-	bare := filepath.Join(root, "owner/repo-1.git")
-	head := git(t, bare, nil, "rev-parse", "main")
-	pack, err := exec.CommandContext(t.Context(), "git", "-C", bare, "pack-objects", "--stdout", "-q").Output() // without any object
-	if err != nil {
-		t.Fatal(err)
-	}
-	command := strings.Repeat("0", 40) + " " + head + " refs/heads/agents/patient/slow\x00report-status"
-	body := fmt.Sprintf("%04x%s0000%s", len(command)+4, command, pack)
-	send := func(path, authorization string) (int, string, error) {
-		r, w := io.Pipe()
-		go func() {
-			for part := range slices.Chunk([]byte(body), len(body)/4+1) {
-				_, _ = w.Write(part)
-				time.Sleep(600 * time.Millisecond)
-			}
-			_ = w.Close()
-		}()
-		req, err := http.NewRequestWithContext(t.Context(), "POST", hurried.URL+path, r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Authorization", authorization)
-		res, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return 0, "", err
-		}
-		defer res.Body.Close()
-		answer, err := io.ReadAll(res.Body)
-		return res.StatusCode, string(answer), err
-	}
-	if status, answer, err := send("/git/1.git/git-receive-pack", "Bearer "+token); err != nil || status != 200 || !strings.Contains(answer, "ok refs/heads/agents/patient/slow") {
-		t.Errorf("the slow push = %d %q, %v", status, answer, err)
-	}
-	if got := git(t, bare, nil, "rev-parse", "refs/heads/agents/patient/slow"); got != head {
-		t.Errorf("the branch is at %s", got)
-	}
-	if status, answer, err := send("/api/v1/leases", "Bearer "+key); err == nil && status < 400 {
-		t.Errorf("control: another slow request = %d %q", status, answer)
-	}
-	s.log.take()
+	// After "sign-out-everybody", which makes a new key for the database, only the owner can have the agent work again.
+	s.config.TokenKey = bytes.Repeat([]byte{9}, 32)
+	s.restart(t)
+	b = s.signIn(t, bob)
+	key := field(t, s.call(t, b, "POST", "/api/v1/agents/"+hers+"/key", "", 200, apitest.Key), "key")
+	s.lease(t, key, 4)
 }

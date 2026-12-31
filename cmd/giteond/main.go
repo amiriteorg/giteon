@@ -131,7 +131,7 @@ func assemble(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*giteond
 	if err != nil {
 		return nil, err
 	}
-	working, err := agents.New(pool, forgejo, people, agents.Writer{Name: cfg.WriterName, Token: cfg.WriterToken}, cfg.TokenKey)
+	working, err := agents.New(pool, forgejo, people, cfg.TokenKey)
 	if err != nil {
 		return nil, err
 	}
@@ -147,7 +147,7 @@ func assemble(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*giteond
 	}, 3*time.Second, log)
 	mux := http.NewServeMux()
 	mux.Handle("/", http.MaxBytesHandler(api.Protect(app, web.ContentSecurityPolicy, log), 1<<20))
-	mux.Handle("/git/", api.Protect(gateway.Handler(working, log), web.ContentSecurityPolicy, log)) // it has limits of its own
+	mux.Handle("/git/", api.Protect(gateway.Handler(working, gateway.Usual, log), web.ContentSecurityPolicy, log)) // it has limits of its own
 	mux.Handle("/healthz", probes)
 	mux.Handle("/readyz", probes)
 	return &giteond{mux, people, followed, working}, nil

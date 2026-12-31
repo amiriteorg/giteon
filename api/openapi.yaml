@@ -154,7 +154,7 @@ paths:
       summary: Add an agent
       description: >-
         An agent is a program that works in repositories for you. It may not work anywhere at first. Nobody can use the
-        name again, also not after you remove the agent, because its branches are called after it.
+        name again, also not after you remove the agent, because its branches are called after it. You can use 200 names.
       requestBody:
         required: true
         content:
@@ -211,7 +211,7 @@ paths:
                       properties:
                         id: { $ref: "#/components/schemas/Id" }
                         name: { type: string }
-                        owner: { type: string, description: The person's name. Empty if they may not write here any more; then the agent can't work either. }
+                        owner: { type: string, description: "The person's name. Empty if the forge doesn't list them among those who can write here, such as a site administrator or somebody who lost that right." }
                         until: { type: string, format: date-time }
                       required: [id, name, owner, until]
                       additionalProperties: false
@@ -226,8 +226,8 @@ paths:
       description: >-
         For administrators of the repository. The agent can be somebody else's, but its owner has to be able to write to the
         repository, now and every time that the agent does something. The agent can read all of the repository, and change
-        branches whose names begin with agents/ and its own name. This also lets Giteon's account for agents write to the
-        repository, which is visible in its settings.
+        branches whose names begin with agents/ and its own name, except the default one. The forge names the agent's owner
+        as the one who pushed.
       requestBody:
         required: true
         content:
@@ -246,7 +246,9 @@ paths:
     delete:
       operationId: disallowAgent
       summary: End it
-      description: For administrators of the repository, and for the agent's owner. It works at once, also for leases.
+      description: >-
+        For administrators of the repository, and for the agent's owner. It works at once, also for leases, and ends a
+        running transfer about ten seconds later.
       responses:
         "204": { description: Done }
         default: { $ref: "#/components/responses/Error" }

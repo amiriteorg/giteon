@@ -101,7 +101,7 @@ type hook struct {
 // access token has to be a repository administrator's. Doing it again replaces what the first time made. Two at the same
 // time could remove each other's.
 func (c *Client) Follow(ctx context.Context, access string, r Repository, reader, address, secret string) error {
-	if err := c.Share(ctx, access, r, reader, "read"); err != nil {
+	if err := c.send(ctx, access, http.MethodPut, "repos/"+r.FullName+"/collaborators/"+reader, map[string]string{"permission": "read"}); err != nil {
 		return err
 	}
 	old, err := c.hooks(ctx, access, r, address)
@@ -127,7 +127,11 @@ func (c *Client) Unfollow(ctx context.Context, access string, r Repository, read
 	if err := c.deleteHooks(ctx, access, r, hooks); err != nil {
 		return err
 	}
-	return c.Unshare(ctx, access, r, reader)
+	err = c.send(ctx, access, http.MethodDelete, "repos/"+r.FullName+"/collaborators/"+reader, nil)
+	if errors.Is(err, ErrNotFound) {
+		return nil
+	}
+	return err
 }
 
 // hooks returns the ids of those that send to this address.

@@ -67,7 +67,8 @@
 {{define "agents"}}
   <h1>Agents</h1>
   <p class="intro">An agent is a program that works in repositories for you. You decide where, and for how long. It can read a
-    repository and push to branches of its own. It can't change any other branch, and it never gets your password. It goes on when you sign out.</p>
+    repository and push to branches of its own. It can't change any other branch, and it never gets your password. It goes on when you sign out. The forge shows
+    you as the one who pushed.</p>
   {{- with .Problem}}
   <p class="problem" role="alert">{{.}}</p>
   {{- end}}
@@ -77,10 +78,11 @@
     <p>Copy it now, because Giteon doesn't show it again. Whoever has it can do what this agent may do.</p>
     <pre>{{.Key}}</pre>
     <p>Give it to the agent as <code>GITEON_KEY</code>. With it, the agent asks for one hour in one repository, here number 12:</p>
-    <pre>export LEASE=$(curl -s {{.URL}}api/v1/leases \
-  -H "Authorization: Bearer $GITEON_KEY" -d '{"repository": "12"}' | jq -r .token)
-git -c credential.helper='!f() { echo username=agent; echo "password=$LEASE"; }; f' \
-  clone {{.URL}}git/12.git</pre>
+    <pre>export LEASE=$(printf 'Authorization: Bearer %s' "$GITEON_KEY" |
+  curl -s -H @- {{.URL}}api/v1/leases -d '{"repository": "12"}' | jq -r .token)
+git clone -c credential.{{.URL}}.helper= \
+  -c credential.{{.URL}}.helper='!f() { echo username=agent; echo "password=$LEASE"; }; f' \
+  {{.URL}}git/12.git</pre>
   </section>
   {{- end}}
   {{- $all := .}}
@@ -109,7 +111,7 @@ git -c credential.helper='!f() { echo username=agent; echo "password=$LEASE"; };
       <details>
         <summary>New key, or remove<span class="hidden"> {{.Name}}</span></summary>
         <form class="row" method="post" action="/agents/{{.ID}}/key">
-          <span>With a new key, the old one ends at once, and so does what the agent is doing.</span>
+          <span>With a new key, the old one ends at once, and so does what the agent is doing, within some seconds.</span>
           <button class="quiet">Make a new key</button>
         </form>
         <form class="row" method="post" action="/agents/{{.ID}}/remove">

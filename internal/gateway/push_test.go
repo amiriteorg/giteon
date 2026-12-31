@@ -12,6 +12,9 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/amiriteorg/giteon/internal/agents"
+	"github.com/amiriteorg/giteon/internal/forge"
 )
 
 const (
@@ -52,7 +55,8 @@ func TestReadPush(t *testing.T) {
 		"a space in the name":              {line(none+" "+one+" refs/heads/agents/a/x refs/heads/main") + "0000", nil},
 		"a line end in the name":           {line(none+" "+one+" refs/heads/agents/a/x\nrefs/heads/main") + "0000", nil},
 		"a signed push":                    {line("push-cert\x00push-options") + line("certificate version 0.1\n") + "0000", nil},
-		"more than a mebibyte of refs":     {strings.Repeat(line(second), 20_000) + "0000", nil},
+		"500 refs":                         {strings.Repeat(line(second), 500) + "0000PACK", slices.Repeat([]string{"refs/heads/main"}, 500)},
+		"more than 64 KiB of refs":         {strings.Repeat(line(second), 700) + "0000", nil},
 		"a line that says it is very long": {"ffff" + first, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -75,25 +79,29 @@ func TestReadPush(t *testing.T) {
 }
 
 func TestRefusal(t *testing.T) {
-	const prefix = "agents/a/"
+	lease := agents.Lease{Agent: agents.Agent{Name: "a"}, Repository: forge.Repository{DefaultBranch: "agents/a/main"}}
 	for ref, allowed := range map[string]bool{
-		"refs/heads/agents/a/x": true, "refs/heads/agents/a/x/y": true, "refs/heads/agents/a/héé": true,
+		"refs/heads/agents/a/x": true, "refs/heads/agents/a/x/y": true, "refs/heads/agents/a/héé": true, "refs/heads/agents/a/main/x": true, "refs/heads/agents/a/main": false,
 		"refs/heads/agents/a": false, "refs/heads/agents/a/": false, "refs/heads/agents/ab/x": false, "refs/heads/agents/A/x": false,
 		"refs/heads/agents/a/../../main": false, "refs/heads/main": false, "refs/heads//agents/a/x": false, "refs/tags/agents/a/x": false,
 		"refs/for/main/agents/a/x": false, "refs/agents/a/x": false, "refs/pull/1/head": false,
 	} {
-		if why := (push{refs: []string{ref}}).refusal(prefix); (why == nil) != allowed {
+		if why := (push{refs: []string{ref}}).refusal(lease); (why == nil) != allowed {
 			t.Errorf("%s: %v", ref, why)
 		}
 	}
-	mixed := push{refs: []string{"refs/heads/agents/a/x", "refs/heads/main"}}.refusal(prefix)
+	mixed := push{refs: []string{"refs/heads/agents/a/x", "refs/heads/main"}}.refusal(lease)
 	if len(mixed) != 2 || !strings.Contains(mixed["refs/heads/agents/a/x"], "another ref") || !strings.Contains(mixed["refs/heads/main"], "begin with agents/a/") {
 		t.Errorf("two refs, and one of them is wrong: %v", mixed)
 	}
 	for _, capability := range []string{"push-options", "push-options=x"} {
-		if why := (push{refs: []string{"refs/heads/agents/a/x"}, capabilities: []string{capability}}).refusal(prefix); why == nil {
+		if why := (push{refs: []string{"refs/heads/agents/a/x"}, capabilities: []string{capability}}).refusal(lease); why == nil {
 			t.Errorf("%s was not refused", capability)
 		}
+	}
+	lease.Repository.Empty = true
+	if why := (push{refs: []string{"refs/heads/agents/a/x"}}).refusal(lease)["refs/heads/agents/a/x"]; !strings.Contains(why, "is empty") {
+		t.Errorf("the first branch of a repository: %q", why)
 	}
 }
 

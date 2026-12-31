@@ -20,7 +20,7 @@ forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_t
 SIGNING_SECRET_NAMES="forgejo_internal_token forgejo_lfs_jwt_secret forgejo_oauth2_jwt_secret giteon_token_key"
 # Given out by Forgejo, see init_sign_in. They may be missing.
 # shellcheck disable=SC2034 # used by the scripts that source this file
-FORGE_SECRET_NAMES="giteon_forge_token giteon_oauth_client giteon_reader giteon_writer"
+FORGE_SECRET_NAMES="giteon_forge_token giteon_oauth_client giteon_reader"
 
 say() { printf '%s\n' "$*" >&2; }
 die() { say "error: $*"; exit 1; }
@@ -76,7 +76,7 @@ compose() {
     export EDGE_FILES_SHA256
   fi
   # The same for giteond. Before init_sign_in, some of these files don't exist.
-  GITEOND_FILES_SHA256=$({ cat "$GITEON_SECRETS_DIR"/giteon_{oauth_client,token_key,reader,writer} 2>/dev/null || true; } | sha256 | cut -d' ' -f1)
+  GITEOND_FILES_SHA256=$({ cat "$GITEON_SECRETS_DIR"/giteon_{oauth_client,token_key,reader} 2>/dev/null || true; } | sha256 | cut -d' ' -f1)
   export GITEOND_FILES_SHA256
   if docker compose version >/dev/null 2>&1; then
     docker compose "${files[@]}" "$@"
@@ -143,32 +143,26 @@ forge_api_with() {
       --header 'Content-Type: application/json' ${3:+--data "$3"} "http://127.0.0.1:3000/api/v1$2"
 }
 
-# Makes an ordinary account for Giteon, whose password nobody knows, and stores its name and a token in a file. Never take
-# a token of an account that is there already: it could be a person's. Arguments: name, file, scopes, more flags.
-make_account() {
-  local created account=$1 file=$2 scopes=$3
-  shift 3
-  created=$(forge_users create --username "$account" --email "$account@giteond.invalid" \
-    --random-password --random-password-length 40 --must-change-password=false "$@" \
-    --access-token --access-token-name giteond --access-token-scopes "$scopes" 2>/dev/null) || {
-    if own_accounts | grep -xF -- "$account" >/dev/null; then
-      die "$GITEON_SECRETS_DIR/$file holds no valid token for Giteon's account $account in the forge.
-Run lab.sh sign-out-everybody --yes, which makes both anew. Everybody then has to sign in again."
-    fi
-    die "Forgejo can't make the account $account. If a person or an organization has that name, set GITEON_FORGE_ACCOUNT to another."
-  }
-  printf '%s\n' "$created" | sed -nE 's/^Access token was successfully created\.* *([0-9a-f]{40})$/\1/p' | tr -d '\n'
-}
-
 # People sign in to Giteon with their Forgejo account, so Forgejo has to know Giteon as an OAuth application.
-# It belongs to an account without any repository. If this fails, the giteond that was running goes on.
+# It belongs to an ordinary account without any repository, whose password nobody knows. If this fails, the
+# giteond that was running goes on.
 init_sign_in() {
-  local created apps app id data reader writer name account=${GITEON_FORGE_ACCOUNT:-giteon} callback=${GITEON_URL}auth/callback client=$GITEON_SECRETS_DIR/giteon_oauth_client
+  local created apps app id data reader account=${GITEON_FORGE_ACCOUNT:-giteon} callback=${GITEON_URL}auth/callback client=$GITEON_SECRETS_DIR/giteon_oauth_client
   quietly compose up --detach --wait --wait-timeout 300 forgejo || die "Forgejo did not start"
   # A token may also be from an earlier forge, whose data was deleted.
   if [ ! -s "$GITEON_SECRETS_DIR/giteon_forge_token" ] || ! apps=$(forge_api GET /user/applications/oauth2); then
-    created=$(make_account "$account" giteon_forge_token write:user) || exit 1
-    printf '%s' "$created" | store_secret giteon_forge_token
+    # This fails if the account exists. Never take a token of such an account: it could be a person's.
+    created=$(forge_users create --username "$account" --email "$account@giteond.invalid" \
+      --random-password --random-password-length 40 --must-change-password=false \
+      --access-token --access-token-name giteond --access-token-scopes write:user 2>/dev/null) || {
+      if own_accounts | grep -xF -- "$account" >/dev/null; then
+        die "$GITEON_SECRETS_DIR/giteon_forge_token holds no valid token for Giteon's account $account in the forge.
+Run lab.sh sign-out-everybody --yes, which makes both anew. Everybody then has to sign in again."
+      fi
+      die "Forgejo can't make the account $account. If a person or an organization has that name, set GITEON_FORGE_ACCOUNT to another."
+    }
+    printf '%s\n' "$created" | sed -nE 's/^Access token was successfully created\.* *([0-9a-f]{40})$/\1/p' | tr -d '\n' |
+      store_secret giteon_forge_token
     apps=$(forge_api GET /user/applications/oauth2) || die "Forgejo does not accept its new token"
   fi
   # With a second token, giteond reads the repositories that people share with this account. It never gets the first.
@@ -178,15 +172,6 @@ init_sign_in() {
     created=$(forge_users generate-access-token --raw --username "$account" --token-name "reader-$(random_hex 4)" --scopes read:repository) ||
       die "Forgejo can't make a token for $account"
     printf '%s:%s' "$account" "$created" | store_secret giteon_reader
-  fi
-  # A second account passes on what agents do. It can write, but sees only repositories that were shared with it.
-  writer=$(cat "$GITEON_SECRETS_DIR/giteon_writer" 2>/dev/null || true)
-  if [ -z "$writer" ] || ! name=$(forge_api_with "${writer#*:}" GET /user 2>/dev/null | jq -er .login); then
-    name=${GITEON_FORGE_ACCOUNT:-giteon}-agents
-    created=$(make_account "$name" giteon_writer write:repository,read:user --restricted) || exit 1
-    printf '%s:%s' "$name" "$created" | store_secret giteon_writer
-  elif [ "$name" != "${writer%%:*}" ]; then # an administrator has renamed it
-    printf '%s:%s' "$name" "${writer#*:}" | store_secret giteon_writer
   fi
   id=$(cut -d: -f1 "$client" 2>/dev/null || true)
   if [ -n "$id" ] && printf '%s' "$apps" |

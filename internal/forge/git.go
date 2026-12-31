@@ -2,11 +2,11 @@ package forge
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"strings"
 )
 
 // Writers returns the names of the people who may write to a repository. That is good enough for showing them, and not for
@@ -24,20 +24,6 @@ func (c *Client) Writers(ctx context.Context, access string, r Repository) (map[
 	return names, nil
 }
 
-// Share gives an account a permission for a repository: read or write.
-func (c *Client) Share(ctx context.Context, access string, r Repository, account, permission string) error {
-	return c.send(ctx, access, http.MethodPut, "repos/"+r.FullName+"/collaborators/"+account, map[string]string{"permission": permission})
-}
-
-// Unshare takes it away.
-func (c *Client) Unshare(ctx context.Context, access string, r Repository, account string) error {
-	err := c.send(ctx, access, http.MethodDelete, "repos/"+r.FullName+"/collaborators/"+account, nil)
-	if errors.Is(err, ErrNotFound) {
-		return nil
-	}
-	return err
-}
-
 // GitRequest is one of the three requests of Git over HTTP.
 type GitRequest struct {
 	Method, Path string // info/refs, git-upload-pack or git-receive-pack
@@ -52,8 +38,8 @@ type GitAnswer struct {
 	Body        io.ReadCloser
 }
 
-// Git passes a request on as an account. It takes as long as ctx allows.
-func (c *Client) Git(ctx context.Context, account, token string, r Repository, q GitRequest) (*GitAnswer, error) {
+// Git passes a request on with somebody's access token. It takes as long as ctx allows.
+func (c *Client) Git(ctx context.Context, access string, r Repository, q GitRequest) (*GitAnswer, error) {
 	target := c.base.JoinPath(r.FullName+".git", q.Path)
 	target.RawQuery = q.Query.Encode()
 	req, err := http.NewRequestWithContext(ctx, q.Method, target.String(), q.Body)
@@ -65,14 +51,21 @@ func (c *Client) Git(ctx context.Context, account, token string, r Repository, q
 			req.Header.Set(name, v)
 		}
 	}
-	req.SetBasicAuth(account, token)
+	req.SetBasicAuth("oauth2", access) // Forgejo knows the person by the token, and ignores the name
 	res, err := c.git.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, cause(err))
 	}
-	if res.StatusCode != http.StatusOK {
+	kind := res.Header.Get("Content-Type")
+	switch {
+	case res.StatusCode == http.StatusOK && strings.HasPrefix(kind, "application/x-git-"):
+	case res.StatusCode == http.StatusOK, res.StatusCode == http.StatusForbidden, res.StatusCode == http.StatusNotFound:
+		// An archived repository, for example. Somebody whose account is locked gets a page that says so, with status 200.
+		_ = res.Body.Close()
+		return nil, fmt.Errorf("%w: status %d and %q for %s", ErrForbidden, res.StatusCode, kind, q.Path)
+	default:
 		_ = res.Body.Close()
 		return nil, fmt.Errorf("%w: status %d for %s", ErrUnavailable, res.StatusCode, q.Path)
 	}
-	return &GitAnswer{res.Header.Get("Content-Type"), res.Body}, nil
+	return &GitAnswer{kind, res.Body}, nil
 }

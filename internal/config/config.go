@@ -30,7 +30,6 @@ type Config struct {
 	TokenKey          []byte // encrypts people's Forgejo tokens in the database
 
 	ReaderName, ReaderToken string   // Giteon's own account in Forgejo, for reading repositories that it follows
-	WriterName, WriterToken string   // another one, for passing on what agents push
 	WebhookURL              *url.URL // where Forgejo reaches giteond
 }
 
@@ -73,16 +72,12 @@ func Load(getenv func(string) string) (Config, error) {
 			errs = append(errs, errors.New("GITEON_OAUTH_CLIENT_FILE must hold <client id>:<client secret>"))
 		}
 	}
-	account := func(key string) (name, token string) {
-		raw := secret(key)
-		name, token, ok := strings.Cut(raw, ":")
-		if raw != "" && !ok {
-			errs = append(errs, fmt.Errorf("%s must hold <account>:<token>", key))
+	if raw := secret("GITEON_READER_FILE"); raw != "" {
+		var ok bool
+		if c.ReaderName, c.ReaderToken, ok = strings.Cut(raw, ":"); !ok {
+			errs = append(errs, errors.New("GITEON_READER_FILE must hold <account>:<token>"))
 		}
-		return name, token
 	}
-	c.ReaderName, c.ReaderToken = account("GITEON_READER_FILE")
-	c.WriterName, c.WriterToken = account("GITEON_WRITER_FILE")
 	if raw := secret("GITEON_TOKEN_KEY_FILE"); raw != "" {
 		var err error
 		if c.TokenKey, err = hex.DecodeString(raw); err != nil || len(c.TokenKey) != 32 {

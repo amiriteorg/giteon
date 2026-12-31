@@ -1,0 +1,409 @@
+package main
+
+import (
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/gateway"
+)
+
+// working is an agent of Alice that may work in the repositories 1 and 2 of a server with Git.
+type working struct {
+	*server
+	alice             *http.Client
+	id, key, token    string // the lease is for repository 1
+	bare, other, head string // where the repositories are, and the commit in them
+	list, pack        string // the two parts of a push that makes agents/worker/new
+}
+
+func newWorking(t *testing.T) *working {
+	t.Helper()
+	w := &working{server: newServer(t)}
+	root, _ := w.serveGit(t)
+	w.alice = w.signIn(t, alice)
+	w.id, w.key = w.newAgent(t, w.alice, "worker")
+	for _, repository := range []string{"1", "2"} {
+		w.call(t, w.alice, "PUT", "/api/v1/repos/"+repository+"/agents/"+w.id, in(time.Hour), 200, apitest.Access)
+	}
+	w.token, _ = w.lease(t, w.key, 1)
+	w.bare, w.other = filepath.Join(root, "owner/repo-1.git"), filepath.Join(root, "owner/repo-2.git")
+	w.head = git(t, w.bare, nil, "rev-parse", "main")
+	git(t, w.other, nil, "fetch", "-q", w.bare, "main")                                                           // so that the same push works there
+	pack, err := exec.CommandContext(t.Context(), "git", "-C", w.bare, "pack-objects", "--stdout", "-q").Output() // without any object
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.list, w.pack = w.commands("refs/heads/agents/worker/new"), string(pack)
+	return w
+}
+
+// hurried serves with a limit of one second for ordinary requests, instead of thirty.
+func hurried(t *testing.T, h http.Handler) (address string) {
+	s := httptest.NewUnstartedServer(h)
+	s.Config.ReadTimeout, s.Config.WriteTimeout = time.Second, time.Second
+	s.Start()
+	t.Cleanup(s.Close)
+	return s.URL
+}
+
+func (w *working) limited(t *testing.T, limits gateway.Limits) (address string) {
+	return hurried(t, gateway.Handler(w.agents, limits, slog.New(slog.NewJSONHandler(w.log, nil))))
+}
+
+// commands is the list with which a push begins, to make these refs.
+func (w *working) commands(refs ...string) (list string) {
+	capabilities := "\x00report-status"
+	for _, ref := range refs {
+		command := strings.Repeat("0", 40) + " " + w.head + " " + ref + capabilities
+		list += fmt.Sprintf("%04x%s", len(command)+4, command)
+		capabilities = ""
+	}
+	return list + "0000"
+}
+
+func (w *working) refs(t *testing.T, bare string) string {
+	t.Helper()
+	return git(t, bare, nil, "for-each-ref", "--format=%(refname)")
+}
+
+type outcome struct {
+	status int
+	answer string
+	err    error
+	took   time.Duration
+}
+
+// send posts what body gives, however long that takes.
+func send(t *testing.T, method, address, token string, length int64, body io.Reader) outcome {
+	t.Helper()
+	req, err := http.NewRequestWithContext(t.Context(), method, address, body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = length
+	req.Header.Set("Content-Type", "application/x-"+path.Base(req.URL.Path)+"-request")
+	req.Header.Set("Authorization", "Bearer "+token)
+	began := time.Now()
+	res, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+	if err != nil {
+		return outcome{err: err, took: time.Since(began)}
+	}
+	defer res.Body.Close()
+	raw, err := io.ReadAll(res.Body)
+	return outcome{res.StatusCode, string(raw), err, time.Since(began)}
+}
+
+// await is for transfers that would go on for a minute or an hour if Giteon didn't end them.
+func await(t *testing.T, done <-chan outcome) outcome {
+	t.Helper()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(20 * time.Second):
+		t.Fatal("the transfer goes on")
+		return outcome{}
+	}
+}
+
+// slowly gives a text in some parts, with a pause after each.
+func slowly(text string, parts int, pause time.Duration) io.Reader {
+	r, w := io.Pipe()
+	go func() {
+		for part := range slices.Chunk([]byte(text), len(text)/parts+1) {
+			if _, err := w.Write(part); err != nil {
+				return
+			}
+			time.Sleep(pause)
+		}
+		_ = w.Close()
+	}()
+	return r
+}
+
+const push, fetch = "/git/1.git/git-receive-pack", "/git/1.git/git-upload-pack"
+
+// giteond gives every request 30 seconds. A large repository over a slow line needs more, as long as something moves.
+func TestSlowTransfer(t *testing.T) {
+	w := newWorking(t)
+	address, body := hurried(t, w.giteond), w.list+w.pack
+	if got := send(t, "POST", address+push, w.token, -1, slowly(body, 4, 600*time.Millisecond)); got.err != nil || got.status != 200 || !strings.Contains(got.answer, "ok refs/heads/agents/worker/new") {
+		t.Errorf("the slow push = %+v", got)
+	}
+	if got := git(t, w.bare, nil, "rev-parse", "refs/heads/agents/worker/new"); got != w.head {
+		t.Errorf("the branch is at %s", got)
+	}
+	// Somebody whose push is refused gets to know why, also after a long time.
+	body = w.commands("refs/heads/main") + w.pack
+	if got := send(t, "POST", address+push, w.token, -1, slowly(body, 4, 600*time.Millisecond)); got.err != nil || got.status != 200 || !strings.Contains(got.answer, "ng refs/heads/main this agent may only change") {
+		t.Errorf("the slow and refused push = %+v", got)
+	}
+	if got := send(t, "POST", address+"/api/v1/leases", w.key, -1, slowly(body, 4, 600*time.Millisecond)); got.err == nil && got.status < 400 {
+		t.Errorf("control: another slow request = %+v", got)
+	}
+}
+
+// A client decides when it sends the list of refs. Nothing that has changed until then may be missed.
+func TestHeldPush(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, w *working)
+		status int
+		answer string
+	}{
+		"control": {func(*testing.T, *working) {}, 200, "ok refs/heads/agents/worker/new"},
+		"a new key": {func(t *testing.T, w *working) {
+			w.call(t, w.alice, "POST", "/api/v1/agents/"+w.id+"/key", "", 200, apitest.Key)
+		}, 401, "not valid"},
+		"the agent is removed": {func(t *testing.T, w *working) { w.call(t, w.alice, "DELETE", "/api/v1/agents/"+w.id, "", 204, "") }, 401, "not valid"},
+		"its owner may only read": {func(_ *testing.T, w *working) {
+			w.forge.set(func() { w.forge.members[1] = []int64{bob, alice} })
+		}, 403, "owner may not write"},
+		"it is the default branch now": {func(_ *testing.T, w *working) {
+			w.forge.set(func() { w.forge.main[1] = "agents/worker/new" })
+		}, 200, "ng refs/heads/agents/worker/new this is the repository's default branch"},
+		"another repository has got the name": {func(_ *testing.T, w *working) {
+			w.forge.set(func() { w.forge.names[1], w.forge.names[2] = "moved", "repo-1" })
+		}, 200, "ok refs/heads/agents/worker/new"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorking(t)
+			address := hurried(t, w.giteond)
+			r, in := io.Pipe()
+			done := make(chan outcome)
+			go func() { done <- send(t, "POST", address+push, w.token, -1, r) }()
+			_, _ = io.WriteString(in, w.list[:20])
+			time.Sleep(200 * time.Millisecond) // the first check is over
+			tc.change(t, w)
+			_, _ = io.WriteString(in, w.list[20:]+w.pack)
+			_ = in.Close()
+			got := <-done
+			if got.err != nil || got.status != tc.status || !strings.Contains(got.answer, tc.answer) {
+				t.Errorf("= %+v, want %d with %q", got, tc.status, tc.answer)
+			}
+			if made := strings.Contains(w.refs(t, w.bare), "agents/worker/new"); made != strings.HasPrefix(tc.answer, "ok") {
+				t.Errorf("the branch was made: %v", made)
+			}
+			if got := w.refs(t, w.other); strings.Contains(got, "agents/worker/new") {
+				t.Errorf("the push went to another repository: %s", got)
+			}
+		})
+	}
+}
+
+// Nor may a transfer go on for long after the access has ended.
+func TestTransferEndsWithAccess(t *testing.T) {
+	away := func(_ *testing.T, w *working) {
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repositories/1" }
+		})
+	}
+	for name, tc := range map[string]struct {
+		change func(t *testing.T, w *working)
+		status int // 0: it goes on
+		reason string
+	}{
+		"control": {func(*testing.T, *working) {}, 0, ""},
+		"control: the forge's API doesn't answer": {away, 0, ""},
+		"a new key": {func(t *testing.T, w *working) {
+			w.call(t, w.alice, "POST", "/api/v1/agents/"+w.id+"/key", "", 200, apitest.Key)
+		}, 401, "not valid"},
+		"its owner's account is locked": {func(_ *testing.T, w *working) {
+			w.forge.set(func() { w.forge.locked = alice })
+		}, 403, "owner may not write"},
+		"its owner has withdrawn their consent": {func(_ *testing.T, w *working) { w.forge.withdraw(alice) }, 403, "owner has to sign in"},
+		"the lease runs out": {func(t *testing.T, w *working) {
+			w.exec(t, "UPDATE leases SET expires_at = now()")
+		}, 401, "not valid"},
+		"the repository is renamed": {func(_ *testing.T, w *working) {
+			w.forge.set(func() { w.forge.names[1] = "moved" })
+		}, 409, "another name"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorking(t)
+			address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20})
+
+			// A push whose objects come later, and a fetch whose answer takes a while.
+			r, in := io.Pipe()
+			pushed, fetched, release := make(chan outcome, 1), make(chan outcome, 1), make(chan struct{})
+			serve := w.forge.git
+			w.forge.set(func() {
+				w.forge.git = func(rw http.ResponseWriter, r *http.Request) {
+					if !strings.HasSuffix(r.URL.Path, "/git-upload-pack") {
+						serve(rw, r)
+						return
+					}
+					rw.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+					_, _ = io.WriteString(rw, "first")
+					_ = http.NewResponseController(rw).Flush()
+					select {
+					case <-release:
+						_, _ = io.WriteString(rw, " last")
+					case <-r.Context().Done():
+					}
+				}
+			})
+			go func() { pushed <- send(t, "POST", address+push, w.token, -1, r) }()
+			go func() { fetched <- send(t, "POST", address+fetch, w.token, 4, strings.NewReader("0000")) }()
+			_, _ = io.WriteString(in, w.list+w.pack[:5])
+			time.Sleep(200 * time.Millisecond)
+			if len(pushed)+len(fetched) != 0 {
+				t.Fatal("control: a transfer has ended before anything has changed")
+			}
+			tc.change(t, w)
+			if tc.status == 0 {
+				time.Sleep(200 * time.Millisecond)
+				_, _ = io.WriteString(in, w.pack[5:])
+				_ = in.Close()
+				close(release)
+			}
+			got := await(t, pushed) // otherwise nothing more comes, and it must end nevertheless
+			if tc.status == 0 {
+				if got.err != nil || got.status != 200 || !strings.Contains(got.answer, "ok refs/heads/agents/worker/new") {
+					t.Errorf("the push = %+v", got)
+				}
+			} else if got.err != nil || got.status != tc.status || !strings.Contains(got.answer, tc.reason) {
+				t.Errorf("the push = %+v, want %d with %q", got, tc.status, tc.reason)
+			}
+			if made := strings.Contains(w.refs(t, w.bare), "agents/worker/new"); made != (tc.status == 0) {
+				t.Errorf("the branch was made: %v", made)
+			}
+			got = await(t, fetched)
+			if complete := got.err == nil && got.answer == "first last"; complete != (tc.status == 0) || !strings.HasPrefix(got.answer, "first") {
+				t.Errorf("the fetch = %+v", got)
+			}
+		})
+	}
+}
+
+func TestTransferLimits(t *testing.T) {
+	w := newWorking(t)
+	all := w.list + w.pack
+	want := "0032want " + w.head + "\n00000009done\n"
+	usual := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)), Pushed: int64(len(all))}
+	for name, tc := range map[string]struct {
+		path, body string
+		less       gateway.Limits
+		answer     string
+	}{
+		"push":  {push, all, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: int64(len(all)) - 1}, "ok refs/heads/agents/worker/new"},
+		"fetch": {fetch, want, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)) - 1, Pushed: 1 << 20}, "PACK"},
+	} {
+		before := w.refs(t, w.bare)
+		for _, length := range []int64{int64(len(tc.body)), -1} { // the client may say it before
+			if got := send(t, "POST", w.limited(t, tc.less)+tc.path, w.token, length, strings.NewReader(tc.body)); got.status != 413 || !strings.Contains(got.answer, "more than Giteon takes") {
+				t.Errorf("a %s that is too large = %+v", name, got)
+			}
+			if refs := w.refs(t, w.bare); refs != before {
+				t.Errorf("something was changed: %s", refs)
+			}
+		}
+		if got := send(t, "POST", w.limited(t, usual)+tc.path, w.token, -1, strings.NewReader(tc.body)); got.status != 200 || !strings.Contains(got.answer, tc.answer) {
+			t.Errorf("control: a %s that is just small enough = %+v", name, got)
+		}
+	}
+	if got := send(t, "GET", w.limited(t, usual)+"/git/1.git/info/refs?service=git-upload-pack", w.token, 4, strings.NewReader("0000")); got.status != 400 {
+		t.Errorf("a list with content = %+v", got)
+	}
+
+	// Nothing comes any more, although the client has said how much it would be.
+	stuck := usual
+	stuck.Idle = 300 * time.Millisecond
+	address := w.limited(t, stuck)
+	for name, tc := range map[string]struct {
+		path, body string
+		status     int
+	}{
+		"a push within its list":    {push, w.list[:20], 400},
+		"a push within its objects": {push, w.list + w.pack[:5], 408},
+		"a refused push":            {push, w.commands("refs/heads/main"), 200},
+		"a fetch":                   {fetch, want[:20], 408},
+	} {
+		r, in := io.Pipe()
+		go func() { _, _ = io.WriteString(in, tc.body) }()
+		done := make(chan outcome, 1)
+		go func() { done <- send(t, "POST", address+tc.path, w.token, int64(len(all)), r) }()
+		if got := await(t, done); got.status != tc.status || got.took < stuck.Idle {
+			t.Errorf("%s that stops = %+v, want %d", name, got, tc.status)
+		}
+		_ = in.Close()
+	}
+
+	// Something always comes, but the lease has an end.
+	large := usual
+	large.Pushed = 1 << 20
+	address = w.limited(t, large)
+	for name, body := range map[string]string{"within its list": w.list[:20], "within its objects": w.list + w.pack[:5], "a refused one": w.commands("refs/heads/main")} {
+		token, _ := w.lease(t, w.key, 1)
+		w.exec(t, "UPDATE leases SET expires_at = now() + interval '1 second'")
+		r, in := io.Pipe()
+		go func() {
+			_, err := io.WriteString(in, body)
+			for err == nil {
+				time.Sleep(10 * time.Millisecond)
+				_, err = io.WriteString(in, "0")
+			}
+		}()
+		done := make(chan outcome, 1)
+		go func() { done <- send(t, "POST", address+push, token, -1, r) }()
+		if got := await(t, done); got.took < 500*time.Millisecond {
+			t.Errorf("a push that never ends, %s = %+v", name, got)
+		}
+		_ = r.Close()
+	}
+	token, _ := w.lease(t, w.key, 1)
+	w.exec(t, "UPDATE leases SET expires_at = now() + interval '1 second'")
+	w.forge.set(func() {
+		w.forge.git = func(rw http.ResponseWriter, r *http.Request) {
+			rw.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			for r.Context().Err() == nil {
+				_, _ = io.WriteString(rw, "more")
+				_ = http.NewResponseController(rw).Flush()
+				time.Sleep(10 * time.Millisecond)
+			}
+		}
+	})
+	done := make(chan outcome, 1)
+	go func() { done <- send(t, "POST", address+fetch, token, -1, strings.NewReader("0000")) }()
+	if got := await(t, done); got.err == nil || !strings.HasPrefix(got.answer, "more") || got.took < 500*time.Millisecond {
+		t.Errorf("a fetch that never ends = %+v", got)
+	}
+	if refs := w.refs(t, w.bare); strings.Count(refs, "agents/worker") != 1 {
+		t.Errorf("only the control was complete: %s", refs)
+	}
+}
+
+// Somebody removes an agent at the moment when it is let in.
+func TestRemovedWhileBeingLetIn(t *testing.T) {
+	s := newServer(t)
+	c := s.signIn(t, alice)
+	id, _ := s.newAgent(t, c, "fleeting")
+	calls := 0
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if call == "GET /api/v1/repositories/1" {
+				if calls++; calls == 2 { // the first is about the administrator, the second about the agent's owner
+					s.exec(t, "UPDATE agents SET key_hash = NULL")
+				}
+			}
+			return false
+		}
+	})
+	if body := s.call(t, c, "PUT", "/api/v1/repos/1/agents/"+id, in(time.Hour), 404, ""); !strings.Contains(body, "no such agent") || calls != 2 {
+		t.Errorf("after %d calls: %s", calls, body)
+	}
+	if n := s.count(t, "agent_access"); n != 0 {
+		t.Error("the removed agent was let in")
+	}
+}

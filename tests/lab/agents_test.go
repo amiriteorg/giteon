@@ -126,6 +126,15 @@ func TestAgents(t *testing.T) {
 		return made.ID
 	}
 	id, hiddenID := number(repo), number(hidden)
+	filled := func(u *user, name string) { // the forge notices the first branch about a second later
+		t.Helper()
+		waitFor(t, "the first branch of "+name, func() bool {
+			var now struct{ Empty bool }
+			env.api(t, u, "GET", "/repos/"+name, nil, http.StatusOK, &now)
+			return !now.Empty
+		})
+	}
+	filled(alice, repo)
 	may := func(permission string) {
 		t.Helper()
 		env.api(t, alice, "PUT", "/repos/"+repo+"/collaborators/"+bob.name, map[string]any{"permission": permission}, http.StatusNoContent, nil)
@@ -138,23 +147,15 @@ func TestAgents(t *testing.T) {
 	key, agent := made["key"].(string), made["agent"].(map[string]any)["id"].(string)
 	access := fmt.Sprintf("/repos/%d/agents/%s", id, agent)
 	until := map[string]any{"until": time.Now().Add(time.Hour)}
-	writer := func(want int) {
-		t.Helper()
-		if status, body := env.do(t, alice, "GET", "/api/v1/repos/"+repo+"/collaborators/giteon-agents", nil); status != want {
-			t.Errorf("whether Giteon's account for agents may write = %d %s, want %d", status, body, want)
-		}
-	}
 	b.ask(t, "", "PUT", access, until, http.StatusForbidden, "")
 	a.ask(t, "", "PUT", access, until, http.StatusForbidden, "") // Bob may only read
-	writer(http.StatusNotFound)
 	may("write")
 	a.ask(t, "", "PUT", access, until, http.StatusOK, apitest.Access)
-	writer(http.StatusNoContent)
 
 	nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(hiddenID)}, http.StatusForbidden, "")
 	lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
 	token, address := lease["token"].(string), lease["clone_url"].(string)
-	vars := append(env.gitEnv(t, nil), "LEASE="+token, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential.helper",
+	vars := append(env.gitEnv(t, nil), "LEASE="+token, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential."+env.url(env.giteonHost)+".helper",
 		`GIT_CONFIG_VALUE_0=!f() { echo username=agent; echo "password=$LEASE"; }; f`)
 	git := func(dir string, args ...string) (string, error) {
 		t.Helper()
@@ -201,6 +202,77 @@ func TestAgents(t *testing.T) {
 		if status, _, body := nobody.visit(t, "POST", address+"/info/lfs/objects/batch", nil); status != http.StatusNotFound || !strings.Contains(body, "LFS") {
 			t.Errorf("large files = %d %s", status, body)
 		}
+
+		// The default branch, also if its name begins as the agent's branches do.
+		byDefault := func(name string) {
+			t.Helper()
+			env.api(t, alice, "PATCH", "/repos/"+repo, map[string]any{"default_branch": name}, http.StatusOK, nil)
+		}
+		byDefault(branch)
+		mustGit(work, "commit", "-q", "--amend", "-m", "for the default branch")
+		out, err = git(work, "push", "--force", "origin", "HEAD:refs/heads/"+branch)
+		gitRefused(t, "a push to the default branch", "which only people can change", out, err)
+		byDefault("main")
+		mustGit(work, "push", "-q", "--force", "origin", "HEAD:refs/heads/"+branch) // control
+	})
+
+	t.Run("it can't make the first branch of a repository", func(t *testing.T) {
+		var made struct{ ID int64 }
+		env.api(t, bob, "POST", "/user/repos", map[string]any{"name": "empty", "private": true}, http.StatusCreated, &made)
+		b.ask(t, "", "PUT", fmt.Sprintf("/repos/%d/agents/%s", made.ID, agent), until, http.StatusOK, apitest.Access)
+		lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(made.ID)}, http.StatusCreated, apitest.Lease)
+		push := func() (string, error) {
+			return run(t, work, append(vars, "LEASE="+lease["token"].(string)), "git", "push", lease["clone_url"].(string), "HEAD:refs/heads/"+branch)
+		}
+		out, err := push()
+		gitRefused(t, "the first branch", "only a person can push its first branch", out, err)
+		env.mustGit(t, bob, dir, "push", "-q", env.httpsRemote(bob.name+"/empty"), "main")
+		filled(bob, bob.name+"/empty")
+		out, err = push()
+		must(t, out, err)
+	})
+
+	// The forge comments on issues that a commit message names, in any repository, with the rights of whoever pushed.
+	t.Run("its commit messages reach no further than its owner", func(t *testing.T) {
+		own := bob.name + "/own"
+		env.api(t, bob, "POST", "/user/repos", map[string]any{"name": "own", "private": true, "auto_init": true}, http.StatusCreated, nil)
+		message := "Look"
+		for name, u := range map[string]*user{repo: alice, hidden: alice, own: bob} {
+			env.api(t, u, "POST", "/repos/"+name+"/issues", map[string]any{"title": "An issue"}, http.StatusCreated, nil)
+			message += ", closes " + name + "#1"
+		}
+		// comments returns who has named the issue in a commit, and whether it is still open.
+		comments := func(u *user, name string) (by []string, open bool) {
+			t.Helper()
+			var events []struct {
+				Type string
+				User struct{ Login string }
+			}
+			env.api(t, u, "GET", "/repos/"+name+"/issues/1/timeline", nil, http.StatusOK, &events)
+			for _, e := range events {
+				if e.Type == "commit_ref" {
+					by = append(by, e.User.Login)
+				}
+			}
+			var issue struct{ State string }
+			env.api(t, u, "GET", "/repos/"+name+"/issues/1", nil, http.StatusOK, &issue)
+			return by, issue.State == "open"
+		}
+		mustGit(work, "commit", "-q", "--amend", "-m", message)
+		mustGit(work, "push", "-q", "origin", "HEAD:refs/heads/"+branch+"-names")
+		for name, u := range map[string]*user{repo: alice, own: bob} { // control: Bob may do that
+			waitFor(t, "a comment in "+name, func() bool { by, _ := comments(u, name); return len(by) > 0 })
+			if by, open := comments(u, name); by[0] != bob.name || !open {
+				t.Errorf("the issue in %s was named by %q, and is open: %v", name, by, open)
+			}
+		}
+		time.Sleep(2 * time.Second)
+		if by, open := comments(alice, hidden); len(by) != 0 || !open {
+			t.Errorf("the agent of somebody who can't see %s has named its issue as %q, and it is open: %v", hidden, by, open)
+		}
+		env.mustGit(t, alice, dir, "commit", "-q", "--allow-empty", "-m", "Look at "+hidden+"#1")
+		env.mustGit(t, alice, dir, "push", "-q", "origin", "HEAD:refs/heads/alices")
+		waitFor(t, "control: Alice names it", func() bool { by, _ := comments(alice, hidden); return len(by) == 1 && by[0] == alice.name })
 	})
 
 	t.Run("the forge knows neither its key nor its lease", func(t *testing.T) {
@@ -209,7 +281,7 @@ func TestAgents(t *testing.T) {
 			for path, method := range map[string]string{
 				"/api/v1/repos/" + repo: "GET", "/" + repo + ".git/info/refs?service=git-upload-pack": "GET", "/" + repo + ".git/info/refs?service=git-receive-pack": "GET",
 				"/" + repo + "/raw/branch/main/README.md": "GET", "/v2/token": "GET", "/" + repo + ".git/info/lfs/objects/batch": "POST"} {
-				for _, as := range []string{"giteon-agents", bob.name, alice.name} {
+				for _, as := range []string{"oauth2", bob.name, alice.name} {
 					status, body := env.send(t, method, path, map[string]any{"operation": "download", "objects": []any{}}, func(r *http.Request) {
 						r.SetBasicAuth(as, secret)
 						if method == "POST" {
@@ -291,8 +363,51 @@ func TestAgents(t *testing.T) {
 		env.api(t, owner, "DELETE", "/orgs/"+org, nil, http.StatusNoContent, nil)
 	})
 
-	a.ask(t, "", "DELETE", access, nil, http.StatusNoContent, "")
-	writer(http.StatusNotFound)
+	t.Run("a running push ends with its access", func(t *testing.T) {
+		lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
+		head := mustGit(work, "rev-parse", "HEAD")
+		command := strings.Repeat("0", 40) + " " + head + " refs/heads/" + branch + "-late\x00report-status"
+		body, in := io.Pipe()
+		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+		req.SetBasicAuth("agent", lease["token"].(string))
+		type outcome struct {
+			status int
+			text   string
+			err    error
+		}
+		done := make(chan outcome, 1)
+		go func() {
+			res, err := nobody.Do(req)
+			if err != nil {
+				done <- outcome{err: err}
+				return
+			}
+			defer res.Body.Close()
+			raw, err := io.ReadAll(res.Body)
+			done <- outcome{res.StatusCode, string(raw), err}
+		}()
+		_, _ = fmt.Fprintf(in, "%04x%s0000PACK", len(command)+4, command)
+		select {
+		case got := <-done:
+			t.Fatalf("control: the push has ended by itself: %+v", got)
+		case <-time.After(15 * time.Second): // longer than Giteon takes to look again
+		}
+		a.ask(t, "", "DELETE", access, nil, http.StatusNoContent, "")
+		select {
+		case got := <-done: // although nothing more is sent
+			if got.err != nil || got.status != http.StatusUnauthorized || !strings.Contains(got.text, "not valid") {
+				t.Errorf("the push = %+v", got)
+			}
+		case <-time.After(25 * time.Second):
+			t.Error("the push goes on")
+		}
+		_ = in.Close()
+	})
+
 	out, err := git(work, "ls-remote", "origin")
 	gitRefused(t, "after its time in the repository", "This lease is not valid", out, err)
 	for _, service := range []string{"giteond", "forgejo", "traefik"} {

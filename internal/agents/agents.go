@@ -28,6 +28,8 @@ var (
 	ErrTaken = errors.New("the name is taken")
 	// ErrTooMany means that somebody has as many agents, or an agent as many leases, as Giteon allows.
 	ErrTooMany = errors.New("too many")
+	// ErrNames means that somebody has used up as many names as Giteon allows. Removing an agent doesn't help.
+	ErrNames = errors.New("too many names")
 	// ErrUntil means that an access would end in the past, or too late.
 	ErrUntil = errors.New("the end is in the past or too late")
 	// ErrNoAgent means that there is no such agent, or that it is somebody else's.
@@ -40,8 +42,6 @@ var (
 	ErrOwner = errors.New("the agent's owner may not write to this repository")
 	// ErrOwnerAway means that Giteon can't ask Forgejo as that person.
 	ErrOwnerAway = errors.New("the agent's owner is not signed in to Giteon")
-	// ErrNotShared means that Giteon's account for agents may not write to the repository.
-	ErrNotShared = errors.New("the repository is not shared with Giteon")
 )
 
 const (
@@ -50,6 +50,7 @@ const (
 
 	leaseLife   = time.Hour
 	mostAgents  = 50  // of one person
+	mostNames   = 200 // the same, with those that were removed
 	mostLeases  = 100 // of one agent at a time
 	keyPrefix   = "giteon_agent_"
 	leasePrefix = "giteon_lease_"
@@ -57,9 +58,6 @@ const (
 
 // Names become parts of branch names.
 var goodName = regexp.MustCompile(`^[a-z0-9](-?[a-z0-9]){1,38}$`)
-
-// Writer is the account in Forgejo with which Giteon passes on what agents do.
-type Writer struct{ Name, Token string }
 
 // Owners lets Giteon ask Forgejo as a person who isn't there at the moment.
 type Owners interface {
@@ -71,14 +69,13 @@ type Service struct {
 	db     *pgxpool.Pool
 	forge  *forge.Client
 	owners Owners
-	writer Writer
 	key    []byte
 }
 
 // New returns a service. With another key, all agents need new keys.
-func New(db *pgxpool.Pool, client *forge.Client, owners Owners, writer Writer, key []byte) (*Service, error) {
+func New(db *pgxpool.Pool, client *forge.Client, owners Owners, key []byte) (*Service, error) {
 	derived, err := seal.Key(key, "giteon agents")
-	return &Service{db, client, owners, writer, derived}, err
+	return &Service{db, client, owners, derived}, err
 }
 
 // Agent is a program that works for a person.
@@ -120,9 +117,11 @@ func (s *Service) Create(ctx context.Context, owner int64, name string) (a Agent
 		if _, err := tx.Exec(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('agents of ' || $1::bigint, 0))", owner); err != nil {
 			return err
 		}
-		var count int
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM agents WHERE owner_id = $1 AND key_hash IS NOT NULL", owner).Scan(&count); err != nil {
+		var names, count int
+		if err := tx.QueryRow(ctx, "SELECT count(*), count(key_hash) FROM agents WHERE owner_id = $1", owner).Scan(&names, &count); err != nil {
 			return err
+		} else if names >= mostNames {
+			return ErrNames
 		} else if count >= mostAgents {
 			return ErrTooMany
 		}
@@ -181,9 +180,8 @@ func (s *Service) end(ctx context.Context, owner, agent int64, hash []byte, and 
 	})
 }
 
-// Allow lets an agent work in a repository until a time, with the token of an administrator of the repository. It
-// also lets Giteon's account for agents write there.
-func (s *Service) Allow(ctx context.Context, access string, by int64, r forge.Repository, agent int64, until time.Time) (Access, error) {
+// Allow lets an agent work in a repository until a time. The person has to administrate the repository.
+func (s *Service) Allow(ctx context.Context, by int64, r forge.Repository, agent int64, until time.Time) (Access, error) {
 	if now := time.Now(); !until.After(now) || until.After(now.Add(Longest)) {
 		return Access{}, ErrUntil
 	}
@@ -194,10 +192,7 @@ func (s *Service) Allow(ctx context.Context, access string, by int64, r forge.Re
 	} else if err != nil {
 		return Access{}, err
 	}
-	if err := s.ownerWrites(ctx, a, r.ID); err != nil {
-		return Access{}, err
-	}
-	if err := s.forge.Share(ctx, access, r, s.writer.Name, "write"); err != nil {
+	if _, err := s.open(ctx, a, r.ID); err != nil {
 		return Access{}, err
 	}
 	// The agent can have been removed in the meantime.
@@ -211,24 +206,14 @@ func (s *Service) Allow(ctx context.Context, access string, by int64, r forge.Re
 	return Access{a, r.ID, until}, err
 }
 
-// Disallow ends an access and its leases. The person has to administrate the repository or own the agent. With the
-// last agent, an administrator also takes the repository away from Giteon's account.
-func (s *Service) Disallow(ctx context.Context, access string, person int64, r forge.Repository, agent int64) error {
+// Disallow ends an access and its leases. The person has to administrate the repository or own the agent.
+func (s *Service) Disallow(ctx context.Context, person int64, r forge.Repository, agent int64) error {
 	tag, err := s.db.Exec(ctx, `DELETE FROM agent_access WHERE agent_id = $1 AND repository_id = $2
 		AND ($3 OR agent_id IN (SELECT id FROM agents WHERE owner_id = $4))`, agent, r.ID, r.Permissions.Admin, person)
-	if err != nil {
-		return err
-	} else if tag.RowsAffected() == 0 {
-		return ErrNoAgent
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNoAgent
 	}
-	if !r.Permissions.Admin {
-		return nil
-	}
-	var others bool
-	if err := s.db.QueryRow(ctx, "SELECT EXISTS (SELECT FROM agent_access WHERE repository_id = $1)", r.ID).Scan(&others); err != nil || others {
-		return err
-	}
-	return s.forge.Unshare(ctx, access, r, s.writer.Name)
+	return err
 }
 
 const accesses = `SELECT a.id, a.name, a.owner_id, a.created_at, a.used_at, x.repository_id, x.expires_at
@@ -341,37 +326,35 @@ func (s *Service) Check(ctx context.Context, token string, repository int64) (l 
 	return l, err
 }
 
-// ownerWrites asks Forgejo as the agent's owner whether they may write to a repository. Only that shows everything: the
-// lists that others can read still name somebody whose account was locked.
-func (s *Service) ownerWrites(ctx context.Context, a Agent, repository int64) error {
-	err := s.owners.As(ctx, a.Owner, func(ctx context.Context, access string) error {
-		r, err := s.forge.Repository(ctx, access, repository)
+// open asks Forgejo for a repository as the agent's owner, and whether they may write there. Only that shows
+// everything: the lists that others can read still name somebody whose account was locked.
+func (s *Service) open(ctx context.Context, a Agent, repository int64) (r forge.Repository, err error) {
+	err = s.as(ctx, a, func(ctx context.Context, access string) (err error) {
+		r, err = s.forge.Repository(ctx, access, repository)
 		if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) || err == nil && !r.Permissions.Push {
 			return ErrOwner
 		}
 		return err
 	})
+	return r, err
+}
+
+func (s *Service) as(ctx context.Context, a Agent, ask func(ctx context.Context, access string) error) error {
+	err := s.owners.As(ctx, a.Owner, ask)
 	if errors.Is(err, forge.ErrSignedOut) {
 		return ErrOwnerAway
 	}
 	return err
 }
 
-// open asks Forgejo whether the agent's owner may write there, and whether Giteon can still pass on what the agent does.
-func (s *Service) open(ctx context.Context, a Agent, repository int64) (forge.Repository, error) {
-	if err := s.ownerWrites(ctx, a, repository); err != nil {
-		return forge.Repository{}, err
-	}
-	r, err := s.forge.Repository(ctx, s.writer.Token, repository)
-	if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) || err == nil && !r.Permissions.Push {
-		return r, ErrNotShared
-	}
-	return r, err
-}
-
-// Forward passes a Git request on to Forgejo.
-func (s *Service) Forward(ctx context.Context, r forge.Repository, q forge.GitRequest) (*forge.GitAnswer, error) {
-	return s.forge.Git(ctx, s.writer.Name, s.writer.Token, r, q)
+// Forward passes a Git request on to Forgejo, as the agent's owner. So whatever Forgejo itself does with a push, such as
+// commenting on issues that a commit names, it does only where the owner may.
+func (s *Service) Forward(ctx context.Context, l Lease, q forge.GitRequest) (answer *forge.GitAnswer, err error) {
+	err = s.as(ctx, l.Agent, func(ctx context.Context, access string) (err error) {
+		answer, err = s.forge.Git(ctx, access, l.Repository, q)
+		return err
+	})
+	return answer, err
 }
 
 // Sweep deletes what has ended.

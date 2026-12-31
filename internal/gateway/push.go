@@ -9,6 +9,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/amiriteorg/giteon/internal/agents"
 )
 
 // A push begins with a list of commands, one for each ref: the old object, the new one, and the name. Git writes each
@@ -20,7 +22,7 @@ type push struct {
 	capabilities []string // what the client wants from the server
 }
 
-const mostCommands = 1 << 20 // bytes, enough for some 7,000 refs
+const mostCommands = 64 << 10 // bytes in memory, enough for some 500 refs
 
 var (
 	errPush = errors.New("the list of refs is not as Git writes it")
@@ -78,12 +80,16 @@ func (p push) wants(capability string) bool {
 	return false
 }
 
-// refusal says for each ref why it may not be pushed, or returns nil if all may. Branches begin with the prefix.
-func (p push) refusal(prefix string) map[string]string {
-	why := map[string]string{}
+// refusal says for each ref why it may not be pushed, or returns nil if all may.
+func (p push) refusal(l agents.Lease) map[string]string {
+	prefix, why := l.Agent.Branches(), map[string]string{}
 	for _, ref := range p.refs {
 		if rest, ok := strings.CutPrefix(ref, "refs/heads/"+prefix); !ok || rest == "" || strings.Contains(ref, "..") {
 			why[ref] = "this agent may only change branches that begin with " + prefix
+		} else if l.Repository.Empty { // Forgejo makes the first branch the default one
+			why[ref] = "the repository is empty, and only a person can push its first branch"
+		} else if ref == "refs/heads/"+l.Repository.DefaultBranch {
+			why[ref] = "this is the repository's default branch, which only people can change"
 		}
 	}
 	if p.wants("push-options") {

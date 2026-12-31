@@ -23,10 +23,8 @@ import (
 )
 
 const (
-	reader      = 99 // Giteon's own accounts
-	writer      = 98
+	reader      = 99 // Giteon's own account
 	readerToken = "reader-token-8c1e"
-	writerToken = "writer-token-2b7f"
 )
 
 // content is what the fake forge has in a repository.
@@ -135,21 +133,17 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	in("PUT collaborators/{who}", true, func(w http.ResponseWriter, r *http.Request, id int64, _ *content) {
 		var body struct{ Permission string }
-		who, want := int64(reader), "read"
-		if r.PathValue("who") == "giteon-agents" {
-			who, want = writer, "write"
-		}
-		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Permission != want || r.PathValue("who") != f.users[who] {
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Permission != "read" || r.PathValue("who") != "giteon" {
 			answer(w, 422, nil)
 			return
 		}
-		if !slices.Contains(f.members[id], who) {
-			f.members[id] = append(f.members[id], who)
+		if !slices.Contains(f.members[id], reader) {
+			f.members[id] = append(f.members[id], reader)
 		}
 		w.WriteHeader(204)
 	})
-	in("DELETE collaborators/{who}", true, func(w http.ResponseWriter, r *http.Request, id int64, _ *content) {
-		f.members[id] = slices.DeleteFunc(f.members[id], func(user int64) bool { return f.users[user] == r.PathValue("who") })
+	in("DELETE collaborators/{who}", true, func(w http.ResponseWriter, _ *http.Request, id int64, _ *content) {
+		f.members[id] = slices.DeleteFunc(f.members[id], func(user int64) bool { return user == reader })
 		w.WriteHeader(204)
 	})
 	in("GET assignees", false, func(w http.ResponseWriter, _ *http.Request, id int64, _ *content) {

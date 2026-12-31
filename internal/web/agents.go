@@ -101,7 +101,7 @@ func (s *site) registerAgents(mux *http.ServeMux) {
 			return agents.ErrUntil
 		}
 		// A minute less, because clocks differ and 90 days are the most.
-		_, err = s.agents.Allow(ctx, access, person, found, agent, time.Now().Add(time.Duration(days)*24*time.Hour-time.Minute))
+		_, err = s.agents.Allow(ctx, person, found, agent, time.Now().Add(time.Duration(days)*24*time.Hour-time.Minute))
 		return err
 	}
 	change("allow", func(ctx context.Context, access string, person, agent int64, r *http.Request, _ *agentsPage) error {
@@ -122,7 +122,7 @@ func (s *site) registerAgents(mux *http.ServeMux) {
 		if err != nil {
 			return err
 		}
-		return s.agents.Disallow(ctx, access, person, found, agent)
+		return s.agents.Disallow(ctx, person, found, agent)
 	})
 }
 
@@ -242,6 +242,7 @@ func problem(err error) string {
 		agents.ErrName:      "Choose a name with 2 to 40 small letters, digits and single hyphens.",
 		agents.ErrTaken:     "An agent has this name, or had it. Choose another.",
 		agents.ErrTooMany:   "You have as many agents as Giteon allows. Remove one first.",
+		agents.ErrNames:     "You have used as many names as Giteon allows. The names of agents that you removed count too.",
 		agents.ErrUntil:     "Choose for how long the agent may work there.",
 		agents.ErrNoAgent:   "There is no such agent, or it doesn't work there any more.",
 		agents.ErrOwner:     "The agent's owner can't write to this repository, so the agent can't either.",

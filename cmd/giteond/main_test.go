@@ -81,7 +81,7 @@ func newServer(t *testing.T) *server {
 	s.config = config.Config{
 		URL: parse(s.URL), ForgejoURL: parse(s.forge.URL), ForgejoPublicURL: parse(s.forge.URL),
 		OAuthClientID: clientID, OAuthClientSecret: clientSecret, TokenKey: bytes.Repeat([]byte{7}, 32),
-		ReaderName: "giteon", ReaderToken: readerToken, WriterName: "giteon-agents", WriterToken: writerToken, WebhookURL: parse(s.URL + "/internal/webhooks/forge"),
+		ReaderName: "giteon", ReaderToken: readerToken, WebhookURL: parse(s.URL + "/internal/webhooks/forge"),
 	}
 	s.stop = func() {}
 	s.restart(t)

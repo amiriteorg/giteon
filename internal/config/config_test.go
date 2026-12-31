@@ -24,7 +24,6 @@ func env(t *testing.T, override map[string]string) func(string) string {
 		"GITEON_OAUTH_CLIENT_FILE":  file(t, "an-id:a-secret"),
 		"GITEON_TOKEN_KEY_FILE":     file(t, strings.Repeat("0a", 32)),
 		"GITEON_READER_FILE":        file(t, "giteon:a-token"),
-		"GITEON_WRITER_FILE":        file(t, "giteon-agents:another-token"),
 		"GITEON_WEBHOOK_URL":        "http://giteond:8000/internal/webhooks/forge",
 		"GITEON_URL":                "https://giteon.example",
 		"GITEON_FORGEJO_URL":        "http://forgejo:3000",
@@ -46,9 +45,6 @@ func TestLoad(t *testing.T) {
 	}
 	if c.OAuthClientID != "an-id" || c.OAuthClientSecret != "a-secret" || len(c.TokenKey) != 32 {
 		t.Errorf("client %q, %q and a key of %d bytes", c.OAuthClientID, c.OAuthClientSecret, len(c.TokenKey))
-	}
-	if c.WriterName != "giteon-agents" || c.WriterToken != "another-token" {
-		t.Errorf("writer %q, %q", c.WriterName, c.WriterToken)
 	}
 	if c.ReaderName != "giteon" || c.ReaderToken != "a-token" {
 		t.Errorf("reader %q, %q", c.ReaderName, c.ReaderToken)
