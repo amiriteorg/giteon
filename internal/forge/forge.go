@@ -51,6 +51,9 @@ const (
 	maxPage, maxSent = 64 << 20, 1 << 30
 )
 
+// keptConnections to the forge stay open for a while when nobody needs them, so that the next one doesn't need a new one.
+const keptConnections = 100
+
 // MaxList is for those that look at repositories, who are few. All refs come in one answer, about 300 bytes for each, so
 // this is enough for some 28,000. It is a variable for tests, because eight megabytes take the race detector seconds.
 var MaxList int64 = 8 << 20
@@ -80,6 +83,12 @@ type Client struct {
 
 // New returns a client. Browsers reach the forge at public, giteond at internal. Sign-ins return to callback.
 func New(internal, public *url.URL, clientID, clientSecret, callback string) *Client {
+	// Go keeps only two connections open otherwise. With many people and agents, nearly every question then needs a new
+	// one, and after a while the machine has no free ports left. Nor does this ask for a compressed answer: the forge is
+	// next door, and Git compresses by itself.
+	connections := &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, DisableCompression: true,
+		MaxIdleConnsPerHost: keptConnections, IdleConnTimeout: time.Minute}
+	elsewhere := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &Client{
 		base: internal,
 		api:  internal.JoinPath("api/v1"),
@@ -91,15 +100,9 @@ func New(internal, public *url.URL, clientID, clientSecret, callback string) *Cl
 				AuthStyle: oauth2.AuthStyleInParams,
 			},
 		},
-		http: &http.Client{
-			Timeout:       10 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		http:  &http.Client{Transport: connections, Timeout: 10 * time.Second, CheckRedirect: elsewhere},
 		large: make(chan struct{}, largeAtOnce),
-		git: &http.Client{ // no limit for the time, and none of Go's own compression
-			Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, DisableCompression: true, MaxIdleConnsPerHost: 10, IdleConnTimeout: time.Minute},
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		git:   &http.Client{Transport: connections, CheckRedirect: elsewhere}, // without a limit for the time
 	}
 }
 
