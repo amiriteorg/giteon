@@ -11,6 +11,7 @@ export GITEON_SECRETS_DIR=${GITEON_SECRETS_DIR:-$STATE_DIR/secrets}
 export GITEON_TLS_DIR=${GITEON_TLS_DIR:-$STATE_DIR/tls}
 export GITEON_MONITORING_DIR=${GITEON_MONITORING_DIR:-$STATE_DIR/monitoring}
 export GITEON_METRICS_DIR=${GITEON_METRICS_DIR:-$STATE_DIR/metrics}
+export GITEON_FORGE_TEMPLATES_DIR=$STATE_DIR/forge-templates
 
 # Made here.
 SECRET_NAMES="postgres_admin_password forgejo_db_password giteon_db_password forgejo_secret_key
@@ -78,12 +79,22 @@ compose() {
   # The same for giteond. Before init_sign_in, some of these files don't exist.
   GITEOND_FILES_SHA256=$({ cat "$GITEON_SECRETS_DIR"/giteon_{oauth_client,token_key,reader} 2>/dev/null || true; } | sha256 | cut -d' ' -f1)
   export GITEOND_FILES_SHA256
+  # And for the forge, whose bar links to Giteon.
+  local link=$GITEON_FORGE_TEMPLATES_DIR/extra_links.tmpl
+  if [ "$(cat "$link" 2>/dev/null)" != "$(forge_link)" ]; then
+    { mkdir -p "$GITEON_FORGE_TEMPLATES_DIR" && forge_link >"$link.new" && chmod 755 "$GITEON_FORGE_TEMPLATES_DIR" &&
+      chmod 644 "$link.new" && mv -f "$link.new" "$link"; } || die "could not write $link"
+  fi
+  FORGE_LOOK_SHA256=$(find "$ROOT/infra/config/forgejo" "$ROOT/assets/fonts" "$link" -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | sha256 | cut -d' ' -f1)
+  export FORGE_LOOK_SHA256
   if docker compose version >/dev/null 2>&1; then
     docker compose "${files[@]}" "$@"
   else
     docker-compose "${files[@]}" "$@"
   fi
 }
+
+forge_link() { printf '<a class="item" href="%sagents">Agents</a>\n' "$GITEON_URL"; }
 
 # Runs a command silently, but shows everything it printed if it fails.
 quietly() {

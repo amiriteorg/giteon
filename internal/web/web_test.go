@@ -1,0 +1,117 @@
+package web
+
+import (
+	"io/fs"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/agents"
+	"github.com/amiriteorg/giteon/internal/forge"
+)
+
+// pages are all kinds of pages with everything that they can show.
+func pages(t *testing.T) map[string]string {
+	now := time.Now()
+	repositories := []forge.Repository{{ID: 1, FullName: "maria/one", HTMLURL: "https://git.example/maria/one", UpdatedAt: now}, {ID: 2, FullName: "maria/two", Empty: true}}
+	fixer := agents.Agent{ID: 1, Name: "fixer", UsedAt: &now}
+	in := place{ID: 1, Name: "maria/one", URL: "https://git.example/maria/one", Until: now}
+	all := map[string]string{}
+	for name, c := range map[string]content{
+		"front":        {Front: true},
+		"repositories": {Title: "Repositories", Person: "maria", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
+		"none":         {Title: "Repositories", Person: "maria"},
+		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
+			List: []agentView{{fixer, []place{in}}}, Others: []guest{{fixer, "jonas", in}}}},
+		"message": {Title: "No", Text: "No.", Link: "/", Action: "Back", RequestID: "1"},
+	} {
+		var b strings.Builder
+		if err := page.Execute(&b, c); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		all[name] = b.String()
+	}
+	return all
+}
+
+// Browsers leave out what the policy forbids and say nothing, so a page would only look wrong.
+func TestPagesKeepToThePolicy(t *testing.T) {
+	forbidden := regexp.MustCompile(`(?i)<style|\sstyle\s*=|\son[a-z]+\s*=|<script(?:\s[^>]*)?>[^<]|(?:src|srcset)="(?:https?:|data:|//)`)
+	for name, page := range pages(t) {
+		if found := forbidden.FindString(page); found != "" {
+			t.Errorf("%s has %q", name, found)
+		}
+	}
+	for _, page := range []string{`<p style="color:red">`, `<a onclick="x()">`, `<script>x()</script>`, `<script defer>x()</script>`, `<img src="https://x.example/">`} { // control
+		if !forbidden.MatchString(page) {
+			t.Errorf("%s would not be noticed", page)
+		}
+	}
+}
+
+func TestFiles(t *testing.T) {
+	get := func(address string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		serveFile(w, httptest.NewRequest("GET", address, nil))
+		return w
+	}
+	named := regexp.MustCompile(`/static/[0-9a-f]{12}/[a-z-]+\.([a-z0-9]+)`)
+	kinds := map[string]string{"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "webp": "image/webp", "woff2": "font/woff2"}
+	todo := []string{pages(t)["front"]}
+	seen := map[string]bool{}
+	for len(todo) > 0 {
+		for _, found := range named.FindAllStringSubmatch(todo[0], -1) {
+			address := found[0]
+			if seen[address] {
+				continue
+			}
+			seen[address] = true
+			w := get(address)
+			if w.Code != http.StatusOK || w.Header().Get("Content-Type") != kinds[found[1]] || !strings.Contains(w.Header().Get("Cache-Control"), "immutable") {
+				t.Errorf("%s = %d %v", address, w.Code, w.Header())
+			}
+			if found[1] == "css" { // it names the fonts
+				todo = append(todo, w.Body.String())
+			}
+			// Under an address that a browser keeps for a year, there must never be anything else.
+			if w := get(strings.Replace(address, "/static/", "/static/0", 1)); w.Code != http.StatusNotFound || w.Header().Get("Cache-Control") != "" {
+				t.Errorf("%s with another hash = %d %v", address, w.Code, w.Header())
+			}
+		}
+		todo = todo[1:]
+	}
+	if len(seen) != len(files) {
+		t.Errorf("the front page and its style use %d files of %d", len(seen), len(files))
+	}
+	if strings.Contains(string(files[addresses["style.css"]].content), `url("host`) {
+		t.Error("the style names a font without its address")
+	}
+}
+
+// People go back and forth between Giteon's pages and the forge's.
+func TestForgeHasTheSameColours(t *testing.T) {
+	theme, err := os.ReadFile("../../infra/config/forgejo/public/assets/css/theme-forgejo-auto.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	style, err := fs.ReadFile(static, "static/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"page", "raised", "line", "edge", "ink", "quiet", "light"} {
+		values := func(css []byte) string { // for light and dark, in this order
+			var got []string
+			for _, found := range regexp.MustCompile(`[ {]--`+name+`: (#[0-9a-f]+);`).FindAllSubmatch(css, -1) {
+				got = append(got, string(found[1]))
+			}
+			return strings.Join(got, " ")
+		}
+		if here, there := values(style), values(theme); here != there || strings.Count(here, "#") != 2 {
+			t.Errorf("%s: %q here, and %q in the forge", name, here, there)
+		}
+	}
+}

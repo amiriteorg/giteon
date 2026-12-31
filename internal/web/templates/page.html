@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
+<title>{{if .Front}}Giteon: Git hosting for people and agents{{else}}{{.Title}} · Giteon{{end}}</title>
+{{- if .Front}}
+<meta name="description" content="Keep your code in one place and let coding agents work in it. An agent gets one repository, for one hour, and branches of its own.">
+{{- end}}
+<link rel="icon" href="{{file "icon.svg"}}" type="image/svg+xml">
+<link rel="preload" href="{{file "host-grotesk.woff2"}}" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="{{file "style.css"}}">
+<script src="{{file "giteon.js"}}" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to the content</a>
+<header>
+  <a class="brand" href="/">{{template "mark"}}Giteon</a>
+  {{- if .Person}}
+  <nav aria-label="Giteon">
+    <a href="/"{{if not .Agents}} aria-current="page"{{end}}>Repositories</a>
+    <a href="/agents"{{if .Agents}} aria-current="page"{{end}}>Agents</a>
+  </nav>
+  <form method="post" action="/auth/logout">
+    <span class="person">{{.Person}}</span>
+    <button class="plain">Sign out</button>
+  </form>
+  {{- else}}
+  <nav aria-label="Giteon">
+    {{- if .Front}}
+    <a href="#agents">Agents</a>
+    <a href="#today">What works today</a>
+    {{- end}}
+    <a href="https://github.com/amiriteorg/giteon">Source</a>
+  </nav>
+  {{- if .Front}}
+  <a class="button plain" href="/auth/login">Sign in</a>
+  {{- end}}
+  {{- end}}
+</header>
+<main id="main">
+{{- if .Front}}
+{{- template "front" .}}
+{{- else if .Agents}}
+{{- template "agents" .Agents}}
+{{- else if .Person}}
+{{- template "repositories" .}}
+{{- else}}
+  <div class="message">
+    <h1>{{.Title}}</h1>
+    <p>{{.Text}}</p>
+    <a class="button" href="{{.Link}}">{{.Action}}</a>
+    {{- with .RequestID}}
+    <p class="request">Request <code>{{.}}</code></p>
+    {{- end}}
+  </div>
+{{- end}}
+</main>
+<footer>
+  <p>Giteon is open source under the <a href="https://github.com/amiriteorg/giteon/blob/main/LICENSE">AGPL</a>. Its repositories run on <a href="https://forgejo.org">Forgejo</a>.</p>
+  <p><a href="https://github.com/amiriteorg/giteon">Source</a> <a href="https://github.com/amiriteorg/giteon/blob/main/docs/agents.md">Using agents</a> <a href="https://github.com/amiriteorg/giteon/blob/main/api/openapi.yaml">API</a></p>
+</footer>
+</body>
+</html>
+{{define "mark"}}<svg class="mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true"><path d="M46.05 16.39A21 21 0 1 0 53 32H41.6"/><circle cx="32" cy="32" r="6.2"/></svg>{{end}}

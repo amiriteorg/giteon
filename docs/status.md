@@ -26,7 +26,8 @@ No person has reviewed anything yet, and the [docket](docket.md) requires that f
 | GIT-020 Signing in, API | Done in the lab | `TestSignInToGiteon`, `TestSignOutEverybody`, `TestGiteonsAccountIsOrdinary`, `TestRegistration`, and `cmd/giteond`: `TestAPIContract`, `TestAccessFollowsTheForge`, `TestSignInRefuses`, `TestTokensStayInside`, `TestDatabaseIsNotEnough`, `TestRefresh`, `TestSlowForge`, `TestWithdrawnConsent`, `TestNarrowConsent`, `TestSignOut`. [ADR 0006](adr/0006-sign-in.md) |
 | GIT-021 Noticing changes | Done in the lab | `TestChanges`, `TestRegistration`, `TestSignOutEverybody`, `cmd/giteond/changes_test.go`, above all `TestMessages`, `TestForgeOutage`, `TestFollowAgain`, `TestLostCursor`, `TestWhoMayFollow`, `TestLookThatNeverEnds` and `TestLongTexts`, and `internal/forge`: `TestLargeAnswers`, `TestShortened`. [ADR 0007](adr/0007-changes.md) |
 | GIT-040 Agents | Done in the lab | `TestAgents`, `cmd/giteond/agents_test.go` and `transfers_test.go`, above all `TestAgentPushes`, `TestLeaseEnds`, `TestNewKeyDuringALease`, `TestSignInOfAnAgentsOwner`, `TestDocumentedCommands`, `TestHeldPush`, `TestTransferEndsWithAccess` and `TestTransfersAtOnce`, and `internal/gateway`: `TestReadPush`, `TestRefusal`, `FuzzReadPush`. [ADR 0008](adr/0008-agents.md) |
-| GIT-015, 022 and later | Not started | |
+| GIT-022 Website | **Begun**: the look of both sites, the front page. Code, changes and pull requests are still Forgejo's pages | `TestLook`, and `internal/web`: `TestPagesKeepToThePolicy`, `TestFiles`, `TestForgeHasTheSameColours`. [ADR 0009](adr/0009-look.md) |
+| GIT-015, 023 and later | Not started | |
 
 The contract's own README still says "proposed", because changing it would change the approved digest.
 
