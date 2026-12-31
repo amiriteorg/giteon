@@ -267,6 +267,7 @@ func (s *server) follow(t *testing.T, c *http.Client, repository int64) {
 		t.Fatalf("follow = %d %s", res.StatusCode, body)
 	}
 	s.waitForState(t, c, repository, "following")
+	s.quiet(t) // a second look can follow at once, and would see only a part of what the test changes now
 }
 
 func (s *server) waitForState(t *testing.T, c *http.Client, repository int64, state string) string {
