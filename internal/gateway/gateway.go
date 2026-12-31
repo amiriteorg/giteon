@@ -136,6 +136,8 @@ func (g *gateway) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.As(err, &large):
 		g.refuse(w, http.StatusRequestEntityTooLarge, "This is more than Giteon takes at once.")
+	case errors.Is(err, errPush):
+		g.refuse(w, http.StatusBadRequest, "Giteon can't read this push: "+err.Error()+".")
 	case errors.Is(err, errStopped):
 		g.refuse(w, http.StatusRequestTimeout, "The rest of this didn't come.")
 	case errors.Is(err, agents.ErrToken):
@@ -198,12 +200,13 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 	}
 	in := g.input(w, r, l, g.limits.Pushed)
 	body := bufio.NewReader(in)
-	p, err := readPush(body)
-	if err != nil && over(l) {
-		g.fail(w, r, agents.ErrToken)
-		return
-	} else if err != nil {
-		g.refuse(w, http.StatusBadRequest, "Giteon can't read this push: "+err.Error()+".")
+	var p push
+	err := g.watched(r.Context(), l, in, func(context.Context) (err error) {
+		p, err = readPush(body)
+		return err
+	})
+	if err != nil {
+		g.fail(w, r, err)
 		return
 	}
 	// The client decides how long that took. Meanwhile the access can have ended, or somebody else's repository can have
@@ -215,7 +218,13 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 	if why := p.refusal(l); why != nil {
 		g.log.InfoContext(r.Context(), "push refused", note...)
 		// Git reads the answer only after it has sent everything.
-		_, _ = io.Copy(io.Discard, body)
+		if err := g.watched(r.Context(), l, in, func(context.Context) error {
+			_, err := io.Copy(io.Discard, body)
+			return err
+		}); err != nil {
+			g.fail(w, r, err)
+			return
+		}
 		g.answers(w)
 		w.Header().Set("Content-Type", "application/x-git-receive-pack-result")
 		_, _ = w.Write(p.report(why))
@@ -228,61 +237,76 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 	g.forward(w, r, l, q, in)
 }
 
-// forward passes a request on, and the answer back, for as long as the agent has access. in is where the request comes from.
+// forward passes a request on, and the answer back. in is where the request comes from.
 func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease, q forge.GitRequest, in *input) {
-	ctx, cancel := context.WithDeadlineCause(r.Context(), l.Until, agents.ErrToken)
+	answering := false
+	err := g.watched(r.Context(), l, in, func(ctx context.Context) error {
+		answer, err := g.agents.Forward(ctx, l, q)
+		if err != nil {
+			return err
+		}
+		defer answer.Body.Close()
+		answering = true
+		g.answers(w)
+		w.Header().Set("Content-Type", answer.ContentType)
+		control := http.NewResponseController(w)
+		buffer := make([]byte, 32<<10)
+		for {
+			n, err := answer.Body.Read(buffer)
+			if n > 0 {
+				g.answers(w)
+				if _, err := w.Write(buffer[:n]); err != nil {
+					return nil // the client has gone
+				}
+				_ = control.Flush() // progress, and signs of life
+			}
+			if errors.Is(err, io.EOF) {
+				return nil
+			} else if err != nil {
+				return err
+			}
+		}
+	})
+	if err != nil && answering {
+		g.log.WarnContext(r.Context(), "git answer ended early", "id", w.Header().Get(api.RequestID), "error", err)
+		panic(http.ErrAbortHandler) // so that the client notices too
+	} else if err != nil {
+		g.fail(w, r, err)
+	}
+}
+
+// watched does a part of a transfer for as long as the agent has access. If that ends, so does the part, and the reason
+// comes back.
+func (g *gateway) watched(ctx context.Context, l agents.Lease, in *input, do func(ctx context.Context) error) error {
+	ctx, cancel := context.WithDeadlineCause(ctx, l.Until, agents.ErrToken)
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
-	finished, watched := make(chan struct{}), make(chan struct{})
+	finished, watching := make(chan struct{}), make(chan struct{})
 	go func() {
-		defer close(watched)
+		defer close(watching)
 		if err := g.watch(ctx, l, finished); err != nil {
 			stop(err)
 			in.end()
 		}
 	}()
-	defer func() { close(finished); stop(nil); <-watched }()
-	ended := func(err error) error { // why the transfer ended early
-		// When a client stops sending, net/http also cancels the request's context.
-		cause := context.Cause(ctx)
-		if over(l) {
-			cause = agents.ErrToken
-		}
-		if cause != nil && !errors.Is(cause, context.Canceled) {
-			g.log.InfoContext(r.Context(), "transfer ended", "id", w.Header().Get(api.RequestID), "agent", l.Agent.ID, "repository", l.Repository.ID, "reason", cause)
-			return cause
-		} else if stopped := in.failed.Load(); stopped != nil {
-			return fmt.Errorf("%w: %w", errStopped, *stopped)
-		}
-		return err
-	}
+	defer func() { close(finished); stop(nil); <-watching }()
 
-	answer, err := g.agents.Forward(ctx, l, q)
-	if err != nil {
-		g.fail(w, r, ended(err))
-		return
+	err := do(ctx)
+	if err == nil {
+		return nil
 	}
-	defer answer.Body.Close()
-	g.answers(w)
-	w.Header().Set("Content-Type", answer.ContentType)
-	control := http.NewResponseController(w)
-	buffer := make([]byte, 32<<10)
-	for {
-		n, err := answer.Body.Read(buffer)
-		if n > 0 {
-			g.answers(w)
-			if _, err := w.Write(buffer[:n]); err != nil {
-				return
-			}
-			_ = control.Flush() // progress, and signs of life
-		}
-		if errors.Is(err, io.EOF) {
-			return
-		} else if err != nil {
-			g.log.WarnContext(r.Context(), "git answer ended early", "id", w.Header().Get(api.RequestID), "error", ended(err))
-			panic(http.ErrAbortHandler) // so that the client notices too
-		}
+	cause := context.Cause(ctx)
+	if over(l) {
+		cause = agents.ErrToken
 	}
+	// When a client stops sending, net/http also cancels the request's context.
+	if cause != nil && !errors.Is(cause, context.Canceled) {
+		g.log.InfoContext(ctx, "transfer ended", "id", in.id, "agent", l.Agent.ID, "repository", l.Repository.ID, "reason", cause)
+		return cause
+	} else if stopped := in.failed.Load(); stopped != nil {
+		return fmt.Errorf("%w: %w", errStopped, *stopped)
+	}
+	return err
 }
 
 // watch returns why a transfer has to end, or nil once it has finished. If the forge or the database doesn't answer, it
@@ -317,6 +341,7 @@ func (g *gateway) watch(ctx context.Context, l agents.Lease, finished <-chan str
 
 // input is what a client sends. It may take as long as something comes, but not longer than the lease.
 type input struct {
+	id      string // of the request
 	control *http.ResponseController
 	idle    time.Duration
 	until   time.Time
@@ -326,7 +351,7 @@ type input struct {
 }
 
 func (g *gateway) input(w http.ResponseWriter, r *http.Request, l agents.Lease, most int64) *input {
-	return &input{control: http.NewResponseController(w), idle: g.limits.Idle, until: l.Until, body: http.MaxBytesReader(w, r.Body, most)}
+	return &input{id: w.Header().Get(api.RequestID), control: http.NewResponseController(w), idle: g.limits.Idle, until: l.Until, body: http.MaxBytesReader(w, r.Body, most)}
 }
 
 func (i *input) Read(b []byte) (int, error) {
