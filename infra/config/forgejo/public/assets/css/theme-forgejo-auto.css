@@ -29,6 +29,10 @@
     --color-primary-alpha-50: #0a6cae80; --color-primary-alpha-60: #0a6cae99; --color-primary-alpha-70: #0a6caeb3; --color-primary-alpha-80: #0a6caecc;
     --color-primary-alpha-90: #0a6caee1;
     --color-diff-added-word-bg: #b6f0c6; --color-diff-removed-word-bg: #ffd2ce;
+    --color-thin-red: #b3261e; --color-thin-orange: #9a4a06; --color-thin-green: #1b6e3a; --color-thin-purple: #7527c4; --text-yellow: #7a5a00;
+    --color-success-bg: #ecf6ef; --color-success-border: #a9d3b8; --color-success-text: #1d5a35;
+    --color-warning-bg: #fbf5e3; --color-warning-border: #dcc88c; --color-warning-text: #6b5210;
+    --color-error-bg: #fbeceb; --color-error-border: #e5aaa4; --color-error-text: #8f1d16; --color-error-bg-hover: #f7dcd9; --color-error-bg-active: #f3cbc7;
   }
 }
 @media (prefers-color-scheme: dark) {
@@ -48,6 +52,10 @@
     --color-expand-button: #2b2f35;
     --color-diff-added-row-bg: #0f2419; --color-diff-added-row-border: #1c4630; --color-diff-added-word-bg: #1c4a32;
     --color-diff-removed-row-bg: #2b1518; --color-diff-removed-row-border: #55262b; --color-diff-removed-word-bg: #5a272d;
+    --color-thin-red: #ff9d94; --color-thin-orange: #f5a45d; --color-thin-green: #5fd08a; --color-thin-purple: #c39bff; --text-yellow: #e0b34a;
+    --color-success-bg: #101f17; --color-success-border: #2b5a40; --color-success-text: #b4e6c6;
+    --color-warning-bg: #211b0e; --color-warning-border: #5f4c1c; --color-warning-text: #ecd9a0;
+    --color-error-bg: #271412; --color-error-border: #6b2f29; --color-error-text: #ffb4ab; --color-error-bg-hover: #371b18; --color-error-bg-active: #47221e;
   }
 }
 :root {
@@ -88,6 +96,9 @@
   --color-active: color-mix(in srgb, var(--ink) 11%, transparent);
   --color-label-bg: color-mix(in srgb, var(--ink) 11%, transparent);
   --color-label-text: var(--ink);
+  --color-info-bg: var(--raised);
+  --color-info-border: var(--edge);
+  --color-info-text: var(--ink);
 }
 body { letter-spacing: -.005em; }
 h1, h2, h3, h4, .ui.header, .issue-title-header h1 { letter-spacing: -.025em; }
@@ -108,6 +119,14 @@ a:hover, a.muted:hover { color: var(--light); }
 #navbar .navbar-left > a.item:not(#navbar-logo):hover, #navbar .navbar-left > a.item.active { background: none; color: var(--ink); }
 #navbar .navbar-right > a.item[href$="/user/login"] { border: 1px solid var(--edge); border-radius: 99px; background: none; }
 #navbar .navbar-left > a.item.active { box-shadow: 0 2px 0 -.5px var(--light); border-radius: 0; }
+
+.text.yellow { color: var(--text-yellow) !important; }
+.repository .diff-detail-box .diff-detail-stats strong:nth-of-type(1) { color: var(--text-yellow); }
+.repository .diff-detail-box .diff-detail-stats strong:nth-of-type(2) { color: var(--color-thin-green); }
+.repository .diff-detail-box .diff-detail-stats strong:nth-of-type(3) { color: var(--color-thin-red); }
+
+/* Two commits that are compared are not active, only named. */
+.primary.sha.label, a.primary.sha.label:hover { background: var(--color-label-bg) !important; color: var(--ink) !important; }
 
 /* Buttons are pills with an edge. The main one is ink. */
 .ui.button, .ui.basic.button, .button, .ui.labeled.button > .button, .ui.labeled.button > .label { border-radius: 99px; }
