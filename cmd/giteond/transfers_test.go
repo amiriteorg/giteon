@@ -4,8 +4,10 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -274,7 +276,7 @@ func TestTransferEndsWithAccess(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorking(t)
-			handler := w.gateway(gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9})
+			handler := w.gateway(gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9, Turns: 9})
 			stands := make(chan struct{}, 9)
 			begin := func(part string, done chan<- outcome) *io.PipeWriter {
 				r, in := io.Pipe()
@@ -354,14 +356,14 @@ func TestTransferLimits(t *testing.T) {
 	w := newWorking(t)
 	all := w.list + w.pack
 	want := "0032want " + w.head + "\n00000009done\n"
-	usual := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)), Pushed: int64(len(all)), Most: 9}
+	usual := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)), Pushed: int64(len(all)), Most: 9, Turns: 9}
 	for name, tc := range map[string]struct {
 		path, body string
 		less       gateway.Limits
 		answer     string
 	}{
-		"push":  {push, all, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: int64(len(all)) - 1, Most: 9}, "ok refs/heads/agents/worker/new"},
-		"fetch": {fetch, want, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)) - 1, Pushed: 1 << 20, Most: 9}, "PACK"},
+		"push":  {push, all, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: int64(len(all)) - 1, Most: 9, Turns: 9}, "ok refs/heads/agents/worker/new"},
+		"fetch": {fetch, want, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)) - 1, Pushed: 1 << 20, Most: 9, Turns: 9}, "PACK"},
 	} {
 		before := w.refs(t, w.bare)
 		for _, length := range []int64{int64(len(tc.body)), -1} { // the client may say it before
@@ -466,7 +468,7 @@ func TestTransfersAtOnce(t *testing.T) {
 	w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+second, in(time.Hour), 200, apitest.Access)
 	other, _ := w.lease(t, secondKey, 2)
 
-	handler, stands := w.gateway(gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 2}), make(chan struct{}, 2)
+	handler, stands := w.gateway(gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 2, Turns: 9}), make(chan struct{}, 2)
 	address, held := hurried(t, handler), hurried(t, noticing(handler, 20, stands))
 	list := func(repository int, token string) int {
 		t.Helper()
@@ -516,6 +518,169 @@ func TestTransfersAtOnce(t *testing.T) {
 			t.Errorf("push %d after the others have ended = %+v", n, got)
 		}
 	}
+}
+
+// Somebody starts all their agents in the same moment. Git gives up when it is refused, so they wait in line.
+func TestTransfersWaitInLine(t *testing.T) {
+	w := newWorking(t)
+	usual := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 2, Line: 3, Wait: time.Minute, Turns: 9}
+	// hold begins two pushes that don't end by themselves.
+	hold := func(t *testing.T, handler http.Handler) (finish func()) {
+		const n = 2
+		stands := make(chan struct{}, n)
+		held, done, ends := hurried(t, noticing(handler, 20, stands)), make(chan outcome, n), []*io.PipeWriter{}
+		for range n {
+			r, in := io.Pipe()
+			ends = append(ends, in)
+			t.Cleanup(func() { _ = in.Close() })
+			go func() { done <- send(t, "POST", held+push, w.token, -1, r) }()
+			go func() { _, _ = io.WriteString(in, w.list[:20]) }()
+		}
+		allStand(t, n, stands)
+		return func() {
+			for _, in := range ends {
+				_ = in.Close()
+			}
+			for range n {
+				await(t, done)
+			}
+		}
+	}
+	list := func(address string) chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			done <- send(t, "GET", address+"/git/1.git/info/refs?service=git-upload-pack", w.token, 0, nil)
+		}()
+		return done
+	}
+	still := func(t *testing.T, length time.Duration, all []chan outcome) {
+		t.Helper()
+		time.Sleep(length)
+		for _, one := range all {
+			if len(one) != 0 {
+				t.Errorf("one doesn't wait: %+v", <-one)
+			}
+		}
+	}
+
+	t.Run("they go on when others have ended", func(t *testing.T) {
+		handler := w.gateway(usual)
+		address, finish := hurried(t, handler), hold(t, handler)
+		waiting := []chan outcome{list(address), list(address), make(chan outcome, 1)}
+		go func() {
+			waiting[2] <- send(t, "POST", address+fetch, w.token, -1, strings.NewReader("0032want "+w.head+"\n00000009done\n"))
+		}()
+		still(t, 1500*time.Millisecond, waiting) // an ordinary request ends after a second
+		if got := <-list(address); got.status != 429 {
+			t.Errorf("one more than the line can take = %+v", got)
+		}
+		finish()
+		for _, one := range waiting {
+			if got := <-one; got.status != 200 {
+				t.Errorf("one that has waited = %+v", got)
+			}
+		}
+		if got := <-list(address); got.status != 200 {
+			t.Errorf("one afterwards = %+v", got)
+		}
+	})
+	t.Run("not for ever", func(t *testing.T) {
+		short := usual
+		short.Wait = 50 * time.Millisecond
+		handler := w.gateway(short)
+		address, finish := hurried(t, handler), hold(t, handler)
+		defer finish()
+		for range 5 { // each leaves the line again
+			if got := <-list(address); got.status != 429 {
+				t.Errorf("= %+v", got)
+			}
+		}
+	})
+	t.Run("their access ends", func(t *testing.T) {
+		handler := w.gateway(usual)
+		address, finish := hurried(t, handler), hold(t, handler)
+		waiting := []chan outcome{list(address), list(address), list(address)}
+		still(t, 100*time.Millisecond, waiting)
+		w.forge.set(func() { w.forge.members[1] = []int64{bob, alice} }) // Alice may only read now
+		finish()
+		for _, one := range waiting {
+			if got := <-one; got.status != 403 || !strings.Contains(got.answer, "may not write") {
+				t.Errorf("= %+v", got)
+			}
+		}
+		w.forge.set(func() { w.forge.members[1] = []int64{alice} })
+		// None of them has kept its place.
+		finish = hold(t, handler)
+		waiting = []chan outcome{list(address), list(address), list(address)}
+		still(t, 100*time.Millisecond, waiting)
+		finish()
+		for _, one := range waiting {
+			if got := <-one; got.status != 200 {
+				t.Errorf("after the access has come back = %+v", got)
+			}
+		}
+	})
+	t.Run("one that sends less than it says is refused, and its connection ends", func(t *testing.T) {
+		short := usual
+		short.Wait = 50 * time.Millisecond
+		handler := w.gateway(short)
+		address, finish := hurried(t, handler), hold(t, handler)
+		defer finish()
+		conn, err := net.Dial("tcp", strings.TrimPrefix(address, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		_, _ = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 100\r\n\r\n0", fetch, w.token)
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		if _, err := io.ReadAll(conn); err != nil {
+			t.Errorf("Giteon doesn't end the connection: %v", err)
+		}
+	})
+}
+
+// The forge works on some pushes at a time. The others have come already, and wait for their turn.
+func TestPushesTakeTurns(t *testing.T) {
+	w := newWorking(t)
+	other, _ := w.lease(t, w.key, 2)
+	began, may := filepath.Join(t.TempDir(), "began"), filepath.Join(t.TempDir(), "may")
+	hook := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nwhile [ ! -e '%s' ]; do sleep 0.05; done\n", began, may)
+	if err := os.WriteFile(filepath.Join(w.bare, "hooks", "pre-receive"), []byte(hook), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	limits := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9, Turns: 1, Turn: time.Minute}
+	begin := func(address, path, token, branch string) chan outcome {
+		done := make(chan outcome, 1)
+		go func() {
+			done <- send(t, "POST", address+path, token, -1, strings.NewReader(w.commands("refs/heads/agents/worker/"+branch)+w.pack))
+		}()
+		return done
+	}
+	const second = "/git/2.git/git-receive-pack"
+	good := func(name string, got outcome) {
+		t.Helper()
+		if got.status != 200 || !strings.Contains(got.answer, "ok refs/heads/agents/worker/") {
+			t.Errorf("%s = %+v", name, got)
+		}
+	}
+
+	address := w.limited(t, limits)
+	slow := begin(address, push, w.token, "slow")
+	waitFor(t, "the first push", func() bool { _, err := os.Stat(began); return err == nil })
+	quick := begin(address, second, other, "quick")
+	if got := <-begin(w.limited(t, limits), second, other, "elsewhere"); got.status != 200 {
+		t.Errorf("control: without the first one = %+v", got)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if len(slow) != 0 || len(quick) != 0 || strings.Contains(w.refs(t, w.other), "quick") {
+		t.Errorf("the second push doesn't wait: %d %d %s", len(slow), len(quick), w.refs(t, w.other))
+	}
+	if err := os.WriteFile(may, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	good("the first", await(t, slow))
+	good("the second", await(t, quick))
+	good("another one", await(t, begin(address, second, other, "last")))
 }
 
 // Somebody removes an agent at the moment when it is let in.

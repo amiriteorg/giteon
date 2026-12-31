@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -31,23 +32,34 @@ type Limits struct {
 	Wanted int64         // bytes that a client may send for a fetch
 	Pushed int64         // the same for a push
 	Most   int           // at the same time, for all agents of a person
+	Line   int           // so many others wait until one of them ends
+	Wait   time.Duration // but not longer than this
+	Turns  int           // so many pushes the forge works on at the same time, for all people
+	Turn   time.Duration // after this, the next one begins, even if the forge isn't done with this one
 }
 
-// Usual are the limits outside of tests.
-var Usual = Limits{Idle: time.Minute, Again: 10 * time.Second, Wanted: 16 << 20, Pushed: 1 << 30, Most: 20}
+// Usual are the limits outside of tests. The forge runs on the same machine, so it has as many processors.
+var Usual = Limits{Idle: time.Minute, Again: 10 * time.Second, Wanted: 16 << 20, Pushed: 1 << 30, Most: 20, Line: 200, Wait: 5 * time.Minute, Turns: max(2, runtime.NumCPU()), Turn: 10 * time.Second}
 
 type gateway struct {
 	agents *agents.Service
 	limits Limits
 	log    *slog.Logger
+	turns  *turns
 
-	mu      sync.Mutex
-	running map[int64]int // transfers of each person's agents
+	mu    sync.Mutex
+	crews map[int64]*crew // of each person
+}
+
+// crew is what the agents of one person do.
+type crew struct {
+	*turns
+	all int // transfers that wait or go on
 }
 
 // Handler serves /git/{number of the repository}.git.
 func Handler(service *agents.Service, limits Limits, log *slog.Logger) http.Handler {
-	g := &gateway{agents: service, limits: limits, log: log, running: map[int64]int{}}
+	g := &gateway{agents: service, limits: limits, log: log, turns: newTurns(limits.Turns, limits.Turn), crews: map[int64]*crew{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /git/{repository}/info/refs", g.refs)
 	mux.HandleFunc("POST /git/{repository}/git-upload-pack", g.fetch)
@@ -103,32 +115,58 @@ func (g *gateway) check(w http.ResponseWriter, r *http.Request) (l agents.Lease,
 	return l, true
 }
 
-// start checks a request and counts it, or answers it. The agents of one person can't fill the memory with transfers that
-// wait. Call end afterwards.
+// start checks a request and waits for a place, or answers it. The agents of one person can't fill the memory with their
+// transfers. But somebody can start many agents in one moment, and Git gives up when it is refused. So they stand in line.
+// Call end afterwards.
 func (g *gateway) start(w http.ResponseWriter, r *http.Request) (l agents.Lease, end func(), ok bool) {
 	if l, ok = g.check(w, r); !ok {
 		return l, nil, false
 	}
 	person := l.Agent.Owner
-	count := func(by int) bool {
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		now := g.running[person] + by
-		if now > g.limits.Most {
-			return false
-		}
-		if g.running[person] = now; now == 0 {
-			delete(g.running, person)
-		}
-		return true
+	g.mu.Lock()
+	in := g.crews[person]
+	if in == nil {
+		in = &crew{turns: newTurns(g.limits.Most, 0)}
+		g.crews[person] = in
 	}
-	if !count(1) {
-		// From version 2.54, Git tries again by itself. Without this, it does so at once, thousands of times a second.
-		w.Header().Set("Retry-After", "10")
-		g.refuse(w, http.StatusTooManyRequests, fmt.Sprintf("All agents of a person can have %d transfers at the same time. Try again later.", g.limits.Most))
+	full := in.all >= g.limits.Most+g.limits.Line
+	if !full {
+		in.all++
+	}
+	g.mu.Unlock()
+	if full {
+		g.refuseMore(w)
 		return l, nil, false
 	}
-	return l, func() { count(-1) }, true
+	leave := func() {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if in.all--; in.all == 0 {
+			delete(g.crews, person)
+		}
+	}
+	if !in.try() {
+		ctx, cancel := context.WithTimeout(r.Context(), g.limits.Wait)
+		err := in.take(ctx, person)
+		cancel()
+		if err != nil {
+			leave()
+			g.refuseMore(w)
+			return l, nil, false
+		}
+		if l, ok = g.check(w, r); !ok { // the access can have ended in the meantime
+			in.give()
+			leave()
+			return l, nil, false
+		}
+	}
+	return l, func() { in.give(); leave() }, true
+}
+
+func (g *gateway) refuseMore(w http.ResponseWriter) {
+	// With http.maxRetries, Git from version 2.54 on tries again. Without this, it does so at once, all of its times.
+	w.Header().Set("Retry-After", "10")
+	g.refuse(w, http.StatusTooManyRequests, fmt.Sprintf("All agents of a person can have %d transfers at the same time, and too many others wait already. Try again later.", g.limits.Most))
 }
 
 // over tells whether the time of a lease is over. Then that is the reason, whatever else has failed because of it.
@@ -244,6 +282,11 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease, q forge.GitRequest, in *input) {
 	answering, answered := false, false
 	err := g.watched(r.Context(), l, in, func(ctx context.Context) error {
+		if q.Path == "git-receive-pack" {
+			body := g.turns.hold(ctx, l.Agent.Owner, q.Body)
+			defer body.end()
+			q.Body = body
+		}
 		answer, err := g.agents.Forward(ctx, l, q)
 		if err != nil {
 			return err
