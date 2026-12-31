@@ -575,7 +575,8 @@ func (s *server) cutOff(t *testing.T, c *http.Client, address string) {
 
 func waitFor(t *testing.T, what string, done func() bool) {
 	t.Helper()
-	for range 3000 { // half a minute, because the race detector and a busy machine are slow
+	// The race detector and a busy machine are slow. But after nine seconds, Giteon may have tried again.
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); {
 		if done() {
 			return
 		}

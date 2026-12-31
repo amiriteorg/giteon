@@ -1,6 +1,6 @@
 # ADR 0007: How Giteon notices changes
 
-**2026-12-30. Proposed.** Work package GIT-021.
+**2026-12-31. Accepted for the lab.** Work package GIT-021.
 
 ## Decision
 Builds, agents and the website need to know when something changes in a repository. **A message from Forgejo is only a
@@ -27,7 +27,7 @@ comes with GIT-029, when Giteon has somebody to send messages to.
   of the repository can, by following it again.
 - **A long text doesn't stop Giteon.** Anybody who may read a public repository can open a pull request with a text as
   long as they like, and what the forge says about a fork also contains the original. Giteon needs none of these texts,
-  so it keeps 32 KiB of each while it reads. It gives up only after ten seconds.
+  so it keeps 32 KiB of each while it reads. For a repository, it gives up after 1 GiB or ten seconds.
 - **What still can't be read hides nothing else.** If a page of pull requests is too long even so, Giteon reads it again
   one by one and leaves out only the one that is too long. The API then says `late`, with the problem
   `pull_requests`, and Giteon tries again every hour. The same goes for a person's list of repositories, because

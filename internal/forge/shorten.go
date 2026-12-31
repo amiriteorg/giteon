@@ -16,7 +16,8 @@ type shortened struct {
 	leave   bool           // the rest of that string
 }
 
-// A path on Linux has at most 4,096 bytes, and JSON needs up to six for each.
+// Enough for every name that somebody can push: a path on Linux has at most 4,096 bytes, and JSON needs up to six for
+// each. Git can copy longer names from another server. Two of those can become the same here.
 const longest = 32 << 10
 
 func (s *shortened) Read(b []byte) (int, error) {

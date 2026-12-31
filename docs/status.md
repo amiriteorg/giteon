@@ -1,14 +1,15 @@
 # Status
 
-**2026-12-30.** The tests ran on one Mac, in the lab VM. The server playbook and the email alerts were also
+**2026-12-31.** The tests ran on one Mac, in the lab VM. The server playbook and the email alerts were also
 tried on a real Debian 13 server, first closed to the internet and then open. Nobody can register, and nothing
 is visible without signing in. Other agents reviewed the access, transport and backup code twice. The first
 review found 11 defects, the second 6 in the fixes. For the monitoring, and for backups that are interrupted,
 the reviews found 13 and 8, and one of the server playbook and the email alerts found 9. One of the copies off
 the server found 10. For the public edge, the first found 7, and a second one of the fixes found nothing that
 had to change in them. One of the limit on signing in found 5. Signing in to Giteon was reviewed until nothing was
-left to change: five rounds found 15, 6, 6, 2 and 0. All are fixed, except for what the ADRs list as limits and one
-sign-in that has to be repeated in a rare case. The last fixes to the other parts have tests but no further review.
+left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10, 7, 6, 5 and 3, and in the sixth
+round nothing that had to change. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
+repeated in a rare case. The last fixes to the other parts have tests but no further review.
 No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
 | Package | State | What proves it |
@@ -22,7 +23,7 @@ No person has reviewed anything yet, and the [docket](docket.md) requires that f
 | GIT-013 Backup and restore | Works, runs daily on a server, with a copy that the server can't delete | `TestBackupAndRestore`, `TestOffsiteCopy`, `TestBackupNeedsStoppedWriters`, `TestInterruptedBackup` |
 | GIT-014 Monitoring | Works, alerts arrive by email, **no check from outside yet** | `TestMonitoring`, `TestAlertsArrive`, `TestProbe`, `make monitoring` for the thresholds and `make worker` for the emails. [ADR 0005](adr/0005-monitoring.md), [runbook](runbooks/alerts.md) |
 | GIT-020 Signing in, API | Done in the lab | `TestSignInToGiteon`, `TestSignOutEverybody`, `TestGiteonsAccountIsOrdinary`, `TestRegistration`, and `cmd/giteond`: `TestAPIContract`, `TestAccessFollowsTheForge`, `TestSignInRefuses`, `TestTokensStayInside`, `TestDatabaseIsNotEnough`, `TestRefresh`, `TestSlowForge`, `TestWithdrawnConsent`, `TestNarrowConsent`, `TestSignOut`. [ADR 0006](adr/0006-sign-in.md) |
-| GIT-021 Noticing changes | In progress | `TestChanges`, `TestRegistration`, and `cmd/giteond`: `TestMessages`, `TestPullRequests`, `TestPullRequestsInThePast`, `TestEmptyRepository`, `TestForgeOutage`, `TestSlowLook`, `TestLookThatNeverEnds`, `TestTooManyRefs`, `TestLostCursor`, `TestFollowAgain`, `TestWhoMayFollow`. [ADR 0007](adr/0007-changes.md) |
+| GIT-021 Noticing changes | Done in the lab | `TestChanges`, `TestRegistration`, `TestSignOutEverybody`, `cmd/giteond/changes_test.go`, above all `TestMessages`, `TestForgeOutage`, `TestFollowAgain`, `TestLostCursor`, `TestWhoMayFollow`, `TestLookThatNeverEnds` and `TestLongTexts`, and `internal/forge`: `TestLargeAnswers`, `TestShortened`. [ADR 0007](adr/0007-changes.md) |
 | GIT-015, 022 and later | Not started | |
 
 The contract's own README still says "proposed", because changing it would change the approved digest.
@@ -31,9 +32,9 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 30 tests passed in 1160 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Lab suite, `make lab-test` | All 31 tests passed in 1215 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
 | Backup of a nearly empty lab | Writes blocked for 14 s |
-| Restore of it | 18 s. All 131 tables, every ref and every file identical |
+| Restore of it | 19 s. All 135 tables, every ref and every file identical |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |
 | Chrome 159 | 7 of 7 requests over HTTP/3 when told to require it. In ordinary visits it often chose HTTP/2 |
 
