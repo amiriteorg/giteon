@@ -112,6 +112,86 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// Lines don't say all that a change does.
+func TestModes(t *testing.T) {
+	r := newRepository(t, map[string]string{"file": "x\n", "run": "x\n", "stop": "x\n", "both": "x\n", "picture": "\x00\x01", "end": "x\n", "to link": lines(20, nil)})
+	in := func(name string) string { return filepath.Join(r.dir, name) }
+	link := func(to, name string) {
+		_ = os.Remove(in(name))
+		if err := os.Symlink(to, in(name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode := func(name string, mode os.FileMode) {
+		if err := os.Chmod(in(name), mode); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mode("stop", 0o700)
+	link("file", "link")
+	r.must("add", "-A")
+	r.must("commit", "-q", "--amend", "--no-edit")
+	r.must("tag", "-f", "first")
+
+	r.must("switch", "-q", "-c", "work", "first")
+	r.write(map[string]string{"both": "y\n", "program": "x\n", "new picture": "\x00\x02", "end": "x"})
+	mode("run", 0o700)
+	mode("both", 0o700)
+	mode("stop", 0o600)
+	mode("program", 0o700)
+	link("run", "link")
+	link("/etc/passwd", "to link")
+	if err := os.WriteFile(in("empty"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.must("add", "-A")
+	r.must("update-index", "--add", "--cacheinfo", "160000,"+strings.TrimSpace(r.must("rev-parse", "first"))+",module")
+	r.must("commit", "-q", "-m", "work")
+	diff := r.must("diff", "-M", "first", "work")
+	var got []string
+	for _, f := range Read(diff) {
+		got = append(got, fmt.Sprintf("%s: %s %q to %q, %d parts, unseen %v", f.Name, f.Kind, f.Was, f.Mode, len(f.Parts), f.Unseen))
+	}
+	want := []string{
+		`both: changed "100644" to "100755", 1 parts, unseen false`,
+		`empty: new "" to "100644", 0 parts, unseen false`,
+		`end: changed "100644" to "100644", 1 parts, unseen false`,
+		`link: changed "120000" to "120000", 1 parts, unseen false`,
+		`module: new "" to "160000", 1 parts, unseen false`,
+		`new picture: new "" to "100644", 0 parts, unseen true`,
+		`program: new "" to "100755", 1 parts, unseen false`,
+		`run: changed "100644" to "100755", 0 parts, unseen false`,
+		`stop: changed "100755" to "100644", 0 parts, unseen false`,
+		`to link: deleted "100644" to "", 1 parts, unseen false`,
+		`to link: new "" to "120000", 1 parts, unseen false`,
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("got\n%s\nwant\n%s\nof\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"), diff)
+	}
+
+	other := r.branch("other", map[string]string{"to link": lines(20, map[int]string{3: "x\n"}), "end": "x\ny\n"})
+	rows := Together([][]File{Read(diff), other, Read(diff)})
+	if len(rows) != len(want) {
+		t.Errorf("%d rows for %d entries", len(rows), len(want))
+	}
+	for _, row := range rows {
+		if row.Files[0] == nil || row.Files[2] == nil {
+			t.Errorf("%s is missing", row.Name)
+		} else if same := row.Files[1] == nil && row.Name != "new picture"; row.Same != same {
+			t.Errorf("%s: same is %v", row.Name, row.Same)
+		} else if meet := row.Files[1] != nil || row.Name == "new picture"; row.Meet != meet {
+			t.Errorf("%s: meet is %v", row.Name, row.Meet)
+		}
+	}
+}
+
+func TestNothingIsLeftOut(t *testing.T) {
+	files := Read("diff --git a/one b/two\nsimilarity index 100%\nsomething new\ndiff --git a/x b/x\nindex 1234567..89abcde 100644\n")
+	if len(files) != 2 || files[0].Name != "a/one b/two" || files[1].Name != "x" || !files[1].Unseen {
+		t.Errorf("got %+v", files)
+	}
+}
+
 // Whatever Git can't merge, Together has to say. Git decides here with real merges.
 func TestMeetLikeGit(t *testing.T) {
 	random := rand.New(rand.NewPCG(1, 2))

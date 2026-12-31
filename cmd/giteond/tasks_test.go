@@ -718,6 +718,52 @@ func TestComparing(t *testing.T) {
 	}
 }
 
+// What the lines of a diff don't say has to be there in words.
+func TestMoreThanLines(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	const one = "diff --git a/plain%d b/plain%d\nindex 1234567..89abcde 100644\n--- a/plain%d\n+++ b/plain%d\n@@ -1 +1 @@\n-a\n+b\n"
+	var plain strings.Builder
+	for i := range 4 {
+		plain.WriteString(strings.ReplaceAll(one, "%d", strconv.Itoa(i)))
+	}
+	for _, c := range []struct{ diff, says string }{
+		{"diff --git a/x b/x\nold mode 100644\nnew mode 100755\n", "lets it run as a program Its text stays the same."},
+		{"diff --git a/x b/x\nold mode 100755\nnew mode 100644\n", "stops it from running as a program Its text stays the same."},
+		{"diff --git a/x b/y\nold mode 100644\nnew mode 100755\nsimilarity index 100%\nrename from x\nrename to y\n", "calls it y and lets it run as a program"},
+		{"diff --git a/x b/x\nnew file mode 100755\nindex 0000000..e69de29\n", "makes this program It is empty."},
+		{"diff --git a/x b/x\nnew file mode 120000\nindex 0000000..3594e94\n--- /dev/null\n+++ b/x\n@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n",
+			"makes this link to another place Line 1 +/etc/passwd"},
+		{"diff --git a/x b/x\nold mode 100644\nnew mode 100755\nindex 587be6b..b77b4eb\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-x\n+x\n\\ No newline at end of file\n",
+			"lets it run as a program Line 1 −x +x (no newline at the end)"},
+		{"diff --git a/x b/x\nindex f8dc9f2..e0e6347 120000\n--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n", "changes where this link leads Line 1 −a +b"},
+		{"diff --git a/x b/x\nindex bdc955b..8835708 100644\nBinary files a/x and b/x differ\n", "Git doesn't show what is in it"},
+	} {
+		w.change(func(now *content) { now.diffs[name("a1")] = plain.String() + c.diff })
+		_, text := w.request(t, w.alice, "GET", page7)
+		var open []string
+		for _, one := range regexp.MustCompile(`(?s)<details open>.*?</details>`).FindAllString(text, -1) {
+			open = append(open, plainText(one))
+		}
+		if len(open) != 1 || !strings.Contains(open[0], c.says) {
+			t.Errorf("open is %q, want one with %q", open, c.says)
+		}
+	}
+	// Control: nothing is open if there is nothing that somebody could miss.
+	w.change(func(now *content) { now.diffs[name("a1")] = plain.String() })
+	if _, text := w.request(t, w.alice, "GET", page7); strings.Contains(text, "<details open>") || !strings.Contains(text, "plain3") {
+		t.Errorf("without anything special: %s", plainText(text))
+	}
+	// The end of a long diff is missing, and with it a part of the last file.
+	w.change(func(now *content) {
+		now.diffs[name("a1")] = plain.String() + "diff --git a/long b/long\nnew file mode 100644\n--- /dev/null\n+++ b/long\n@@ -0,0 +1,9999 @@\n" + strings.Repeat("+x\n", 9999)
+	})
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "plain3") || strings.Contains(text, "+x") || !strings.Contains(text, "Only the beginning of A is here") {
+		t.Errorf("a long one: %.2000s", text)
+	}
+}
+
 // The page of a repository leads to its issues, and a link to a task still works after signing in.
 func TestWaysToATask(t *testing.T) {
 	w := newWork(t)

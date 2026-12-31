@@ -30,8 +30,9 @@ Proposals stand side by side for each file. Giteon marks the files where Git cou
 neighbouring lines, or do things that exclude each other. Those come first. It finds that from the two changes alone, so the forge doesn't have to try each pair. A test
 compares it with what Git does in 40 random merges.
 
-The page shows characters that can turn the order of a line around, or that nobody sees. A change may have 128 KiB and 3000 lines. Whoever wants to
-merge a longer one does that in the forge, because nobody has seen all of it here.
+The page shows characters that can turn the order of a line around, or that nobody sees. It says in words what isn't in the lines: that a
+file can now run as a program, that it is a link to another place, or that Git doesn't show what is in it. A change may have 128 KiB and 3000
+lines. Whoever wants to merge a longer one does that in the forge, because nobody has seen all of it here.
 
 ## What is missing of the package
 

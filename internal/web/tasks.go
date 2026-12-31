@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -67,6 +68,9 @@ type side struct {
 	Of             []*proposal // more than one if they do the same
 	Kind           compare.Kind
 	Name           string // if that is another one now
+	What           string // what it is, if it is new or gone
+	Mode           string // what else becomes of it
+	Unseen         bool
 	Added, Removed int
 	Parts          []piece
 }
@@ -212,6 +216,9 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 		one.Moved = look.Base.ID != look.Begins
 		one.Mergeable = one.Open() && p.Permissions.Push && look.Fits && !look.Draft && !look.Cut && !one.Newer
 		one.files = compare.Read(look.Diff)
+		if n := len(one.files); look.Cut && n > 1 {
+			one.files = one.files[:n-1] // part of it is missing, so nobody can say anything about it
+		}
 	})
 	p.compare()
 	return nil
@@ -246,7 +253,7 @@ func (p *taskPage) compare() {
 	}
 	rows := compare.Together(changes)
 	for _, row := range rows {
-		f := changed{Same: row.Same, Meet: row.Meet, Open: row.Meet || len(rows) <= 3}
+		f := changed{Same: row.Same, Meet: row.Meet, Open: row.Meet || len(rows) <= 3 || slices.ContainsFunc(row.Files, special)}
 		f.Name, _ = visible(row.Name)
 		for i, one := range row.Files {
 			if one == nil {
@@ -268,8 +275,35 @@ func most(counted map[string]int) (n int) {
 	return n
 }
 
+// special is for what the lines of a file don't say, and what somebody could miss.
+func special(f *compare.File) bool {
+	return f != nil && (f.Unseen || f.Mode == compare.Link || f.Mode != "" && f.Mode != cmp.Or(f.Was, compare.Plain))
+}
+
 func describe(of *proposal, f *compare.File) side {
-	one := side{Of: []*proposal{of}, Kind: f.Kind, Added: f.Added, Removed: f.Removed}
+	one := side{Of: []*proposal{of}, Kind: f.Kind, What: "file", Unseen: f.Unseen, Added: f.Added, Removed: f.Removed}
+	switch cmp.Or(f.Mode, f.Was) {
+	case compare.Program:
+		one.What = "program"
+	case compare.Link:
+		one.What = "link to another place"
+	case compare.Module:
+		one.What = "link to a commit in another repository"
+	}
+	switch {
+	case f.Kind == compare.New || f.Kind == compare.Gone:
+	case f.Mode == compare.Link:
+		one.Mode = "changes where this link leads"
+	case f.Mode == compare.Module:
+		one.Mode = "takes another commit of that repository"
+	case f.Mode == f.Was:
+	case f.Mode == compare.Program:
+		one.Mode = "lets it run as a program"
+	case f.Mode == compare.Plain:
+		one.Mode = "stops it from running as a program"
+	default:
+		one.Mode, _ = visible(fmt.Sprintf("changes its mode from %s to %s", f.Was, f.Mode))
+	}
 	if f.Before != "" && f.Name != f.Before {
 		one.Name, _ = visible(f.Name)
 	}
@@ -301,6 +335,9 @@ func describe(of *proposal, f *compare.File) side {
 			text.WriteString(sign + shown)
 			if strings.HasSuffix(line.Text, "\r") {
 				text.WriteString("␍")
+			}
+			if line.Unended && cmp.Or(f.Mode, f.Was) != compare.Link { // a link never has one
+				text.WriteString(" (no newline at the end)")
 			}
 			text.WriteString("\n")
 		}
