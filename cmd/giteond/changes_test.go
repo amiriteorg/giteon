@@ -1118,8 +1118,20 @@ func TestFollowAgain(t *testing.T) {
 	leave()
 	<-gone
 	close(end)
-	waitFor(t, "the end of the change", func() bool { return hooks() == 1 && newest() != old })
+	waitFor(t, "the new hook alone", func() bool { // both at the same moment, because for a while there are two
+		return s.forge.get(func() int {
+			ours := s.forge.content[1].ours()
+			if len(ours) == 1 {
+				return ours[0]["id"].(int)
+			}
+			return old
+		}) != old
+	})
 	s.tell(t, 1, "")
+	waitFor(t, "the end of the change", func() bool { // then the next one can begin
+		res, _ := s.request(t, c, "PUT", path)
+		return res.StatusCode == 200
+	})
 
 	// The forge refuses the new hook. The old one stays.
 	s.forge.set(func() { s.forge.refuse = func(call string) bool { return call == makeHook } })
