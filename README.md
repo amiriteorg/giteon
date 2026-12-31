@@ -16,7 +16,7 @@ pushes to branches of its own. There is no command line, CI runner or federation
 
 ## Run the lab
 
-You need Docker with Compose, OpenSSL and Go 1.27. On a Mac, this makes a separate VM and leaves your
+You need Docker with Compose, OpenSSL, jq and Go 1.27. On a Mac, this makes a separate VM and leaves your
 Docker setup alone:
 
 ```sh

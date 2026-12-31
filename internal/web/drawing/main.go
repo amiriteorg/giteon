@@ -186,7 +186,7 @@ func dot(b *strings.Builder, c *commit, scale float64) {
 var number = regexp.MustCompile(` \(GIT-\d+(, GIT-\d+)*\)$`)
 
 func list(b *strings.Builder, pulls []*pull) {
-	b.WriteString("<ol class=\"pulls\">\n")
+	b.WriteString("<ol class=\"pulls\" aria-live=\"polite\">\n")
 	for _, p := range slices.Backward(pulls) {
 		class := ""
 		if p == pulls[len(pulls)-1] { // without a script, only the last one shows

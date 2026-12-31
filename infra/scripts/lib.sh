@@ -82,10 +82,10 @@ compose() {
   # And for the forge, whose bar links to Giteon.
   local link=$GITEON_FORGE_TEMPLATES_DIR/extra_links.tmpl
   if [ "$(cat "$link" 2>/dev/null)" != "$(forge_link)" ]; then
-    { mkdir -p "$GITEON_FORGE_TEMPLATES_DIR" && forge_link >"$link.new" && chmod 755 "$GITEON_FORGE_TEMPLATES_DIR" &&
-      chmod 644 "$link.new" && mv -f "$link.new" "$link"; } || die "could not write $link"
+    { mkdir -p "$GITEON_FORGE_TEMPLATES_DIR" && forge_link >"$link.$$" && chmod 755 "$GITEON_FORGE_TEMPLATES_DIR" &&
+      chmod 644 "$link.$$" && mv -f "$link.$$" "$link"; } 2>/dev/null || say "warning: could not write $link"
   fi
-  FORGE_LOOK_SHA256=$(find "$ROOT/infra/config/forgejo" "$ROOT/assets/fonts" "$link" -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat | sha256 | cut -d' ' -f1)
+  FORGE_LOOK_SHA256=$({ find "$ROOT/infra/config/forgejo" "$ROOT/assets/fonts" -type f | LC_ALL=C sort | tr '\n' '\0' | xargs -0 cat && forge_link; } | sha256 | cut -d' ' -f1)
   export FORGE_LOOK_SHA256
   if docker compose version >/dev/null 2>&1; then
     docker compose "${files[@]}" "$@"

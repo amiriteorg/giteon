@@ -1,4 +1,4 @@
-// Everything works without this. It only makes some things quicker.
+// Everything can be read and done without this. It only makes some things quicker.
 const all = (selector, root = document) => [...root.querySelectorAll(selector)];
 
 for (const button of all("[data-copy]")) {

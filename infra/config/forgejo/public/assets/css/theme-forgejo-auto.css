@@ -28,6 +28,7 @@
     --color-primary-alpha-10: #0a6cae19; --color-primary-alpha-20: #0a6cae33; --color-primary-alpha-30: #0a6cae4b; --color-primary-alpha-40: #0a6cae66;
     --color-primary-alpha-50: #0a6cae80; --color-primary-alpha-60: #0a6cae99; --color-primary-alpha-70: #0a6caeb3; --color-primary-alpha-80: #0a6caecc;
     --color-primary-alpha-90: #0a6caee1;
+    --color-diff-added-word-bg: #b6f0c6; --color-diff-removed-word-bg: #ffd2ce;
   }
 }
 @media (prefers-color-scheme: dark) {
@@ -138,9 +139,9 @@ a:hover, a.muted:hover { color: var(--light); }
 .user.signin .ui.container.fluid:last-child a { color: var(--quiet); text-decoration: underline 1px var(--edge); text-underline-offset: .2em; }
 
 /* Code: cool and few colours, so that green and red in a change stay clear. */
-:root { --code-word: #0a5c96; --code-text: #2d6a3e; --code-number: #8a5100; --code-name: #5b4bb0; --code-quiet: #5f6871; }
+:root { --code-word: #0a5c96; --code-text: #2d6a3e; --code-number: #8a5100; --code-name: #5b4bb0; --code-quiet: #545d66; }
 @media (prefers-color-scheme: dark) {
-  :root { --code-word: #8fc9ee; --code-text: #a9d6b4; --code-number: #e6bf8f; --code-name: #c3bbf5; --code-quiet: #8a929b; }
+  :root { --code-word: #8fc9ee; --code-text: #a9d6b4; --code-number: #e6bf8f; --code-name: #c3bbf5; --code-quiet: #aab1b9; }
 }
 .chroma :is(.n, .nx, .nn, .nv, .p, .o, .w, .ow, .vc, .vg, .vi, .na, .bp) { color: var(--ink); }
 .chroma :is(.k, .kc, .kd, .kn, .kp, .kr, .nt, .ow) { color: var(--code-word); }

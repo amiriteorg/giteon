@@ -419,20 +419,30 @@ func TestLook(t *testing.T) {
 	if !strings.Contains(login, "/assets/css/theme-forgejo-auto.css") {
 		t.Error("the sign-in page has another theme")
 	}
-	for from, to := range map[string]string{
-		"infra/config/forgejo/public/assets/css/theme-forgejo-auto.css": "/assets/css/theme-forgejo-auto.css",
-		"infra/config/forgejo/public/assets/img/logo.svg":               "/assets/img/logo.svg",
-		"infra/config/forgejo/public/assets/img/favicon.svg":            "/assets/img/favicon.svg",
-		"assets/fonts/host-grotesk.woff2":                               "/assets/fonts/host-grotesk.woff2",
-		"assets/fonts/geist-mono.woff2":                                 "/assets/fonts/geist-mono.woff2",
-	} {
-		want, err := os.ReadFile(filepath.Join(env.root, from))
+	served := 0
+	for from, to := range map[string]string{"infra/config/forgejo/public/assets/css": "css", "infra/config/forgejo/public/assets/img": "img", "assets/fonts": "fonts"} {
+		list, err := os.ReadDir(filepath.Join(env.root, from))
 		if err != nil {
 			t.Fatal(err)
 		}
-		if status, _, got := get(nobody, forge+to); status != http.StatusOK || got != string(want) {
-			t.Errorf("%s = %d with %d bytes, want %d", to, status, len(got), len(want))
+		for _, file := range list {
+			want, err := os.ReadFile(filepath.Join(env.root, from, file.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := "/assets/" + to + "/" + file.Name()
+			if status, _, got := get(nobody, forge+address); status != http.StatusOK || got != string(want) {
+				t.Errorf("%s = %d with %d bytes, want %d", address, status, len(got), len(want))
+			}
+			served++
 		}
+	}
+	if served < 9 {
+		t.Errorf("only %d files", served)
+	}
+	// Giteon's pages lead here, and must not lead back.
+	if status, _, _ := get(nobody, forge+"/user/login"); status != http.StatusOK {
+		t.Errorf("the sign-in page = %d", status)
 	}
 	// The theme builds on these two, which come with the forge.
 	for _, name := range []string{"light", "dark"} {
@@ -443,6 +453,9 @@ func TestLook(t *testing.T) {
 
 	alice := env.newUser(t, "alice")
 	c := env.webClient(t, alice)
+	if status, to, _ := get(c, forge+"/user/login"); status != http.StatusSeeOther || to != "/" {
+		t.Errorf("the sign-in page for somebody who is signed in = %d to %q", status, to)
+	}
 	if status, _, page := get(c, forge+"/"); status != http.StatusOK || !strings.Contains(page, `href="`+giteon+`/agents"`) || !strings.Contains(page, "theme-forgejo-auto.css") {
 		t.Errorf("after signing in, the forge's first page = %d %.500s", status, page)
 	}

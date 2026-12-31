@@ -49,8 +49,10 @@ time { white-space: nowrap; }
 .button:hover { background: var(--light); }
 .plain { border-color: var(--edge); background: none; color: var(--ink); font-weight: 450; }
 .plain:hover { border-color: var(--light); color: var(--light); }
+.danger { white-space: normal; }
 .danger:hover { border-color: var(--bad); color: var(--bad); }
 .button:focus-visible, button:focus-visible { border-radius: 99px; }
+button:disabled { border-color: var(--line); color: var(--track); cursor: default; }
 label { color: var(--quiet); }
 input, select {
   min-block-size: 2.75rem; max-inline-size: 100%; padding: .5rem .85rem; border: 1px solid var(--track); border-radius: .65rem;
@@ -65,15 +67,15 @@ select {
 }
 
 header { display: flex; align-items: center; gap: .5rem 2rem; min-block-size: 4.25rem; padding: .7rem var(--side); border-block-end: 1px solid var(--line); }
-.brand { display: flex; align-items: center; gap: .55rem; font-size: 1.35rem; font-weight: 600; letter-spacing: -.04em; text-decoration: none; }
+.brand { flex: none; display: flex; align-items: center; gap: .55rem; font-size: 1.35rem; font-weight: 600; letter-spacing: -.04em; text-decoration: none; }
 .mark path { fill: none; stroke: var(--ink); stroke-width: 5.4; stroke-linecap: round; stroke-linejoin: round; }
 .mark circle { fill: var(--light); }
-header nav { display: flex; gap: 1.6rem; margin-inline-end: auto; }
+header nav { flex: none; display: flex; gap: 1.6rem; margin-inline-end: auto; }
 header nav a { padding-block: .4rem; color: var(--quiet); font-weight: 500; text-decoration: none; transition: color .15s; }
 header nav a:hover, header nav [aria-current] { color: var(--ink); }
 header nav [aria-current] { box-shadow: 0 2px 0 -.5px var(--light); }
-header form { display: flex; align-items: center; gap: .9rem; }
-.person { color: var(--quiet); }
+header form { display: flex; align-items: center; gap: .9rem; min-inline-size: 0; }
+.person { min-inline-size: 0; overflow: hidden; color: var(--quiet); text-overflow: ellipsis; white-space: nowrap; }
 footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem 3rem; padding: 1.4rem var(--side) 2rem; border-block-start: 1px solid var(--line); color: var(--quiet); font-size: .95rem; }
 footer p:last-child { display: flex; gap: 1.5rem; }
 
@@ -109,7 +111,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .rows ~ .empty, .heading + .empty { border-block-start: 1px solid var(--line); }
 
 .problem { margin: 0 var(--side) 1.6rem; padding: .85rem 1.1rem; border: 1px solid var(--bad); border-radius: .65rem; color: var(--bad); }
-.key { display: grid; gap: 1rem; margin: 0 var(--side) 2rem; padding: 1.4rem 1.5rem 1.5rem; border: 1px solid var(--light); border-radius: .9rem; background: var(--raised); }
+.key { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin: 0 var(--side) 2rem; padding: 1.4rem 1.5rem 1.5rem; border: 1px solid var(--light); border-radius: .9rem; background: var(--raised); }
 .key p { color: var(--quiet); }
 .key h2 + p { margin-block-start: .4rem; }
 .copy { display: flex; flex-wrap: wrap; align-items: start; gap: .8rem; }
@@ -203,15 +205,12 @@ details p { flex: 1 1 18rem; }
 .try input { position: absolute; inset: 0; opacity: 0; min-block-size: 0; cursor: pointer; }
 .try label:has(:checked) { border-color: var(--light); color: var(--ink); }
 .try label:has(:focus-visible) { outline: 2px solid var(--light); outline-offset: 3px; }
-.answers { display: grid; min-block-size: 15.5rem; margin-inline: var(--side); padding: 1.35rem 1.5rem 1.5rem; border: 1px solid var(--line); border-radius: .9rem; background: var(--raised); }
-.answers > div { display: none; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 1.2rem 3rem; align-content: start; }
+.answers { display: grid; gap: 2rem; min-block-size: 15.5rem; margin-inline: var(--side); padding: 1.35rem 1.5rem 1.5rem; border: 1px solid var(--line); border-radius: .9rem; background: var(--raised); }
+.answers > div { display: grid; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 1.2rem 3rem; align-content: start; }
+@supports selector(:has(*)) { .answers > div { display: none; } } /* others show all of them, one below the other */
+@supports not selector(:has(*)) { .try fieldset { display: none; } .answers { margin-block-start: 1.9rem; } }
 .try:has([value="own"]:checked) .own, .try:has([value="main"]:checked) .main-branch, .try:has([value="other"]:checked) .other,
 .try:has([value="tag"]:checked) .tag, .try:has([value="ended"]:checked) .ended { display: grid; }
-@supports not selector(:has(a)) { /* then all of them, one below the other */
-  .try fieldset { display: none; }
-  .answers { gap: 2rem; margin-block-start: 1.9rem; }
-  .answers > div { display: grid; }
-}
 .answers pre { font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answers b { color: var(--bad); font-weight: 500; }
 .answers .own b { color: var(--light); }
@@ -290,6 +289,11 @@ tbody th { font-size: 1.125rem; font-weight: 500; letter-spacing: -.015em; }
 }
 @media (max-width: 30rem) {
   .opening p:last-child { align-items: start; flex-direction: column; }
+}
+@media (scripting: none) {
+  .pulls > li:not(.on) { display: grid; }
+  .pulls > li + li { border-block-start: 1px solid var(--line); }
+  .tracks [data-pull] { cursor: auto; }
 }
 @media (forced-colors: active) {
   .dot, .today li::before { forced-color-adjust: none; }

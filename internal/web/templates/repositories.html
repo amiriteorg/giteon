@@ -20,7 +20,7 @@
   </ul>
   <p class="none" hidden data-none>No repository here has that in its name or description.</p>
   {{- if .More}}
-  <p class="note">These are the {{len .Repositories}} that changed last. <a href="{{.Forge}}">See all of them</a></p>
+  <p class="note">These are the {{len .Repositories}} that changed last. <a href="{{.Forge}}user/login">See all of them</a></p>
   {{- end}}
   {{- else if not .Skipped}}
   <div class="empty">
@@ -29,6 +29,6 @@
   </div>
   {{- end}}
   {{- with .Skipped}}
-  <p class="note">{{if eq . 1}}One repository is{{else}}{{.}} repositories are{{end}} missing here, because the forge says too much about {{if eq . 1}}it{{else}}them{{end}}. <a href="{{$.Forge}}">See all of them</a></p>
+  <p class="note">{{if eq . 1}}One repository is{{else}}{{.}} repositories are{{end}} missing here, because the forge says too much about {{if eq . 1}}it{{else}}them{{end}}. <a href="{{$.Forge}}user/login">See all of them</a></p>
   {{- end}}
 {{end}}

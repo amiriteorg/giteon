@@ -2,6 +2,7 @@ package web
 
 import (
 	"io/fs"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,8 +24,8 @@ func pages(t *testing.T) map[string]string {
 	all := map[string]string{}
 	for name, c := range map[string]content{
 		"front":        {Front: "https://giteon.example"},
-		"repositories": {Title: "Repositories", Person: "maria", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
-		"none":         {Title: "Repositories", Person: "maria"},
+		"repositories": {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
+		"none":         {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
 		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
 			List: []agentView{{fixer, []place{in}}}, Others: []guest{{fixer, "jonas", in}}}},
 		"message": {Title: "No", Text: "No.", Link: "/", Action: "Back", RequestID: "1"},
@@ -40,15 +41,76 @@ func pages(t *testing.T) map[string]string {
 
 // Browsers leave out what the policy forbids and say nothing, so a page would only look wrong.
 func TestPagesKeepToThePolicy(t *testing.T) {
-	forbidden := regexp.MustCompile(`(?i)<style|\sstyle\s*=|\son[a-z]+\s*=|<script(?:\s[^>]*)?>[^<]|(?:src|srcset)="(?:https?:|data:|//)`)
-	for name, page := range pages(t) {
-		if found := forbidden.FindString(page); found != "" {
-			t.Errorf("%s has %q", name, found)
+	allowed := map[string]bool{} // what the policy allows from here
+	for _, directive := range strings.Split(ContentSecurityPolicy, "; ") {
+		if name, from, _ := strings.Cut(directive, " "); from == "'self'" {
+			allowed[name] = true
+		} else if from != "'none'" {
+			t.Errorf("the policy allows more than Giteon's own files: %s", directive)
 		}
 	}
-	for _, page := range []string{`<p style="color:red">`, `<a onclick="x()">`, `<script>x()</script>`, `<script defer>x()</script>`, `<img src="https://x.example/">`} { // control
-		if !forbidden.MatchString(page) {
-			t.Errorf("%s would not be noticed", page)
+	inline := regexp.MustCompile(`(?i)<style|\sstyle\s*=|\son[a-z]+\s*=|<script(?:\s[^>]*)?>[^<]`)
+	loads := map[string]*regexp.Regexp{
+		"script-src":  regexp.MustCompile(`<script[^>]*\ssrc="([^"]*)"`),
+		"style-src":   regexp.MustCompile(`<link rel="stylesheet" href="([^"]*)"`),
+		"font-src":    regexp.MustCompile(`<link rel="preload" href="([^"]*)" as="font"|url\("?([^")]*)"?\) format`),
+		"img-src":     regexp.MustCompile(`<link rel="icon" href="([^"]*)"|\ssrc(?:set)?="([^"]*\.(?:webp|png|svg)|data:[^"]*|https?:[^"]*)"|image: url\("?([^")]*)"?\)`),
+		"form-action": regexp.MustCompile(`<form[^>]*\saction="([^"]*)"`),
+	}
+	check := func(page string) (wrong []string, used map[string]bool) {
+		if found := inline.FindString(page); found != "" {
+			wrong = append(wrong, found)
+		}
+		used = map[string]bool{}
+		for directive, load := range loads {
+			for _, found := range load.FindAllStringSubmatch(page, -1) {
+				used[directive] = true
+				address := strings.Join(found[1:], "")
+				if !allowed[directive] || !strings.HasPrefix(address, "/") || strings.HasPrefix(address, "//") {
+					wrong = append(wrong, directive+" "+address)
+				}
+			}
+		}
+		return wrong, used
+	}
+	all := pages(t)
+	all["style.css"] = string(files[addresses["style.css"]].content)
+	needed := map[string]bool{}
+	for name, page := range all {
+		wrong, used := check(page)
+		if len(wrong) != 0 {
+			t.Errorf("%s has what the policy forbids: %q", name, wrong)
+		}
+		for directive := range used {
+			needed[directive] = true
+		}
+	}
+	for directive := range loads {
+		if !needed[directive] {
+			t.Errorf("control: nothing needs %s", directive)
+		}
+	}
+	for _, page := range []string{`<p style="color:red">`, `<a onclick="x()">`, `<script>x()</script>`, `<script defer>x()</script>`, `<script src="https://x.example/x.js">`, `<link rel="stylesheet" href="https://x.example/x.css">`,
+		`<img src="https://x.example/x">`, `<img src="data:image/png;base64,">`, `<form method="post" action="https://git.example/">`, `@font-face { src: url("https://x.example/x.woff2") format("woff2") }`, `a { background-image: url(data:image/png) }`} {
+		if wrong, _ := check(page); len(wrong) == 0 {
+			t.Errorf("control: %s would not be noticed", page)
+		}
+	}
+}
+
+// The forge's plain address leads whoever isn't signed in there back to Giteon, so a link to it could go in a circle.
+func TestLinksToTheForge(t *testing.T) {
+	all := pages(t)
+	s := &site{publicURL: "https://git.example/", log: slog.New(slog.DiscardHandler)}
+	w := httptest.NewRecorder()
+	s.fail(w, httptest.NewRequest("GET", "/", nil), forge.ErrForbidden)
+	all["not ready"] = w.Body.String()
+	w = httptest.NewRecorder()
+	s.signedOut(w, nil)
+	all["signed out"] = w.Body.String()
+	for name, page := range all {
+		if strings.Contains(page, `href="https://git.example/"`) || name != "front" && name != "message" && name != "agents" && !strings.Contains(page, `href="https://git.example/`) {
+			t.Errorf("%s has a link to the forge's plain address, or none to the forge: %s", name, page)
 		}
 	}
 }

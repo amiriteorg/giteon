@@ -130,8 +130,11 @@ func (s *site) signOut(w http.ResponseWriter, r *http.Request) {
 func (s *site) signedOut(w http.ResponseWriter, _ *http.Request) {
 	s.show(w, http.StatusOK, content{Title: "You are signed out of Giteon",
 		Text: "This browser may still be signed in to the forge. If other people use it, sign out there too.",
-		Link: s.publicURL, Action: "Go to the forge"})
+		Link: s.forgeSignIn(), Action: "Go to the forge"})
 }
+
+// forgeSignIn is the forge's first page for whoever is signed in there. Its plain address leads everybody else to Giteon.
+func (s *site) forgeSignIn() string { return s.publicURL + "user/login" }
 
 func (s *site) fail(w http.ResponseWriter, r *http.Request, err error) {
 	id := w.Header().Get(api.RequestID)
@@ -150,7 +153,7 @@ func (s *site) fail(w http.ResponseWriter, r *http.Request, err error) {
 			Link: s.publicURL + "user/settings/applications", Action: "Go to the forge's settings"}
 	case errors.Is(err, forge.ErrForbidden):
 		status, c = http.StatusForbidden, content{Title: "Your account is not ready",
-			Text: "The forge doesn't let you in yet. It may want a new password or a second factor from you.", Link: s.publicURL, Action: "Go to the forge"}
+			Text: "The forge doesn't let you in yet. It may want a new password or a second factor from you.", Link: s.forgeSignIn(), Action: "Go to the forge"}
 	case errors.Is(err, forge.ErrUnavailable):
 		status = http.StatusServiceUnavailable
 		c.Title = "The forge doesn't answer"
