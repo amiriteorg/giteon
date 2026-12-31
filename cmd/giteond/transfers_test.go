@@ -58,7 +58,49 @@ func hurried(t *testing.T, h http.Handler) (address string) {
 }
 
 func (w *working) limited(t *testing.T, limits gateway.Limits) (address string) {
-	return hurried(t, gateway.Handler(w.agents, limits, slog.New(slog.NewJSONHandler(w.log, nil))))
+	return hurried(t, w.gateway(limits))
+}
+
+func (w *working) gateway(limits gateway.Limits) http.Handler {
+	return gateway.Handler(w.agents, limits, slog.New(slog.NewJSONHandler(w.log, nil)))
+}
+
+// noticing tells stands when a request has been read as far as sent, and somebody waits for more of it. Before that,
+// Giteon may not have looked at the lease and the repository yet.
+func noticing(next http.Handler, sent int, stands chan<- struct{}) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Body = &noticed{r.Body, sent, stands}
+		next.ServeHTTP(w, r)
+	})
+}
+
+type noticed struct {
+	io.ReadCloser
+	left   int
+	stands chan<- struct{}
+}
+
+func (n *noticed) Read(b []byte) (int, error) {
+	if n.left == 0 {
+		n.left = -1 // only once
+		n.stands <- struct{}{}
+	}
+	read, err := n.ReadCloser.Read(b)
+	if n.left > 0 {
+		n.left -= read
+	}
+	return read, err
+}
+
+func allStand(t *testing.T, transfers int, stands <-chan struct{}) {
+	t.Helper()
+	for n := range transfers {
+		select {
+		case <-stands:
+		case <-time.After(20 * time.Second):
+			t.Fatalf("only %d of %d transfers have begun", n, transfers)
+		}
+	}
 }
 
 // commands is the list with which a push begins, to make these refs.
@@ -232,18 +274,22 @@ func TestTransferEndsWithAccess(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorking(t)
-			address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9})
+			handler := w.gateway(gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9})
+			stands := make(chan struct{}, 9)
+			begin := func(part string, done chan<- outcome) *io.PipeWriter {
+				r, in := io.Pipe()
+				address := hurried(t, noticing(handler, len(part), stands))
+				go func() { done <- send(t, "POST", address+push, w.token, -1, r) }()
+				_, _ = io.WriteString(in, part)
+				return in
+			}
 
 			// A push whose objects come later, and a fetch whose answer takes a while.
-			r, in := io.Pipe()
 			pushed, fetched, release := make(chan outcome, 1), make(chan outcome, 1), make(chan struct{})
 			// Two more pushes stand still before that: in the list, and after Giteon has refused them.
 			early, main := make(chan outcome, 2), w.commands("refs/heads/main")
 			for _, part := range []string{w.list[:20], main + w.pack[:5]} {
-				r, in := io.Pipe()
-				defer in.Close()
-				go func() { early <- send(t, "POST", address+push, w.token, -1, r) }()
-				_, _ = io.WriteString(in, part)
+				defer begin(part, early).Close()
 			}
 			serve := w.forge.git
 			w.forge.set(func() {
@@ -255,6 +301,7 @@ func TestTransferEndsWithAccess(t *testing.T) {
 					rw.Header().Set("Content-Type", "application/x-git-upload-pack-result")
 					_, _ = io.WriteString(rw, "first")
 					_ = http.NewResponseController(rw).Flush()
+					stands <- struct{}{}
 					select {
 					case <-release:
 						_, _ = io.WriteString(rw, " last")
@@ -262,10 +309,9 @@ func TestTransferEndsWithAccess(t *testing.T) {
 					}
 				}
 			})
-			go func() { pushed <- send(t, "POST", address+push, w.token, -1, r) }()
+			in, address := begin(w.list+w.pack[:5], pushed), hurried(t, handler)
 			go func() { fetched <- send(t, "POST", address+fetch, w.token, 4, strings.NewReader("0000")) }()
-			_, _ = io.WriteString(in, w.list+w.pack[:5])
-			time.Sleep(200 * time.Millisecond)
+			allStand(t, 4, stands)
 			if len(pushed)+len(fetched)+len(early) != 0 {
 				t.Fatal("control: a transfer has ended before anything has changed")
 			}
@@ -420,7 +466,8 @@ func TestTransfersAtOnce(t *testing.T) {
 	w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+second, in(time.Hour), 200, apitest.Access)
 	other, _ := w.lease(t, secondKey, 2)
 
-	address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 2})
+	handler, stands := w.gateway(gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 2}), make(chan struct{}, 2)
+	address, held := hurried(t, handler), hurried(t, noticing(handler, 20, stands))
 	list := func(repository int, token string) int {
 		t.Helper()
 		return send(t, "GET", fmt.Sprintf("%s/git/%d.git/info/refs?service=git-upload-pack", address, repository), token, 0, nil).status
@@ -430,10 +477,10 @@ func TestTransfersAtOnce(t *testing.T) {
 	for range 2 {
 		r, in := io.Pipe()
 		ends = append(ends, in)
-		go func() { done <- send(t, "POST", address+push, w.token, -1, r) }()
+		go func() { done <- send(t, "POST", held+push, w.token, -1, r) }()
 		_, _ = io.WriteString(in, w.list[:20])
 	}
-	time.Sleep(300 * time.Millisecond)
+	allStand(t, 2, stands)
 	if len(done) != 0 {
 		t.Fatalf("control: two at once are allowed, but one = %+v", <-done)
 	}
