@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/amiriteorg/giteon/internal/agents"
@@ -67,11 +68,12 @@ type site struct {
 	url       *url.URL
 	publicURL string
 	log       *slog.Logger
+	looks     looks
 }
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{service, client, working, self, forgeURL.JoinPath("/").String(), log}
+	s := &site{auth: service, forge: client, agents: working, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: looks{of: map[int64]int{}}}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -96,13 +98,19 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		if c.Repositories, c.Skipped, c.More, err = s.forge.Repositories(ctx, access, forge.ByLastUpdate, 1, 50); err != nil {
 			return err
 		}
-		if c.Waiting, err = s.waiting(ctx, access, c.Repositories); err != nil {
+		writes := map[int64]bool{} // an agent may not do more than its owner
+		for _, r := range c.Repositories {
+			writes[r.ID] = r.Permissions.Push && !r.Archived
+		}
+		if c.Waiting, err = s.waiting(ctx, access, writes); err != nil {
 			return err
 		}
 		places, err := s.agents.AccessOf(ctx, user.ID)
 		c.Working = map[int64][]string{}
 		for _, p := range places {
-			c.Working[p.Repository] = append(c.Working[p.Repository], p.Agent.Name)
+			if writes[p.Repository] {
+				c.Working[p.Repository] = append(c.Working[p.Repository], p.Agent.Name)
+			}
 		}
 		return err
 	})
@@ -118,11 +126,7 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 
 // waiting returns the pull requests that this person may decide about, the last changed first. The forge also tells about
 // public repositories of others, so only those count in which the person may write.
-func (s *site) waiting(ctx context.Context, access string, repositories []forge.Repository) (list []forge.Waiting, err error) {
-	writes := map[int64]bool{}
-	for _, r := range repositories {
-		writes[r.ID] = r.Permissions.Push && !r.Archived
-	}
+func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool) (list []forge.Waiting, err error) {
 	if !slices.Contains(slices.Collect(maps.Values(writes)), true) {
 		return nil, nil
 	}
@@ -140,11 +144,28 @@ func (s *site) notFound(w http.ResponseWriter) {
 }
 
 func (s *site) callback(w http.ResponseWriter, r *http.Request) {
+	to := "/"
+	if c, err := r.Cookie(wantedCookie); err == nil {
+		if id, err := strconv.ParseInt(c.Value, 10, 64); err == nil && id > 0 {
+			to = "/repositories/" + strconv.FormatInt(id, 10)
+		}
+		http.SetCookie(w, &http.Cookie{Name: wantedCookie, Path: "/", MaxAge: -1, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	}
 	if err := s.auth.Finish(w, r); err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	http.Redirect(w, r, "/", http.StatusSeeOther)
+	http.Redirect(w, r, to, http.StatusSeeOther)
+}
+
+// wantedCookie remembers which repository somebody wanted to see before signing in. It has only the number, so nobody can
+// use it to send people elsewhere.
+const wantedCookie = "__Host-giteon-wanted"
+
+// signInFor lets somebody sign in and leads them to a repository then. The forge's page about it has a link here.
+func (s *site) signInFor(w http.ResponseWriter, r *http.Request, repository int64) {
+	http.SetCookie(w, &http.Cookie{Name: wantedCookie, Value: strconv.FormatInt(repository, 10), Path: "/", MaxAge: 600, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
+	http.Redirect(w, r, "/auth/login", http.StatusSeeOther)
 }
 
 func (s *site) signOut(w http.ResponseWriter, r *http.Request) {

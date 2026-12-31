@@ -115,6 +115,8 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .heading > div p { margin-block-start: .5rem; }
 .places { display: flex; flex-wrap: wrap; gap: .5rem; }
 .own-history { padding-block-start: .4rem; }
+.own-history .tracks text { fill: var(--ink); font: 600 10px var(--mono); dominant-baseline: central; }
+.own-history .tracks .active text { fill: var(--light); }
 .own-history .tracks circle { fill: var(--quiet); }
 .own-history .open path:not(.hit) { stroke: var(--ink); stroke-width: 1.25; }
 .own-history .tracks .open circle { fill: var(--ink); }
@@ -123,10 +125,11 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .own-history .tracks .active circle:not(.end) { fill: var(--light); }
 .own-history .on path:not(.hit), .own-history .tracks .on .end { stroke-width: 2.5; }
 .legend { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: .3rem 2rem; padding: .9rem var(--side) 1.2rem; }
-.legend p { display: flex; flex-wrap: wrap; gap: 0 1.6rem; color: var(--quiet); font-size: .95rem; }
-.legend i { display: inline-block; inline-size: .5rem; block-size: .5rem; margin-inline-end: .55rem; border-radius: 50%; background: var(--quiet); vertical-align: .05em; }
-.legend .ring { inline-size: .8rem; block-size: .8rem; background: none; border: 1.5px solid var(--ink); vertical-align: -.08em; }
-.rows + .sides { border-block-start: 0; }
+.legend p { color: var(--quiet); font-size: .95rem; }
+/* The letter of a line in the picture */
+.ring { display: inline-grid; place-items: center; inline-size: 1.3rem; block-size: 1.3rem; margin-inline-end: .6rem; border: 1.5px solid var(--ink); border-radius: 50%; font: 600 .75rem/1 var(--mono); letter-spacing: 0; vertical-align: .12em; }
+.ring.active { border-color: var(--light); color: var(--light); }
+.own-history .rows:last-child { border-block-end: 0; }
 .decisions .legend { padding-block: 2.6rem 1.4rem; }
 .decisions h2 { font-size: clamp(1.7rem, 2.8vw, 2.2rem); letter-spacing: -.035em; }
 .work li { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr) 9.5rem; }
@@ -140,6 +143,9 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .work .button { padding: .35rem .95rem; }
 .added, .removed { font: .875rem var(--mono); }
 .added { margin-inline-start: .6rem; color: var(--ink); }
+.note a { color: var(--ink); }
+.work + .note { padding-block-end: 0; }
+.note + .note { padding-block-start: .4rem; }
 .latest, .get, .here { padding: 1.7rem var(--side); }
 .here { border-block-start: 1px solid var(--line); }
 .latest ol { margin-block: .8rem 1.2rem; }

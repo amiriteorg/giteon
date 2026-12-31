@@ -69,6 +69,12 @@ func TestMerged(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("merged work:\n%+v\nwant:\n%+v", got, want)
 	}
+	// A commit can merge several lines at once.
+	several := commits("a", "b a", "c a", "d a", "m a b c d")
+	want = []Line{{Key: "m", To: "m", From: "a", Commits: []string{"b"}}, {Key: "m", To: "m", From: "a", Commits: []string{"c"}}, {Key: "m", To: "m", From: "a", Commits: []string{"d"}}}
+	if got := Merged("m", several); !reflect.DeepEqual(got, want) {
+		t.Errorf("several lines merged at once:\n%+v\nwant:\n%+v", got, want)
+	}
 	if got := Merged("nowhere", history); got != nil {
 		t.Errorf("without the head: %+v", got)
 	}
@@ -164,6 +170,29 @@ func TestDrawFitsIn(t *testing.T) {
 						}
 					}
 				})
+			}
+		}
+	}
+}
+
+// Work that began on other work leaves from there, which is already away from the middle.
+func TestMergedWorkFitsIn(t *testing.T) {
+	history := commits("m0", "b1 m0", "b2 b1", "b3 b2", "c1 b3", "c2 c1", "c3 c2", "c4 c3", "b4 b3", "b5 b4", "x m0", "m1 m0 b5", "m2 m1 x", "m3 m2 c4")
+	for _, size := range []Size{{1300, 300, 1}, {350, 240, .62}} {
+		p := Draw("m3", history, Merged("m3", history), size)
+		if len(p.Tracks) != 3 {
+			t.Fatalf("%d tracks", len(p.Tracks))
+		}
+		for _, track := range p.Tracks {
+			for _, at := range regexp.MustCompile(`[ML][-0-9.]+ ([-0-9.]+)`).FindAllStringSubmatch(track.Path, -1) {
+				if y := number(t, at[1]); y < 0 || y > p.Height {
+					t.Errorf("the line of %s at %v in a picture %v high", track.Key, y, p.Height)
+				}
+			}
+			for _, dot := range track.Dots {
+				if y, r := number(t, dot.Y), number(t, dot.R); y < r || y > p.Height-r {
+					t.Errorf("a commit at %v in a picture %v high", y, p.Height)
+				}
 			}
 		}
 	}

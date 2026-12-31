@@ -41,7 +41,7 @@ type Track struct {
 	Path string
 	Dots []Dot
 	Top  Dot // where a label goes, a bit away from the track
-	End  Dot // of work that is open
+	End  Dot // of work that is open: a ring
 }
 
 // Picture is what a template needs for the drawing.
@@ -70,17 +70,19 @@ func Merged(head string, commits []Commit) []Line {
 		if len(c.Parents) < 2 || !line[c.ID] {
 			continue
 		}
-		l := Line{Key: c.ID, To: c.ID, From: c.Parents[1]}
-		for x := all[c.Parents[1]]; x != nil && !line[x.ID]; x = first(all, x) {
-			line[x.ID] = true
-			l.Commits, l.From = append(l.Commits, x.ID), ""
-			if len(x.Parents) > 0 {
-				l.From = x.Parents[0]
+		for _, parent := range c.Parents[1:] {
+			l := Line{Key: c.ID, To: c.ID, From: parent}
+			for x := all[parent]; x != nil && !line[x.ID]; x = first(all, x) {
+				line[x.ID] = true
+				l.Commits, l.From = append(l.Commits, x.ID), ""
+				if len(x.Parents) > 0 {
+					l.From = x.Parents[0]
+				}
 			}
-		}
-		slices.Reverse(l.Commits)
-		if len(l.Commits) > 0 {
-			merged = append(merged, l)
+			slices.Reverse(l.Commits)
+			if len(l.Commits) > 0 {
+				merged = append(merged, l)
+			}
 		}
 	}
 	return merged
@@ -170,9 +172,11 @@ func arc(all map[string]*point, l Line, from *point, to, left, middle, height, s
 	if from != nil {
 		start, base = from.x, from.y
 	}
+	room := middle * .93 // work that began on other work can be further away from the middle than its own height
 	at := func(x float64) float64 {
 		u := min(1, max(0, (x-start)/(to-start)))
-		return base + (middle-base)*u*u*(3-2*u) + height*math.Pow(math.Sin(math.Pi*math.Pow(u, .85)), .8)
+		y := base + (middle-base)*u*u*(3-2*u) + height*math.Pow(math.Sin(math.Pi*math.Pow(u, .85)), .8)
+		return min(middle+room, max(middle-room, y))
 	}
 	var path strings.Builder
 	path.WriteString("M" + f(start) + " " + f(base))
@@ -217,7 +221,7 @@ func stays(all map[string]*point, l Line, from *point, left, middle, height, sca
 		path += "H" + f(end)
 	}
 	t := track(all, l, path, at, end, height, scale)
-	t.End = Dot{f(end), f(at(end)), f(7 * scale)}
+	t.End = Dot{f(end), f(at(end)), "8"} // in every size, as it has a letter in it
 	return t
 }
 

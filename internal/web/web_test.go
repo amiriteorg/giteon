@@ -18,7 +18,7 @@ import (
 // pages are all kinds of pages with everything that they can show.
 func pages(t *testing.T) map[string]string {
 	now := time.Now()
-	repositories := []forge.Repository{{ID: 1, FullName: "maria/one", HTMLURL: "https://git.example/maria/one", UpdatedAt: now}, {ID: 2, FullName: "maria/two", Empty: true}}
+	repositories := []forge.Repository{{ID: 1, FullName: "maria/one", HTMLURL: "https://git.example/maria/one", Issues: true, UpdatedAt: now}, {ID: 2, FullName: "maria/two", Empty: true}}
 	fixer := agents.Agent{ID: 1, Name: "fixer", UsedAt: &now}
 	in := place{ID: 1, Name: "maria/one", URL: "https://git.example/maria/one", Until: now}
 	open := &repositoryPage{Repository: repositories[0], Agents: []agents.Access{{Agent: fixer, Until: now}}, More: true, Commits: 2}
@@ -188,5 +188,24 @@ func TestForgeHasTheSameColours(t *testing.T) {
 		if here, there := values(style), values(theme); here != there || strings.Count(here, "#") != 2 {
 			t.Errorf("%s: %q here, and %q in the forge", name, here, there)
 		}
+	}
+}
+
+func TestPagesOfAllTogether(t *testing.T) {
+	l := looks{of: map[int64]int{}}
+	var ends []func()
+	for person := range int64(pagesAtOnce) {
+		end, ok := l.begin(person)
+		if !ok {
+			t.Fatalf("no place for person %d", person)
+		}
+		ends = append(ends, end)
+	}
+	if _, ok := l.begin(99); ok {
+		t.Errorf("a place for more than %d", pagesAtOnce)
+	}
+	ends[0]()
+	if _, ok := l.begin(99); !ok || len(l.of) != pagesAtOnce {
+		t.Errorf("no place after somebody has left, and %d people are counted", len(l.of))
 	}
 }

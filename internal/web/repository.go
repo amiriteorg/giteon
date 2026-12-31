@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -17,46 +18,79 @@ import (
 	"github.com/amiriteorg/giteon/internal/tracks"
 )
 
-// The page asks the forge several times, so there are limits.
+// One page takes many questions to the forge, and others decide how long the answers take. So there are limits.
 const (
-	mostBranches, mostPulls = 50, 20 // that Giteon hears of
-	mostLooks, mostWork     = 20, 10 // of those, whose commits it reads, and which it shows
+	mostBranches, mostPulls = 50, 20 // that Giteon hears of, those that changed last
+	mostWork                = 10     // that it shows
 	commitsOfMain           = 40
 	commitsOfWork           = 20
-	atOnce                  = 4 // questions to the forge
 	latest                  = 8 // commits of the main line in the list
+
+	atOnce                = 4 // questions for one page
+	pagesAtOnce, pagesOne = 16, 3
 )
+
+// LongestLook is for everything about one page after the first answers. What comes later is missing. It is a variable for
+// tests.
+var LongestLook = 6 * time.Second
 
 type repositoryPage struct {
 	forge.Repository
-	Agents      []agents.Access
-	Work        []*work // open, the last changed first
-	More        bool    // there is more of that
+	Agents      []agents.Access // that may work here
+	Work        []*work         // open, the last changed first
+	More        bool            // there may be more of that
+	Missing     int             // so many couldn't be read
+	Blind       bool            // the person may not see the pull requests
 	Wide, Small tracks.Picture
-	Latest      []forge.Commit // of the main line
+	Latest      []forge.Commit // of the main line, if it could be read
 	Commits     int            // in all
 }
 
 // work is a branch or a pull request that isn't merged.
 type work struct {
-	Key           string
-	Branch        string
-	Copy          bool   // the branch is in somebody's copy of the repository
-	Agent         string // that may work here now, and whose branch this is by its name
-	Title, Author string
-	Pull          *forge.OpenPull
-	Compare       string // where a person can open a pull request
-	Commits       int
-	Added         int
-	Removed       int
-	Partly        bool // there are more commits than Giteon has read
-	Into          string
-	Behind        int // so many commits of Into are missing in it
-	At            time.Time
+	Key     string // names it in the picture, if it is there
+	Branch  string
+	Copy    bool   // the branch is in somebody's copy of the repository
+	Agent   string // that may work here now, and whose branch this is by its name
+	Title   string
+	Author  string // of the last commit. Anybody can write any name there
+	Pull    *forge.OpenPull
+	Compare string // where a person can open a pull request
+	Into    string
+	Commits int
+	Behind  int  // so many commits of Into are missing in it
+	Counted bool // both could be read
+	At      time.Time
 
 	head, base string
 	list       []forge.Commit
+	missing    bool
 }
+
+// looks counts the pages about repositories that are in the making, for all people and for each.
+type looks struct {
+	mu  sync.Mutex
+	all int
+	of  map[int64]int
+}
+
+func (l *looks) begin(person int64) (end func(), ok bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.all >= pagesAtOnce || l.of[person] >= pagesOne {
+		return nil, false
+	}
+	l.all, l.of[person] = l.all+1, l.of[person]+1
+	return func() {
+		l.mu.Lock()
+		defer l.mu.Unlock()
+		if l.all, l.of[person] = l.all-1, l.of[person]-1; l.of[person] == 0 {
+			delete(l.of, person)
+		}
+	}, true
+}
+
+var errBusy = errors.New("too many pages about repositories at once")
 
 func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 	c := content{Forge: s.publicURL}
@@ -71,6 +105,11 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		c.Person = user.Login
+		end, ok := s.looks.begin(user.ID)
+		if !ok {
+			return errBusy
+		}
+		defer end()
 		p := &repositoryPage{}
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
@@ -79,16 +118,30 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 		if !p.Permissions.Pull { // they may see only the issues, for example
 			return nil
 		}
-		if p.Agents, err = s.agents.In(ctx, id); err != nil || p.Empty {
+		if p.Agents, err = s.agents.In(ctx, id); err != nil {
 			return err
+		}
+		if len(p.Agents) > 0 { // an agent can do what its owner may, and that can change
+			writers, err := s.forge.Writers(ctx, access, p.Repository)
+			if err != nil {
+				return err
+			}
+			p.Agents = slices.DeleteFunc(p.Agents, func(a agents.Access) bool { return writers[a.Agent.Owner] == "" })
+		}
+		if p.Empty {
+			return nil
 		}
 		return s.readWork(ctx, access, p)
 	})
 	switch {
 	case errors.Is(err, forge.ErrSignedOut):
-		http.Redirect(w, r, "/", http.StatusSeeOther)
+		s.signInFor(w, r, id)
 	case errors.Is(err, forge.ErrNotFound):
 		s.notFound(w)
+	case errors.Is(err, errBusy):
+		w.Header().Set("Retry-After", "5")
+		s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once",
+			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.Path, Action: "Try again"})
 	case err != nil:
 		s.fail(w, r, err)
 	default:
@@ -96,59 +149,86 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// readWork finds out what is open in a repository, and what was merged last.
-func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) error {
-	branches, all, err := s.forge.Branches(ctx, access, p.Repository, mostBranches)
-	if err != nil {
-		return err
-	}
-	pulls, open, err := s.forge.OpenPulls(ctx, access, p.Repository, mostPulls)
-	if errors.Is(err, forge.ErrForbidden) { // they may see only the code
-		p.PullRequests = false
-	} else if err != nil {
-		return err
-	}
-	main, _, total, err := s.forge.Commits(ctx, access, p.Repository, "refs/heads/"+p.DefaultBranch, "", commitsOfMain)
-	if err != nil {
-		return err
-	} else if len(main) == 0 {
-		return nil
-	}
-	p.Commits = total
-	list := gather(p, branches, pulls, main[0].ID)
-	p.More = all > len(branches) || open > len(pulls) || len(list) > mostLooks
-	list = list[:min(len(list), mostLooks)]
-
+// each calls do for 0 to n-1, a few at once.
+func each(n int, do func(i int)) {
 	var wait sync.WaitGroup
-	places, errs := make(chan struct{}, atOnce), make([]error, len(list))
-	for i, one := range list {
+	places := make(chan struct{}, atOnce)
+	for i := range n {
+		places <- struct{}{}
 		wait.Go(func() {
-			places <- struct{}{}
 			defer func() { <-places }()
-			var skipped int
-			one.list, skipped, one.Commits, errs[i] = s.forge.Commits(ctx, access, p.Repository, one.head, one.base, commitsOfWork)
-			one.Partly = skipped > 0 || one.Commits > len(one.list)
-			if errs[i] == nil && one.Commits > 0 {
-				_, _, one.Behind, errs[i] = s.forge.Commits(ctx, access, p.Repository, one.base, one.head, 1)
-			}
+			do(i)
 		})
 	}
 	wait.Wait()
-	for i, one := range list {
-		if errors.Is(errs[i], forge.ErrNotFound) { // somebody has just deleted it
-			continue
-		} else if errs[i] != nil {
-			return errs[i]
+}
+
+// readWork finds out what is open in a repository, and what was merged last. Whoever may open a pull request decides
+// what the forge has to read for that. So one thing that can't be read is only missing, and doesn't end the page.
+func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) error {
+	ctx, cancel := context.WithTimeout(ctx, LongestLook)
+	defer cancel()
+	var (
+		branches []forge.Branch
+		pulls    []forge.OpenPull
+		main     []forge.Commit
+		all      int
+		errs     [3]error
+	)
+	each(3, func(i int) {
+		switch i {
+		case 0:
+			main, p.Commits, errs[i] = s.forge.Commits(ctx, access, p.Repository, "refs/heads/"+p.DefaultBranch, "", commitsOfMain)
+		case 1:
+			branches, all, errs[i] = s.forge.Branches(ctx, access, p.Repository, mostBranches)
+		case 2:
+			pulls, errs[i] = s.forge.OpenPulls(ctx, access, p.Repository, mostPulls)
 		}
-		if one.Commits > 0 || one.Pull != nil { // the others are merged
-			p.Work = append(p.Work, one)
+	})
+	if errors.Is(errs[2], forge.ErrNotFound) || errors.Is(errs[2], forge.ErrForbidden) {
+		p.Blind, p.PullRequests, errs[2] = true, false, nil
+	}
+	for _, err := range errs {
+		if errors.Is(err, forge.ErrSignedOut) || errs[0] != nil && errs[1] != nil && errs[2] != nil {
+			return err
 		}
 	}
-	if len(p.Work) > mostWork {
-		p.Work, p.More = p.Work[:mostWork], true
+	p.More = all > len(branches) || errs[1] != nil || errs[2] != nil
+
+	base := "refs/heads/" + p.DefaultBranch
+	if len(main) > 0 {
+		base = main[0].ID
 	}
+	list := gather(p, branches, pulls, base)
+	each(len(list), func(i int) {
+		if one := list[i]; one.Pull == nil {
+			s.count(ctx, access, p, one)
+		}
+	})
+	list = p.drop(list)
+	slices.SortStableFunc(list, func(a, b *work) int { return b.At.Compare(a.At) })
+	for tries := 0; tries < 2 && len(list) > 0 && len(p.Work) < mostWork; tries++ {
+		some := list[:min(len(list), mostWork)]
+		list = list[len(some):]
+		each(len(some), func(i int) { s.squashed(ctx, access, p, some[i]) })
+		p.Work = append(p.Work, p.drop(some)...)
+	}
+	if p.More = p.More || len(list) > 0 || len(p.Work) > mostWork; len(p.Work) > mostWork {
+		p.Work = p.Work[:mostWork]
+	}
+	each(len(p.Work), func(i int) { s.readCommits(ctx, access, p, p.Work[i]) })
 	p.describe(main)
 	return nil
+}
+
+// drop leaves out the branches without anything new, and counts those that couldn't be read.
+func (p *repositoryPage) drop(list []*work) []*work {
+	return slices.DeleteFunc(list, func(one *work) bool {
+		if one.missing {
+			p.Missing++
+		}
+		return one.missing || one.Pull == nil && one.Commits == 0
+	})
 }
 
 // gather puts branches and pull requests together. A pull request can come from a branch here or in a copy.
@@ -169,10 +249,47 @@ func gather(p *repositoryPage, branches []forge.Branch, pulls []forge.OpenPull, 
 			one = &work{Branch: pull.Head.Ref, Copy: pull.Head.Repository != p.ID}
 			list = append(list, one)
 		}
-		one.Pull, one.At, one.Into, one.head, one.base = &pull, pull.UpdatedAt, pull.Base.Ref, pull.Head.ID, pull.Base.ID
+		one.Pull, one.At, one.Into, one.head, one.base = &pull, pull.UpdatedAt, pull.Base.Ref, pull.Head.ID, cmp.Or(pull.Base.ID, main)
 	}
-	slices.SortStableFunc(list, func(a, b *work) int { return b.At.Compare(a.At) })
 	return list
+}
+
+// count finds out how many commits a branch has that aren't merged.
+func (s *site) count(ctx context.Context, access string, p *repositoryPage, one *work) {
+	last, n, err := s.forge.Commits(ctx, access, p.Repository, one.head, one.base, 1)
+	if err != nil && !errors.Is(err, forge.ErrTooLarge) {
+		// If the main line is there, somebody has just deleted this branch.
+		one.missing = !errors.Is(err, forge.ErrNotFound) || p.Commits == 0
+		return
+	}
+	if one.Commits = n; len(last) > 0 {
+		one.At = last[0].Content.Committer.Date // the forge says when the author began, which can be long ago
+	}
+}
+
+// squashed finds out whether a pull request has merged a branch as one commit, or as copies of its commits.
+func (s *site) squashed(ctx context.Context, access string, p *repositoryPage, one *work) {
+	if one.Pull != nil || p.Blind {
+		return
+	}
+	if merged, err := s.forge.Merged(ctx, access, p.Repository, p.DefaultBranch, one.Branch, one.head); err != nil {
+		one.missing = true
+	} else if merged {
+		one.Commits = 0
+	}
+}
+
+func (s *site) readCommits(ctx context.Context, access string, p *repositoryPage, one *work) {
+	if one.head == "" { // the branch of a pull request that is gone
+		return
+	}
+	list, n, err := s.forge.Commits(ctx, access, p.Repository, one.head, one.base, commitsOfWork)
+	if err != nil && !errors.Is(err, forge.ErrTooLarge) {
+		return
+	}
+	one.list, one.Commits = list, n
+	_, one.Behind, err = s.forge.Commits(ctx, access, p.Repository, one.base, one.head, 1)
+	one.Counted = err == nil || errors.Is(err, forge.ErrTooLarge)
 }
 
 func escaped(branch string) string {
@@ -186,14 +303,14 @@ func escaped(branch string) string {
 // describe fills in what the commits tell, and draws everything.
 func (p *repositoryPage) describe(main []forge.Commit) {
 	var dots []tracks.Commit // parents before their children, as the drawing needs them
-	seen := map[string]bool{}
+	byID := map[string]forge.Commit{}
 	add := func(list []forge.Commit) {
 		for _, c := range slices.Backward(list) {
-			if seen[c.ID] {
+			if _, found := byID[c.ID]; found {
 				continue
 			}
-			seen[c.ID] = true
-			d := tracks.Commit{ID: c.ID, At: c.Content.Committer.Date, Lines: c.Stats.Additions + c.Stats.Deletions}
+			byID[c.ID] = c
+			d := tracks.Commit{ID: c.ID, At: c.Content.Committer.Date, Lines: 60} // unknown, so all dots have one size
 			for _, parent := range c.Parents {
 				d.Parents = append(d.Parents, parent.ID)
 			}
@@ -201,10 +318,9 @@ func (p *repositoryPage) describe(main []forge.Commit) {
 		}
 	}
 	add(main)
-	head := main[0].ID
-	byID := map[string]forge.Commit{}
-	for _, c := range main {
-		byID[c.ID] = c
+	head := ""
+	if len(main) > 0 {
+		head = main[0].ID
 	}
 	for id := head; len(p.Latest) < latest; {
 		c, found := byID[id]
@@ -218,33 +334,63 @@ func (p *repositoryPage) describe(main []forge.Commit) {
 		id = c.Parents[0].ID
 	}
 	var open []tracks.Line
-	for i, one := range p.Work {
-		one.Key = strconv.Itoa(i + 1)
+	for _, one := range p.Work {
 		if parts := strings.SplitN(one.Branch, "/", 3); !one.Copy && len(parts) == 3 && parts[0] == "agents" {
 			if slices.ContainsFunc(p.Agents, func(a agents.Access) bool { return a.Agent.Name == parts[1] }) {
 				one.Agent = parts[1]
 			}
 		}
-		line := tracks.Line{Key: one.Key, Active: one.Agent != ""}
-		for _, c := range one.list {
-			one.Added, one.Removed = one.Added+c.Stats.Additions, one.Removed+c.Stats.Deletions
-			line.Commits = append(line.Commits, c.ID)
-		}
-		slices.Reverse(line.Commits)
 		if len(one.list) > 0 {
 			one.Title, one.Author = one.list[0].Subject(), one.list[0].Content.Author.Name
-			if oldest := one.list[len(one.list)-1]; !one.Partly && len(oldest.Parents) > 0 {
-				line.From = oldest.Parents[0].ID
+			if head != "" {
+				one.Key = string(rune('A' + len(open)))
+				line := tracks.Line{Key: one.Key, Active: one.Agent != ""}
+				for _, c := range slices.Backward(one.list) {
+					line.Commits = append(line.Commits, c.ID)
+				}
+				if oldest := one.list[len(one.list)-1]; len(oldest.Parents) > 0 {
+					line.From = oldest.Parents[0].ID
+				}
+				add(one.list)
+				open = append(open, line)
 			}
-			add(one.list)
-			open = append(open, line)
 		}
 		if one.Pull != nil {
-			one.Title, one.Author = one.Pull.Title, one.Pull.User.Login
+			one.Title = one.Pull.Title
 		}
 		one.Title = cmp.Or(one.Title, one.Branch)
 	}
-	lines := append(tracks.Merged(head, dots), open...)
-	p.Wide = tracks.Draw(head, dots, lines, tracks.Size{Width: 1300, Height: 300, Scale: 1})
-	p.Small = tracks.Draw(head, dots, lines, tracks.Size{Width: 350, Height: 240, Scale: .62})
+	if head != "" {
+		lines := append(tracks.Merged(head, dots), open...)
+		p.Wide = tracks.Draw(head, dots, lines, tracks.Size{Width: 1300, Height: 300, Scale: 1})
+		p.Small = tracks.Draw(head, dots, lines, tracks.Size{Width: 350, Height: 240, Scale: .62})
+	}
+}
+
+// Nothing says that Giteon has seen everything, and nothing is open.
+func (p *repositoryPage) Nothing() bool {
+	return len(p.Work) == 0 && !p.More && !p.Blind && p.Missing == 0 && len(p.Latest) > 0
+}
+
+// History is where the forge shows the commits of the main line.
+func (p *repositoryPage) History() string {
+	return p.HTMLURL + "/commits/branch/" + escaped(p.DefaultBranch)
+}
+
+// First is what fills an empty repository.
+func (p *repositoryPage) First() string {
+	return "git remote add origin " + quoted(p.CloneURL) + "\ngit push -u origin " + quoted("HEAD:"+p.DefaultBranch)
+}
+
+// Clone is the command that gets a copy.
+func (p *repositoryPage) Clone() string { return "git clone " + quoted(p.CloneURL) }
+
+var plain = regexp.MustCompile(`^[A-Za-z0-9._/:@-]+$`)
+
+// quoted makes one word of a text for a shell. The names of branches can contain commands, and people copy them from here.
+func quoted(text string) string {
+	if plain.MatchString(text) {
+		return text
+	}
+	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }
