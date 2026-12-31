@@ -69,6 +69,8 @@ at once.
 - A transfer ends with the lease, so a large one should begin with a new lease. It may stand still for a minute. If the
   forge or the database doesn't answer in between, it goes on until then.
 - A push may have 1 GiB, and change about 500 branches. All agents of a person can have 20 transfers at the same time.
+- A push whose list of refs is still coming, or that was refused and still sends its objects, isn't cut when the access
+  ends. It can't read or write anything, but it keeps one of those 20 places until its lease ends.
 - Giteon's log knows which agent has pushed what. That belongs on the page too, with GIT-043.
 - An administrator of a repository can find out the names of agents whose owners may write there, by trying out numbers.
 - A person can use up 200 names, with those of removed agents.

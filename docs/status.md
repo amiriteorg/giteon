@@ -8,7 +8,8 @@ the reviews found 13 and 8, and one of the server playbook and the email alerts 
 the server found 10. For the public edge, the first found 7, and a second one of the fixes found nothing that
 had to change in them. One of the limit on signing in found 5. Signing in to Giteon was reviewed until nothing was
 left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10, 7, 6, 5 and 3, and in the sixth
-round nothing that had to change. For agents, the first round found 12, and the second 4 that could have waited. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
+round nothing that had to change. For agents, three rounds found 12, 4 and 3; the last 3 can wait and are still open: a limit in
+[ADR 0008](adr/0008-agents.md) and two gaps in its tests. All others are fixed, except for what the ADRs list as limits and one sign-in that has to be
 repeated in a rare case. The last fixes to the other parts have tests but no further review.
 No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
@@ -33,7 +34,7 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 31 tests passed in 1215 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Lab suite, `make lab-test` | All 32 tests passed in 1328 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
 | Backup of a nearly empty lab | Writes blocked for 14 s |
 | Restore of it | 19 s. All 135 tables, every ref and every file identical |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |
