@@ -8,8 +8,7 @@ the reviews found 13 and 8, and one of the server playbook and the email alerts 
 the server found 10. For the public edge, the first found 7, and a second one of the fixes found nothing that
 had to change in them. One of the limit on signing in found 5. Signing in to Giteon was reviewed until nothing was
 left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10, 7, 6, 5 and 3, and in the sixth
-round nothing that had to change. For agents, three rounds found 12, 4 and 3; the last 3 can wait and are still open: a limit in
-[ADR 0008](adr/0008-agents.md) and two gaps in its tests. All others are fixed, except for what the ADRs list as limits and one sign-in that has to be
+round nothing that had to change. For agents, four rounds found 12, 4, 3 and 2. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
 repeated in a rare case. The last fixes to the other parts have tests but no further review.
 No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
