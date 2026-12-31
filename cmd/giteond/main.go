@@ -25,6 +25,7 @@ import (
 	"github.com/amiriteorg/giteon/internal/forge"
 	"github.com/amiriteorg/giteon/internal/gateway"
 	"github.com/amiriteorg/giteon/internal/health"
+	"github.com/amiriteorg/giteon/internal/tasks"
 	"github.com/amiriteorg/giteon/internal/web"
 )
 
@@ -135,10 +136,14 @@ func assemble(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*giteond
 	if err != nil {
 		return nil, err
 	}
+	given, err := tasks.New(pool, forgejo, working, cfg.URL, cfg.TokenKey)
+	if err != nil {
+		return nil, err
+	}
 
 	app := http.NewServeMux()
-	api.Register(app, people, forgejo, followed, working, cfg.URL, log)
-	web.Register(app, people, forgejo, working, cfg.URL, cfg.ForgejoPublicURL, log)
+	api.Register(app, people, forgejo, followed, working, given, cfg.URL, log)
+	web.Register(app, people, forgejo, working, given, cfg.URL, cfg.ForgejoPublicURL, log)
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	probes := health.Handler(map[string]health.Check{

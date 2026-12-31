@@ -16,6 +16,7 @@ import (
 	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/tasks"
 )
 
 const (
@@ -29,14 +30,16 @@ type api struct {
 	forge   *forge.Client
 	changes *changes.Service
 	agents  *agents.Service
+	tasks   *tasks.Service
 	url     *url.URL // where people and agents reach Giteon
 	log     *slog.Logger
 }
 
 // Register adds the API's routes to mux.
-func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, followed *changes.Service, working *agents.Service, url *url.URL, log *slog.Logger) {
-	a := &api{service, client, followed, working, url, log}
+func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, followed *changes.Service, working *agents.Service, given *tasks.Service, url *url.URL, log *slog.Logger) {
+	a := &api{service, client, followed, working, given, url, log}
 	a.registerAgents(mux)
+	a.registerTasks(mux)
 	mux.HandleFunc("GET /api/v1/me", a.me)
 	mux.HandleFunc("GET /api/v1/repos", a.repositories)
 	mux.HandleFunc("GET /api/v1/repos/{id}", a.with(func(forge.Repository) bool { return true },

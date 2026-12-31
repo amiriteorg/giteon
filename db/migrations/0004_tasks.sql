@@ -1,0 +1,29 @@
+-- A task is an issue in the forge that somebody has given to agents. Its text stays in the forge, which also decides who
+-- may see it. Here is only what the forge can't know.
+
+CREATE TABLE tasks (
+  id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+  repository_id bigint NOT NULL, -- Forgejo's
+  issue         bigint NOT NULL, -- its number in the repository
+  text_hash     bytea NOT NULL,  -- a keyed hash of what the person has read, see internal/tasks
+  target        text NOT NULL,   -- the branch that the work is for
+  base          text NOT NULL,   -- the last commit there, at which all of the work begins
+  given_by      bigint NOT NULL, -- Forgejo's number of the person
+  given_at      timestamptz NOT NULL DEFAULT now(),
+  expires_at    timestamptz NOT NULL,
+  UNIQUE (repository_id, issue)
+);
+
+-- Who works on it, and what each has proposed.
+CREATE TABLE task_agents (
+  task_id     bigint NOT NULL REFERENCES tasks ON DELETE CASCADE,
+  agent_id    bigint NOT NULL REFERENCES agents,
+  read_at     timestamptz, -- when it first got the text
+  branch      text,        -- with the first proposal
+  commit      text,        -- what it proposes
+  pull        bigint,      -- the number of the pull request
+  proposed_at timestamptz,
+  PRIMARY KEY (task_id, agent_id),
+  CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL OR commit IS NULL))
+);
+CREATE INDEX ON task_agents (agent_id);

@@ -11,6 +11,7 @@ import (
 
 	"github.com/amiriteorg/giteon/internal/agents"
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/tasks"
 )
 
 func (a *api) registerAgents(mux *http.ServeMux) {
@@ -268,6 +269,18 @@ func failAgent(err error) (status int, code, message string) {
 		{agents.ErrNotAllowed, http.StatusForbidden, "forbidden", "The agent may not work in this repository."},
 		{agents.ErrOwner, http.StatusForbidden, "forbidden", "The agent's owner may not write to this repository."},
 		{agents.ErrOwnerAway, http.StatusForbidden, "forbidden", "The agent's owner has to sign in to Giteon first."},
+		{tasks.ErrNoTask, http.StatusNotFound, "not_found", "There is no such task for this agent."},
+		{tasks.ErrEnded, http.StatusConflict, "ended", "Somebody has ended the task, its time is over, or its issue is closed."},
+		{tasks.ErrChanged, http.StatusConflict, "changed", "The issue has another text now. Somebody has to read it and give it to agents again."},
+		{tasks.ErrNoPulls, http.StatusConflict, "no_pull_requests", "The repository can't have pull requests at the moment."},
+		{tasks.ErrTitle, http.StatusBadRequest, "invalid_request", "A title is one line with 120 characters at most. It can't have numbers of issues, names of people or addresses in it, such as #1, @name or https://."},
+		{tasks.ErrSummary, http.StatusBadRequest, "invalid_request", "A summary has 8000 bytes at most."},
+		{tasks.ErrBranch, http.StatusBadRequest, "invalid_request", "An agent proposes only its own branches."},
+		{tasks.ErrMoved, http.StatusConflict, "moved", "The branch isn't at this commit. Push it first, and name its last commit in full."},
+		{tasks.ErrBase, http.StatusConflict, "other_base", "The work doesn't contain the commit at which the task begins."},
+		{tasks.ErrNothingNew, http.StatusConflict, "nothing_new", "Everything up to this commit is merged already."},
+		{tasks.ErrOtherBranch, http.StatusConflict, "other_branch", "The agent has proposed another branch for this task. Push to that one."},
+		{tasks.ErrDecided, http.StatusConflict, "decided", "Somebody has merged or closed this proposal already."},
 	} {
 		if errors.Is(err, known.err) {
 			return known.status, known.code, known.message

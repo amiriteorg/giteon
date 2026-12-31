@@ -329,7 +329,7 @@ func (s *Service) Check(ctx context.Context, token string, repository int64) (l 
 // open asks Forgejo for a repository as the agent's owner, and whether they may write there. Only that shows
 // everything: the lists that others can read still name somebody whose account was locked.
 func (s *Service) open(ctx context.Context, a Agent, repository int64) (r forge.Repository, err error) {
-	err = s.as(ctx, a, func(ctx context.Context, access string) (err error) {
+	err = s.As(ctx, a, func(ctx context.Context, access string) (err error) {
 		r, err = s.forge.Repository(ctx, access, repository)
 		if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) || err == nil && !r.Permissions.Push {
 			return ErrOwner
@@ -339,7 +339,8 @@ func (s *Service) open(ctx context.Context, a Agent, repository int64) (r forge.
 	return r, err
 }
 
-func (s *Service) as(ctx context.Context, a Agent, ask func(ctx context.Context, access string) error) error {
+// As asks Forgejo as the agent's owner.
+func (s *Service) As(ctx context.Context, a Agent, ask func(ctx context.Context, access string) error) error {
 	err := s.owners.As(ctx, a.Owner, ask)
 	if errors.Is(err, forge.ErrSignedOut) {
 		return ErrOwnerAway
@@ -350,7 +351,7 @@ func (s *Service) as(ctx context.Context, a Agent, ask func(ctx context.Context,
 // Forward passes a Git request on to Forgejo, as the agent's owner. So whatever Forgejo itself does with a push, such as
 // commenting on issues that a commit names, it does only where the owner may.
 func (s *Service) Forward(ctx context.Context, l Lease, q forge.GitRequest) (answer *forge.GitAnswer, err error) {
-	err = s.as(ctx, l.Agent, func(ctx context.Context, access string) (err error) {
+	err = s.As(ctx, l.Agent, func(ctx context.Context, access string) (err error) {
 		answer, err = s.forge.Git(ctx, access, l.Repository, q)
 		return err
 	})

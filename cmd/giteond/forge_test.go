@@ -154,7 +154,7 @@ func (f *fakeForge) repository(id, user int64) map[string]any {
 		"topics": tooMuch(id == f.long), "text": f.texts[id],
 		"id": id, "full_name": "owner/" + f.name(id), "description": "a <b>description</b>", "private": true,
 		"empty":      f.content[id].empty(),
-		"has_issues": id == 3, "archived": id == f.archived,
+		"has_issues": id == 3 || f.content[id] != nil && len(f.content[id].issues) > 0, "archived": id == f.archived,
 		"has_pull_requests": f.content[id] == nil || !f.content[id].noPulls,
 		"default_branch":    cmp.Or(f.main[id], "main"), "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",

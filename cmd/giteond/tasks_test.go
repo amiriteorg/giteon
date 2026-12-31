@@ -1,0 +1,783 @@
+package main
+
+import (
+	"cmp"
+	"crypto/sha1"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"html"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/apitest"
+)
+
+func (i issue) answer() any {
+	return map[string]any{"number": i.number, "title": i.title, "body": i.text, "state": i.state, "html_url": fmt.Sprintf("https://forge.example/issues/%d", i.number),
+		"user": map[string]any{"id": 9, "login": "carol"}, "pull_request": nil}
+}
+
+// registerProposals adds what Forgejo does with issues, new pull requests and merging.
+func (f *fakeForge) registerProposals(in func(pattern string, write bool, next func(w http.ResponseWriter, r *http.Request, id int64, c *content))) {
+	who := func(r *http.Request) int64 {
+		return f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
+	}
+	missing := func(w http.ResponseWriter) { answer(w, 404, map[string]any{"message": "secret detail"}) }
+	in("GET issues/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		for _, i := range c.issues {
+			if strconv.FormatInt(i.number, 10) == r.PathValue("number") {
+				answer(w, 200, i.answer())
+				return
+			}
+		}
+		for _, p := range c.pulls { // they are issues too
+			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+				answer(w, 200, map[string]any{"number": p.number, "title": p.title, "state": p.state, "pull_request": map[string]any{}})
+				return
+			}
+		}
+		missing(w)
+	})
+	in("GET branches/{branch}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		id := c.refs["refs/heads/"+r.PathValue("branch")]
+		if id == "" {
+			missing(w)
+			return
+		}
+		answer(w, 200, map[string]any{"name": r.PathValue("branch"), "commit": map[string]any{"id": id}, "required_approvals": c.needs})
+	})
+	in("POST pulls", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
+		var body struct{ Head, Base, Title, Body string }
+		if json.NewDecoder(r.Body).Decode(&body) != nil || c.refs["refs/heads/"+body.Head] == "" || c.refs["refs/heads/"+body.Base] == "" {
+			missing(w)
+			return
+		}
+		if slices.ContainsFunc(c.pulls, func(p pull) bool { return p.from == body.Head && p.state == "open" }) {
+			answer(w, 409, map[string]any{"message": "pull request already exists for these targets"})
+			return
+		}
+		p := pull{number: int64(100 + len(c.pulls)), state: "open", title: body.Title, text: body.Body, from: body.Head, into: body.Base, source: id, live: true, updated: time.Now().Add(-time.Minute)}
+		c.follow(&p)
+		c.pulls = append(c.pulls, p)
+		answer(w, 201, p.answer())
+	})
+	find := func(w http.ResponseWriter, r *http.Request, c *content) *pull {
+		for i := range c.pulls {
+			if strconv.FormatInt(c.pulls[i].number, 10) == r.PathValue("number") {
+				c.follow(&c.pulls[i])
+				return &c.pulls[i]
+			}
+		}
+		missing(w)
+		return nil
+	}
+	in("PATCH pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		var body map[string]string
+		if p := find(w, r, c); p != nil && json.NewDecoder(r.Body).Decode(&body) == nil {
+			p.title, p.text = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text)
+			answer(w, 201, p.answer())
+		}
+	})
+	in("GET pulls/{number}/reviews", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		if p := find(w, r, c); p != nil {
+			page(w, r, p.reviews, func(one map[string]any) any { return one })
+		}
+	})
+	in("POST pulls/{number}/merge", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
+		var body struct {
+			Do   string `json:"do"`
+			Head string `json:"head_commit_id"`
+		}
+		p := find(w, r, c)
+		if p == nil {
+			return
+		}
+		refuse := func(status int, why string) { answer(w, status, map[string]any{"message": why}) }
+		switch {
+		case json.NewDecoder(r.Body).Decode(&body) != nil || body.Do != "merge":
+			refuse(422, "secret detail")
+		case p.state != "open":
+			refuse(404, "secret detail")
+		case !f.writes(id, who(r)):
+			refuse(405, "User not allowed to merge PR")
+		case p.draft:
+			refuse(405, "Work in progress PRs cannot be merged")
+		case c.unmerged != "":
+			refuse(405, c.unmerged)
+		case p.head != body.Head:
+			refuse(409, "head out of date")
+		case p.conflicts:
+			refuse(409, "conflict")
+		default:
+			merged := name("merge " + p.head)
+			c.commits[merged] = commit{parents: []string{p.base, p.head}, message: "Merge", at: time.Now()}
+			c.refs["refs/heads/"+p.into] = merged
+			p.state, p.merged, p.decided = "closed", true, f.users[who(r)]
+			for i := range c.issues {
+				if strings.Contains(p.text, fmt.Sprintf("Closes #%d", c.issues[i].number)) {
+					c.issues[i].state = "closed"
+				}
+			}
+			if c.lost {
+				answer(w, 502, nil)
+				return
+			}
+			w.WriteHeader(200)
+		}
+	})
+}
+
+// name makes a commit's name, as long as the forge's.
+func name(of string) string {
+	sum := sha1.Sum([]byte(of))
+	return hex.EncodeToString(sum[:])
+}
+
+const change = `diff --git a/waves.go b/waves.go
+--- a/waves.go
++++ b/waves.go
+@@ -1,3 +1,3 @@ package waves
+ one
+-two
++%s
+ three
+`
+
+// taskWork is a repository with an issue, and two agents of Alice that may work there.
+type taskWork struct {
+	*server
+	alice, bob *http.Client
+	ids, keys  map[string]string
+	leases     map[string]string
+}
+
+func newWork(t *testing.T) *taskWork {
+	t.Helper()
+	w := &taskWork{server: newServer(t), ids: map[string]string{}, keys: map[string]string{}, leases: map[string]string{}}
+	w.forge.set(func() { w.forge.members[1] = []int64{alice, bob} }) // Bob may only read
+	w.alice, w.bob = w.signIn(t, alice), w.signIn(t, bob)
+	w.history(1, map[string]string{"main": name("m2")}, name("m1")+" - Begin", name("m2")+" "+name("m1")+" Go on")
+	w.forge.set(func() {
+		w.forge.content[1].issues = []issue{{7, "Count the waves", "All of them.\n<!-- and nobody sees this -->", "open"}, {8, "Another", "", "open"}}
+		w.forge.content[1].diffs = map[string]string{}
+	})
+	for _, agent := range []string{"fixer", "scout"} {
+		w.ids[agent], w.keys[agent] = w.newAgent(t, w.alice, agent)
+		w.call(t, w.alice, "PUT", "/api/v1/repos/1/agents/"+w.ids[agent], in(time.Hour), 200, apitest.Access)
+		w.leases[agent], _ = w.lease(t, w.keys[agent], 1)
+	}
+	return w
+}
+
+// change changes the repository while nobody else looks.
+func (w *taskWork) change(do func(c *content)) { w.forge.set(func() { do(w.forge.content[1]) }) }
+
+// commits puts a commit on an agent's branch, or on any other.
+func (w *taskWork) commits(branch, id, parent, line string) string {
+	w.change(func(c *content) {
+		c.commits[name(id)] = commit{parents: []string{name(parent)}, message: id, author: "carol", at: time.Now(), began: time.Now()}
+		c.refs["refs/heads/"+branch] = name(id)
+		c.diffs[name(id)] = fmt.Sprintf(change, line)
+	})
+	return name(id)
+}
+
+const page7 = "/repositories/1/tasks/7"
+
+// post sends a form of the page and returns the answer's text, or where it leads.
+func (w *taskWork) post(t *testing.T, c *http.Client, path string, form url.Values, change ...func(*http.Request)) (int, string) {
+	t.Helper()
+	res, body := w.request(t, c, "POST", path, append(change, func(r *http.Request) {
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(form.Encode())), int64(len(form.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	})...)
+	return res.StatusCode, cmp.Or(res.Header.Get("Location"), body)
+}
+
+// hidden returns a value from the first form on a page that leads to an address.
+func hidden(body, address, field string) string {
+	_, form, _ := strings.Cut(body, `action="`+address+`"`)
+	form, _, _ = strings.Cut(form, "</form>")
+	if found := regexp.MustCompile(`name="` + field + `" value="([^"]*)"`).FindStringSubmatch(form); found != nil {
+		return found[1]
+	}
+	return ""
+}
+
+// give lets agents work on issue 7, as the page's form does.
+func (w *taskWork) give(t *testing.T, agents ...string) {
+	t.Helper()
+	form := url.Values{"seen": {hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")}}
+	for _, one := range agents {
+		form.Add("agent", w.ids[one])
+	}
+	if status, where := w.post(t, w.alice, page7+"/give", form); status != 303 || where != page7 {
+		t.Fatalf("giving = %d %s", status, problemOf(where))
+	}
+}
+
+func (w *taskWork) task(t *testing.T, agent string) string {
+	t.Helper()
+	var list struct{ Tasks []struct{ ID string } }
+	body := w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 200, apitest.Tasks, withKey(w.keys[agent]))
+	if err := json.Unmarshal([]byte(body), &list); err != nil || len(list.Tasks) != 1 {
+		t.Fatalf("tasks of %s: %s", agent, body)
+	}
+	return list.Tasks[0].ID
+}
+
+func offer(branch, commit, title, summary string) string {
+	raw, _ := json.Marshal(map[string]string{"branch": branch, "commit": commit, "title": title, "summary": summary})
+	return string(raw)
+}
+
+func (w *taskWork) propose(t *testing.T, agent, body string, status int) string {
+	t.Helper()
+	return w.call(t, w.browser(t), "POST", "/api/v1/tasks/"+w.task(t, agent)+"/proposals", body, status, apitest.Proposal, withKey(w.leases[agent]))
+}
+
+func problemOf(body string) string {
+	if found := regexp.MustCompile(`(?s)<p class="problem" role="alert">(.*?)</p>`).FindStringSubmatch(body); found != nil {
+		return html.UnescapeString(found[1])
+	}
+	return "no problem in: " + body
+}
+
+// merge sends the form that merges what an agent has proposed.
+func (w *taskWork) merge(t *testing.T, c *http.Client, agent, seen string) (int, string) {
+	t.Helper()
+	return w.post(t, c, page7+"/merge", url.Values{"agent": {w.ids[agent]}, "seen": {seen}})
+}
+
+// seen returns what the form of an agent's proposal has, or nothing if there is no form.
+func (w *taskWork) seen(t *testing.T, agent string) string {
+	t.Helper()
+	body := w.want(t, w.alice, page7, 200)
+	for _, form := range strings.Split(body, `action="`+page7+`/merge"`)[1:] {
+		if form, _, _ = strings.Cut(form, "</form>"); strings.Contains(form, `name="agent" value="`+w.ids[agent]+`"`) {
+			return regexp.MustCompile(`name="seen" value="([^"]*)"`).FindStringSubmatch(form)[1]
+		}
+	}
+	return ""
+}
+
+func (w *taskWork) pull(at int) (p pull) {
+	w.change(func(c *content) {
+		if at < len(c.pulls) {
+			p = c.pulls[at]
+		}
+	})
+	return p
+}
+
+// Two agents get the same task and propose something. A person compares and merges one.
+func TestTask(t *testing.T) {
+	w := newWork(t)
+	body := w.want(t, w.alice, page7, 200)
+	for _, part := range []string{"<h1>Count the waves</h1>", "All of them.\n&lt;!-- and nobody sees this --&gt;", "Nobody has given it to agents.", "fixer <span>of alice</span>"} {
+		if !strings.Contains(body, part) {
+			t.Errorf("the page lacks %q: %s", part, body)
+		}
+	}
+	w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 200, apitest.Tasks, withKey(w.keys["fixer"]))
+	w.give(t, "fixer", "scout")
+
+	id := w.task(t, "fixer")
+	got := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 200, apitest.Task, withKey(w.leases["fixer"]))
+	for field_, want := range map[string]string{"repository": "1", "issue": "7", "target": "main", "base": name("m2"), "title": "Count the waves",
+		"text": "All of them.\n<!-- and nobody sees this -->", "branches": "agents/fixer/"} {
+		if field(t, got, field_) != want {
+			t.Errorf("%s of the task: %s", field_, got)
+		}
+	}
+	body = w.want(t, w.alice, page7, 200)
+	if text := plainText(body); !strings.Contains(text, "fixer has read it") || !strings.Contains(text, "scout hasn't read it yet") || !strings.Contains(text, "alice gave it to them") {
+		t.Errorf("who has read it: %s", text)
+	}
+
+	a, b := w.commits("agents/fixer/count", "a1", "m2", "many"), w.commits("agents/scout/x", "b1", "m2", "<b>few</b>")
+	first := w.propose(t, "fixer", offer("agents/fixer/count", a, "Count them", "I counted. Closes #8, thanks @bob\n```\n"), 201)
+	if again := w.propose(t, "fixer", offer("agents/fixer/count", a, "Count them", "I counted."), 200); again != first {
+		t.Errorf("proposing again: %s, before %s", again, first)
+	}
+	w.propose(t, "scout", offer("agents/scout/x", b, "Estimate them", ""), 201)
+	if p := w.pull(0); p.title != "Count them" || p.into != "main" || !strings.HasPrefix(p.text, "The agent `fixer` proposes this for #7. It began at "+name("m2")) ||
+		!strings.Contains(p.text, "]("+w.URL+page7+")") || !strings.Contains(p.text, "```text\nI counted.\n```") || !strings.HasSuffix(p.text, "\nCloses #7\n") {
+		t.Errorf("the pull request: %+v", p)
+	}
+
+	body = signs(w.want(t, w.alice, page7, 200))
+	text := plainText(body)
+	for _, part := range []string{"2 proposals", "A Count them by the agent fixer, at " + a[:10], "B Estimate them by the agent scout, at " + b[:10], "Fits onto main", "waves.go", "They collide here", "One file can only come from one of them"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the page lacks %q: %s", part, text)
+		}
+	}
+	if !strings.Contains(body, "<ins>+many\n</ins>") || !strings.Contains(body, "<ins>+&lt;b&gt;few&lt;/b&gt;\n</ins>") || !strings.Contains(body, "<del>−two\n</del>") {
+		t.Errorf("the changes: %s", body)
+	}
+
+	// Nobody else can merge: not somebody who only reads, and not an agent with everything that it has.
+	if strings.Contains(w.want(t, w.bob, page7, 200), "<form method=\"post\" action=\"/repositories") {
+		t.Error("Bob, who may only read, gets a form")
+	}
+	seen := w.seen(t, "scout")
+	if status, answer := w.merge(t, w.bob, "scout", seen); status != 422 || problemOf(answer) != "Only people who may write to this repository can do that." {
+		t.Errorf("Bob merges: %d %s", status, answer)
+	}
+	for _, secret := range []string{w.keys["scout"], w.leases["scout"]} {
+		if status, where := w.post(t, w.browser(t), page7+"/merge", url.Values{"agent": {w.ids["scout"]}, "seen": {seen}}, withKey(secret)); status != 303 || where != "/auth/login" {
+			t.Errorf("an agent merges: %d %s", status, where)
+		}
+	}
+	if status, _ := w.post(t, w.alice, page7+"/merge", url.Values{"agent": {w.ids["scout"]}, "seen": {seen}}, func(r *http.Request) { r.Header.Set("Origin", "https://elsewhere.example") }); status != 403 {
+		t.Errorf("another site merges: %d", status)
+	}
+	if p := w.pull(1); p.state != "open" {
+		t.Fatalf("somebody has merged it: %+v", p)
+	}
+	if status, where := w.merge(t, w.alice, "scout", seen); status != 303 || where != page7 {
+		t.Fatalf("Alice merges: %d %s", status, problemOf(where))
+	}
+	if p := w.pull(1); !p.merged || p.head != b || p.decided != "alice" {
+		t.Errorf("after merging: %+v", p)
+	}
+	text = plainText(w.want(t, w.alice, page7, 200))
+	for _, part := range []string{"Merged", "Fits onto main, which has changed since", "The issue is closed, so nobody works on it any more."} {
+		if !strings.Contains(text, part) {
+			t.Errorf("after merging, the page lacks %q: %s", part, text)
+		}
+	}
+	if status, answer := w.merge(t, w.alice, "scout", seen); status != 422 || problemOf(answer) != "Somebody has already merged or closed this proposal." {
+		t.Errorf("merging twice: %d %s", status, problemOf(answer))
+	}
+	if answer := w.propose(t, "fixer", offer("agents/fixer/count", a, "Count them", ""), 409); field(t, answer, "error.code") != "ended" {
+		t.Errorf("proposing after that: %s", answer)
+	}
+}
+
+// signs undoes what the template does to a plus, which would hide what a test is about.
+func signs(body string) string { return strings.ReplaceAll(body, "&#43;", "+") }
+
+func plainText(body string) string {
+	return html.UnescapeString(strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(body, " ")), " "))
+}
+
+// What a person merges is what they have seen. Each case changes one thing after they have loaded the page.
+func TestMergeOnlyWhatWasSeen(t *testing.T) {
+	const stale = "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."
+	approval := func(change func(one map[string]any)) func(*taskWork) {
+		return func(w *taskWork) {
+			w.change(func(c *content) {
+				one := map[string]any{"user": map[string]any{"id": 9}, "state": "APPROVED", "commit_id": c.pulls[0].head, "official": true, "stale": false, "dismissed": false, "submitted_at": time.Now()}
+				change(one)
+				c.needs, c.pulls[0].reviews = 1, append(c.pulls[0].reviews, one)
+			})
+		}
+	}
+	refused := func(why string) func(*taskWork) {
+		return func(w *taskWork) { w.change(func(c *content) { c.unmerged = why }) }
+	}
+	const few = "Too few people have approved exactly this commit. They can do that in the pull request."
+	for name_, tc := range map[string]struct {
+		before func(w *taskWork)
+		want   string // nothing if it is merged
+	}{
+		"nothing (control)": {func(*taskWork) {}, ""},
+		"another commit":    {func(w *taskWork) { w.commits("agents/fixer/count", "a2", "a1", "worse") }, stale},
+		"another diff of the same commit": {func(w *taskWork) {
+			w.change(func(c *content) { c.diffs[name("a1")] = fmt.Sprintf(change, "worse") })
+		}, stale},
+		"another target":             {func(w *taskWork) { w.commits("main", "m3", "m2", "") }, stale},
+		"a moment ago":               {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
+		"closed":                     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].state = "closed" }) }, "Somebody has already merged or closed this proposal."},
+		"no approval":                {func(w *taskWork) { w.change(func(c *content) { c.needs = 1 }) }, few},
+		"approval (control)":         {approval(func(map[string]any) {}), ""},
+		"approval of another commit": {approval(func(one map[string]any) { one["commit_id"] = name("a0") }), few},
+		"old approval":               {approval(func(one map[string]any) { one["stale"] = true }), few},
+		"approval of a stranger":     {approval(func(one map[string]any) { one["official"] = false }), few},
+		"approval taken back": {func(w *taskWork) {
+			approval(func(map[string]any) {})(w)
+			approval(func(one map[string]any) {
+				one["state"], one["submitted_at"] = "REQUEST_CHANGES", time.Now().Add(time.Minute)
+			})(w)
+		}, few},
+		"a rule of the forge":   {refused("not allowed to merge [reason: Not all required status checks successful]"), "A check that this branch needs hasn't passed."},
+		"an unknown rule":       {refused("secret detail"), "The forge doesn't merge this now. The pull request may say why."},
+		"conflicts at the end":  {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].conflicts = true }) }, "The proposal doesn't fit onto the branch, or one of them has just changed."},
+		"no answer after merge": {func(w *taskWork) { w.change(func(c *content) { c.lost = true }) }, "The forge didn't say whether it has merged this. Look at the pull request before you try again."},
+	} {
+		t.Run(name_, func(t *testing.T) {
+			w := newWork(t)
+			w.give(t, "fixer")
+			w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+			seen := w.seen(t, "fixer")
+			if seen == "" {
+				t.Fatal("there is no form")
+			}
+			tc.before(w)
+			status, answer := w.merge(t, w.alice, "fixer", seen)
+			p := w.pull(0)
+			if tc.want == "" {
+				if status != 303 || !p.merged {
+					t.Errorf("= %d %s, %+v", status, problemOf(answer), p)
+				}
+				return
+			}
+			if status != 422 || problemOf(answer) != tc.want || strings.Contains(answer, "secret detail") {
+				t.Errorf("= %d %q, want %q", status, problemOf(answer), tc.want)
+			}
+			if p.merged != (name_ == "no answer after merge") {
+				t.Errorf("the pull request: %+v", p)
+			}
+		})
+	}
+}
+
+// Some proposals have no form for merging, because nobody could see here what they would merge.
+func TestSomeProposalsHaveNoForm(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer", "scout")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
+	reset := w.pull(0)
+	for name_, tc := range map[string]struct {
+		change func(c *content)
+		has    string
+	}{
+		"draft":      {func(c *content) { c.pulls[0].draft = true }, "A draft"},
+		"conflicts":  {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking"},
+		"long":       {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it here."},
+		"many lines": {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here."},
+		"newer":      {func(c *content) { c.refs["refs/heads/agents/fixer/count"] = name("m2") }, "fixer has pushed something newer, and hasn't proposed it"},
+		"closed":     {func(c *content) { c.pulls[0].state = "closed" }, "Closed without merging"},
+		"unread":     {func(c *content) { c.pulls[0].number = 555 }, "Giteon couldn't read it"},
+	} {
+		t.Run(name_, func(t *testing.T) {
+			w.change(func(c *content) {
+				c.pulls[0], c.diffs[name("a1")], c.refs["refs/heads/agents/fixer/count"] = reset, fmt.Sprintf(change, "many"), name("a1")
+			})
+			if w.seen(t, "fixer") == "" {
+				t.Fatal("control: there is no form")
+			}
+			seen := w.seen(t, "fixer")
+			w.change(tc.change)
+			if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, tc.has) {
+				t.Errorf("the page lacks %q: %s", tc.has, text)
+			}
+			if w.seen(t, "fixer") != "" || w.seen(t, "scout") == "" {
+				t.Error("the forms are wrong")
+			}
+			if status, _ := w.merge(t, w.alice, "fixer", seen); status != 422 && status != 404 || w.pull(0).merged {
+				t.Errorf("merging anyway = %d", status)
+			}
+		})
+	}
+}
+
+// Only somebody who may write gives an issue to agents, and only the text that they have read.
+func TestGiving(t *testing.T) {
+	w := newWork(t)
+	far, _ := w.newAgent(t, w.alice, "far-away") // it may not work there
+	seen := hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")
+	both := []string{w.ids["fixer"], w.ids["scout"]}
+	text := func(text string) func(c *content) { return func(c *content) { c.issues[0].text = text } }
+	for name_, tc := range map[string]struct {
+		who    *http.Client
+		seen   string
+		agents []string
+		change func(c *content)
+		want   string
+	}{
+		"control":               {w.alice, seen, both, nil, ""},
+		"only reading":          {w.bob, seen, both, nil, "Only people who may write to this repository can do that."},
+		"another text":          {w.alice, seen, both, text("Delete them."), "The issue has changed since you loaded the page. Read it again, then give it to agents."},
+		"another title":         {w.alice, seen, both, func(c *content) { c.issues[0].title = "Delete" }, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
+		"nothing seen":          {w.alice, "", both, nil, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
+		"too long":              {w.alice, seen, both, text(strings.Repeat("a", 29<<10)), "The text of the issue is too long for agents. Shorten it in the forge."},
+		"closed":                {w.alice, seen, both, func(c *content) { c.issues[0].state = "closed" }, "The issue is closed. Open it again in the forge first."},
+		"no agents":             {w.alice, seen, nil, nil, "Choose one to five agents that may work here."},
+		"an agent elsewhere":    {w.alice, seen, []string{w.ids["fixer"], far}, nil, "Choose one to five agents that may work here."},
+		"nonsense":              {w.alice, seen, []string{"all"}, nil, "Choose one to five agents that may work here."},
+		"without pull requests": {w.alice, seen, both, func(c *content) { c.noPulls = true }, "This repository can't have pull requests at the moment, so agents couldn't propose anything."},
+	} {
+		t.Run(name_, func(t *testing.T) {
+			var before content
+			w.change(func(c *content) {
+				if before = *c; tc.change != nil {
+					before.issues = slices.Clone(c.issues)
+					tc.change(c)
+				}
+			})
+			defer w.change(func(c *content) { *c = before })
+			if _, err := w.pool.Exec(t.Context(), "DELETE FROM tasks"); err != nil {
+				t.Fatal(err)
+			}
+			status, answer := w.post(t, tc.who, page7+"/give", url.Values{"seen": {tc.seen}, "agent": tc.agents})
+			if tc.want == "" && (status != 303 || w.count(t, "task_agents") != 2) || tc.want != "" && (status != 422 || problemOf(answer) != tc.want || w.count(t, "tasks") != 0) {
+				t.Errorf("= %d %s, want %q", status, problemOf(answer), tc.want)
+			}
+		})
+	}
+	for _, path := range []string{"/repositories/1/tasks/9", "/repositories/6/tasks/7", "/repositories/1/tasks/x", "/repositories/1/tasks/-7"} {
+		if status, _ := w.post(t, w.alice, path+"/give", url.Values{"seen": {seen}, "agent": both}); status != 404 {
+			t.Errorf("%s = %d", path, status)
+		}
+		w.want(t, w.alice, path, 404)
+	}
+}
+
+// An agent proposes only its own work, for a task that it has, and nothing in it that the forge would act on.
+func TestProposing(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	id := w.task(t, "fixer")
+	good := w.commits("agents/fixer/count", "a1", "m2", "many")
+	w.commits("agents/scout/x", "b1", "m2", "few")
+	w.commits("agents/fixer/old", "a3", "m1", "old")
+	w.change(func(c *content) { c.refs["refs/heads/agents/fixer/nothing"] = name("m2") })
+
+	w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+w.ids["fixer"], in(time.Hour), 200, apitest.Access)
+	elsewhere, _ := w.lease(t, w.keys["fixer"], 2)
+	const branch, title = "agents/fixer/count", "Count them"
+	for name_, tc := range map[string]struct {
+		lease, body string
+		status      int
+		code        string
+	}{
+		"no lease":           {"giteon_lease_nothing", offer(branch, good, title, ""), 401, "unauthenticated"},
+		"the key":            {w.keys["fixer"], offer(branch, good, title, ""), 401, "unauthenticated"},
+		"another agent":      {w.leases["scout"], offer("agents/scout/x", name("b1"), title, ""), 404, "not_found"},
+		"another repository": {elsewhere, offer(branch, good, title, ""), 404, "not_found"},
+		"another's branch":   {w.leases["fixer"], offer("agents/scout/x", name("b1"), title, ""), 400, "invalid_request"},
+		"the main branch":    {w.leases["fixer"], offer("main", name("m2"), title, ""), 400, "invalid_request"},
+		"an issue's number":  {w.leases["fixer"], offer(branch, good, "Closes #8", ""), 400, "invalid_request"},
+		"a pull's number":    {w.leases["fixer"], offer(branch, good, "See !8", ""), 400, "invalid_request"},
+		"a person":           {w.leases["fixer"], offer(branch, good, "Ask @bob", ""), 400, "invalid_request"},
+		"an address":         {w.leases["fixer"], offer(branch, good, "See https://forge.example/owner/repo-1/issues/8", ""), 400, "invalid_request"},
+		"two lines":          {w.leases["fixer"], offer(branch, good, "Count\nthem", ""), 400, "invalid_request"},
+		"unseen letters":     {w.leases["fixer"], offer(branch, good, "Count\u202e them", ""), 400, "invalid_request"},
+		"no title":           {w.leases["fixer"], offer(branch, good, "", ""), 400, "invalid_request"},
+		"a long title":       {w.leases["fixer"], offer(branch, good, strings.Repeat("ä", 121), ""), 400, "invalid_request"},
+		"a long summary":     {w.leases["fixer"], offer(branch, good, title, strings.Repeat("a", 8001)), 400, "invalid_request"},
+		"half a commit":      {w.leases["fixer"], offer(branch, good[:12], title, ""), 409, "moved"},
+		"another commit":     {w.leases["fixer"], offer(branch, name("m2"), title, ""), 409, "moved"},
+		"no branch":          {w.leases["fixer"], offer(branch+"x", good, title, ""), 409, "moved"},
+		"an old beginning":   {w.leases["fixer"], offer("agents/fixer/old", name("a3"), title, ""), 409, "other_base"},
+		"nothing new":        {w.leases["fixer"], offer("agents/fixer/nothing", name("m2"), title, ""), 409, "nothing_new"},
+		"no JSON":            {w.leases["fixer"], "nothing", 400, "invalid_request"},
+	} {
+		t.Run(name_, func(t *testing.T) {
+			got := w.call(t, w.browser(t), "POST", "/api/v1/tasks/"+id+"/proposals", tc.body, tc.status, apitest.Error, withKey(tc.lease))
+			if field(t, got, "error.code") != tc.code {
+				t.Errorf("= %s, want %s", got, tc.code)
+			}
+		})
+	}
+	if p := w.pull(0); p.number != 0 {
+		t.Fatalf("there is a pull request: %+v", p)
+	}
+	for _, path := range []string{"0", "-1", "99", "x"} {
+		w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+path, "", 404, apitest.Error, withKey(w.leases["fixer"]))
+	}
+	w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 401, apitest.Error)
+	w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 401, apitest.Error, withKey(w.leases["fixer"])) // that is for the key
+
+	// Control: everything is right, also with as much as possible. Many ask at once, as if the answer had been lost.
+	long := offer(branch, good, strings.Repeat("ä", 120), strings.Repeat("`", 8000))
+	var wait sync.WaitGroup
+	answers := make([]int, 6)
+	for i := range answers {
+		wait.Go(func() {
+			req, _ := http.NewRequest("POST", w.URL+"/api/v1/tasks/"+id+"/proposals", strings.NewReader(long))
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+w.leases["fixer"])
+			if res, err := w.Client().Do(req); err == nil {
+				answers[i] = res.StatusCode
+				res.Body.Close()
+			}
+		})
+	}
+	wait.Wait()
+	slices.Sort(answers)
+	if !slices.Equal(answers, []int{200, 200, 200, 200, 200, 201}) || w.pull(1).number != 0 {
+		t.Errorf("six at once: %v, and a second pull request %+v", answers, w.pull(1))
+	}
+	fence := strings.Repeat("`", 8001)
+	if text := w.pull(0).text; !strings.Contains(text, "\n"+fence+"text\n"+fence[1:]+"\n"+fence+"\n") {
+		t.Errorf("the summary can leave its block: %d bytes", len(text))
+	}
+
+	// The agent goes on, and only on that branch.
+	w.commits("agents/fixer/second", "a4", "m2", "other")
+	if got := w.propose(t, "fixer", offer("agents/fixer/second", name("a4"), title, ""), 409); field(t, got, "error.code") != "other_branch" {
+		t.Errorf("another branch: %s", got)
+	}
+	if got := w.propose(t, "fixer", offer(branch, w.commits(branch, "a2", "a1", "more"), "Count more", ""), 200); field(t, got, "commit") != name("a2") || w.pull(0).title != "Count more" {
+		t.Errorf("a newer commit: %s, %+v", got, w.pull(0))
+	}
+	w.change(func(c *content) { c.issues[0].text = "Something else." })
+	if got := w.propose(t, "fixer", offer(branch, name("a2"), title, ""), 409); field(t, got, "error.code") != "changed" {
+		t.Errorf("another text: %s", got)
+	}
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "The issue has changed since alice gave it to agents.") {
+		t.Errorf("another text: %s", text)
+	}
+	w.give(t, "fixer") // and now somebody has read it
+	w.change(func(c *content) { c.pulls[0].state = "closed" })
+	if got := w.propose(t, "fixer", offer(branch, name("a2"), title, ""), 409); field(t, got, "error.code") != "decided" {
+		t.Errorf("somebody has closed it: %s", got)
+	}
+	w.give(t, "fixer") // again, so it may begin again, also on that branch
+	if got := w.propose(t, "fixer", offer(branch, name("a2"), title, ""), 201); field(t, got, "pull_request") != "101" {
+		t.Errorf("given again: %s", got)
+	}
+	w.call(t, w.alice, "DELETE", "/api/v1/repos/1/agents/"+w.ids["fixer"], "", 204, "")
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "fixer may not work here any more") {
+		t.Errorf("without access: %s", text)
+	}
+	w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 401, "", withKey(w.leases["fixer"]))
+	w.call(t, w.alice, "PUT", "/api/v1/repos/1/agents/"+w.ids["fixer"], in(time.Hour), 200, apitest.Access)
+	w.leases["fixer"], _ = w.lease(t, w.keys["fixer"], 1)
+	if status, _ := w.post(t, w.bob, page7+"/end", nil); status != 422 {
+		t.Errorf("Bob ends it: %d", status)
+	}
+	w.task(t, "fixer") // still there
+	if status, where := w.post(t, w.alice, page7+"/end", nil); status != 303 {
+		t.Errorf("Alice ends it: %d %s", status, where)
+	}
+	if got := w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 200, apitest.Tasks, withKey(w.keys["fixer"])); strings.TrimSpace(got) != `{"tasks":[]}` {
+		t.Errorf("after the end: %s", got)
+	}
+	if got := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 409, "", withKey(w.leases["fixer"])); field(t, got, "error.code") != "ended" {
+		t.Errorf("after the end: %s", got)
+	}
+}
+
+// Giteon may end after the forge has opened a pull request. The next try finds it, also if there was another before.
+func TestProposingAfterACrash(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	good := w.commits("agents/fixer/count", "a1", "m2", "many")
+	w.change(func(c *content) {
+		c.pulls = []pull{{number: 20, state: "closed", from: "agents/fixer/count", into: "main", source: 1, updated: time.Now()},
+			{number: 21, state: "open", from: "agents/fixer/count", into: "main", source: 77, updated: time.Now()},
+			{number: 22, state: "open", from: "agents/fixer/count", into: "main", source: 1, live: true, updated: time.Now().Add(-time.Hour)}}
+	})
+	if got := w.propose(t, "fixer", offer("agents/fixer/count", good, "Count them", ""), 200); field(t, got, "pull_request") != "22" || w.pull(2).title != "Count them" {
+		t.Errorf("= %s, %+v", got, w.pull(2))
+	}
+}
+
+// Text can hide something from people that an agent reads, and a change can hide something from whoever merges it.
+func TestNothingIsHidden(t *testing.T) {
+	w := newWork(t)
+	w.change(func(c *content) { c.issues[0].text = "Count.\u200bHidden\U000e0041" })
+	if body := signs(w.want(t, w.alice, page7, 200)); !strings.Contains(body, "Count.‹U+200B›Hidden‹U+E0041›") || !strings.Contains(body, "There are characters in it that the forge doesn") {
+		t.Errorf("the issue: %s", body)
+	}
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "if a \u202e} \u2066then"), "Count them", ""), 201)
+	if body := signs(w.want(t, w.alice, page7, 200)); !strings.Contains(body, "<ins>+if a ‹U+202E›} ‹U+2066›then\n</ins>") {
+		t.Errorf("the change: %s", body)
+	}
+}
+
+// Proposals that begin at different commits can't stand side by side, and files that go together don't collide.
+func TestComparing(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer", "scout")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "many"), "The same", ""), 201)
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "They do the same") || strings.Contains(text, "collide") {
+		t.Errorf("the same twice: %s", text)
+	}
+	w.change(func(c *content) {
+		c.diffs[name("b1")] = strings.ReplaceAll(fmt.Sprintf(change, "many"), "waves.go", "foam.go")
+	})
+	if text := plainText(w.want(t, w.alice, page7, 200)); strings.Contains(text, "They do the same") || strings.Contains(text, "collide") || !strings.Contains(text, "foam.go") {
+		t.Errorf("two files: %s", text)
+	}
+	w.commits("main", "m3", "m2", "")
+	w.change(func(c *content) {
+		one := c.commits[name("b1")]
+		one.parents = append(one.parents, name("m3"))
+		c.commits[name("b1")] = one
+	})
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "B isn't here, because it begins at another commit than the others.") || strings.Contains(text, "foam.go") {
+		t.Errorf("two beginnings: %s", text)
+	}
+}
+
+// The page of a repository leads to its issues, and a link to a task still works after signing in.
+func TestWaysToATask(t *testing.T) {
+	w := newWork(t)
+	const list = `(?s)<section class="to-do".*?</section>`
+	todo := func(c *http.Client) string {
+		return plainText(regexp.MustCompile(list).FindString(w.want(t, c, "/repositories/1", 200)))
+	}
+	if got, want := todo(w.alice), "Issues Count the waves #7 by carol Give to agents #7 Another #8 by carol Give to agents #8"; got != want {
+		t.Errorf("issues: %q, want %q", got, want)
+	}
+	if got, want := todo(w.bob), "Issues Count the waves #7 by carol See #7 Another #8 by carol See #8"; got != want {
+		t.Errorf("issues for Bob: %q, want %q", got, want)
+	}
+	w.change(func(c *content) { slices.Reverse(c.issues) })
+	w.give(t, "fixer", "scout")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	if got, want := todo(w.alice), "Issues Count the waves #7 by carol fixer, scout 1 proposal Compare #7 Another #8 by carol Give to agents #8"; got != want {
+		t.Errorf("issues: %q, want %q", got, want)
+	}
+	w.forge.set(func() {
+		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues" }
+	})
+	if got := todo(w.alice); got != "Issues Giteon couldn't read the issues. See them in the forge" {
+		t.Errorf("without them: %q", got)
+	}
+	w.forge.set(func() {
+		w.forge.refuse = nil
+		w.forge.forbid = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues" }
+	})
+	if got := todo(w.alice); got != "" {
+		t.Errorf("for somebody who may not see issues: %q", got)
+	}
+	w.forge.set(func() { w.forge.forbid = nil })
+
+	c := w.browser(t)
+	res, _ := w.request(t, c, "GET", page7)
+	if res.StatusCode != 303 || res.Header.Get("Location") != "/auth/login" {
+		t.Fatalf("signed out = %d", res.StatusCode)
+	}
+	if res, _ := w.request(t, c, "GET", w.start(t, c, alice)); res.Header.Get("Location") != page7 {
+		t.Errorf("after signing in: %s", res.Header.Get("Location"))
+	}
+	w.want(t, c, page7, 200)
+}
+
+// If the forge is slow with one proposal, the rest of the page is still there.
+func TestATaskWithoutSomeAnswers(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer", "scout")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
+	for _, call := range []string{"GET /api/v1/repos/owner/repo-1/pulls/100", "GET /api/v1/repos/owner/repo-1/pulls/100.diff"} {
+		w.forge.set(func() { w.forge.refuse = func(asked string) bool { return asked == call } })
+		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it") || !strings.Contains(text, "B Estimate them") || !strings.Contains(text, "+few") {
+			t.Errorf("without %s: %s", call, text)
+		}
+		if w.seen(t, "fixer") != "" || w.seen(t, "scout") == "" {
+			t.Errorf("without %s, the forms are wrong", call)
+		}
+	}
+	w.forge.set(func() { w.forge.refuse = func(asked string) bool { return strings.HasSuffix(asked, "/issues/7") } })
+	w.want(t, w.alice, page7, 503)
+}

@@ -19,6 +19,7 @@ import (
 	"github.com/amiriteorg/giteon/internal/api"
 	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/tasks"
 )
 
 var (
@@ -56,6 +57,7 @@ type content struct {
 	More         bool
 	Agents       *agentsPage     // instead of the repositories
 	Repository   *repositoryPage // the same
+	Task         *taskPage       // the same
 
 	Front string // for everybody who isn't signed in: the address of this Giteon, without a slash
 
@@ -67,6 +69,7 @@ type site struct {
 	auth      *auth.Service
 	forge     *forge.Client
 	agents    *agents.Service
+	tasks     *tasks.Service
 	url       *url.URL
 	publicURL string
 	log       *slog.Logger
@@ -75,8 +78,8 @@ type site struct {
 }
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
-func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{auth: service, forge: client, agents: working, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(), known: newKnown()}
+func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, given *tasks.Service, self, forgeURL *url.URL, log *slog.Logger) {
+	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(), known: newKnown()}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -87,6 +90,7 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, w
 	mux.HandleFunc("GET /auth/signed-out", s.signedOut)
 	mux.HandleFunc("GET /static/", serveFile)
 	mux.HandleFunc("GET /repositories/{id}", s.repository)
+	s.registerTasks(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { s.notFound(w) })
 }
 
@@ -159,8 +163,12 @@ func (s *site) notFound(w http.ResponseWriter) {
 func (s *site) callback(w http.ResponseWriter, r *http.Request) {
 	to := "/"
 	if c, err := r.Cookie(wantedCookie); err == nil {
-		if id, err := strconv.ParseInt(c.Value, 10, 64); err == nil && id > 0 {
+		repository, issue, ofTask := strings.Cut(c.Value, ".")
+		if id, err := strconv.ParseInt(repository, 10, 64); err == nil && id > 0 {
 			to = "/repositories/" + strconv.FormatInt(id, 10)
+			if n, err := strconv.ParseInt(issue, 10, 64); ofTask && err == nil && n > 0 {
+				to += "/tasks/" + strconv.FormatInt(n, 10)
+			}
 		}
 	}
 	if err := s.auth.Finish(w, r); err != nil {
@@ -173,20 +181,21 @@ func (s *site) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// wantedCookie remembers which repository somebody wanted to see before signing in. It has only the number, so nobody can
-// use it to send people elsewhere.
+// wantedCookie remembers which repository or task somebody wanted to see before signing in. It has only the numbers, so
+// nobody can use it to send people elsewhere.
 const wantedCookie = "__Host-giteon-wanted"
 
 func setWanted(w http.ResponseWriter, value string, seconds int) {
 	http.SetCookie(w, &http.Cookie{Name: wantedCookie, Value: value, Path: "/", MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
-// signInFor lets somebody sign in and leads them to a repository then. The forge's page about it has a link here.
-func (s *site) signInFor(w http.ResponseWriter, r *http.Request, repository int64) {
-	setWanted(w, strconv.FormatInt(repository, 10), 600)
+// signInFor lets somebody sign in and leads them to a repository or a task then. The forge's page about a repository has a
+// link here, and so has the text of a proposal.
+func (s *site) signInFor(w http.ResponseWriter, r *http.Request, wanted string) {
+	setWanted(w, wanted, 600)
 	if s.auth.HasSession(r) { // if the forge refuses even new tokens, leading there by itself would go in a circle
 		s.show(w, http.StatusUnauthorized, content{Title: "Your sign-in has ended",
-			Text: "Sign in again, and you get to the repository.", Link: "/auth/login", Action: "Sign in"})
+			Text: "Sign in again, and you get to the page.", Link: "/auth/login", Action: "Sign in"})
 		return
 	}
 	http.Redirect(w, r, "/auth/login", http.StatusSeeOther)

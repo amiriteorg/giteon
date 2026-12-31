@@ -155,8 +155,7 @@ func TestAgents(t *testing.T) {
 	nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(hiddenID)}, http.StatusForbidden, "")
 	lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
 	token, address := lease["token"].(string), lease["clone_url"].(string)
-	vars := append(env.gitEnv(t, nil), "LEASE="+token, "GIT_CONFIG_COUNT=1", "GIT_CONFIG_KEY_0=credential."+env.url(env.giteonHost)+".helper",
-		`GIT_CONFIG_VALUE_0=!f() { echo username=agent; echo "password=$LEASE"; }; f`)
+	vars := worked{lease: token}.vars(t)
 	git := func(dir string, args ...string) (string, error) {
 		t.Helper()
 		return run(t, dir, vars, "git", args...)

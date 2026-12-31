@@ -267,8 +267,8 @@ paths:
       operationId: createLease
       summary: Open one repository for an hour
       description: >-
-        For agents. The token is the password for Git at the clone_url; the user name doesn't matter. It is good for nothing
-        else, and the forge doesn't know it.
+        For agents. The token is the password for Git at the clone_url; the user name doesn't matter. It also opens the agent's tasks in this
+        repository. It is good for nothing else, and the forge doesn't know it.
       security: [{ key: [] }]
       requestBody:
         required: true
@@ -285,12 +285,83 @@ paths:
           description: The lease
           content: { application/json: { schema: { $ref: "#/components/schemas/Lease" } } }
         default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks:
+    get:
+      operationId: listTasks
+      summary: The agent's open tasks
+      description: >-
+        In the repositories where the agent may work now, the last given first, 100 at most. The text is missing here,
+        because the forge has to say who may read it.
+      security: [{ key: [] }]
+      responses:
+        "200":
+          description: The tasks
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  tasks: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/Task" } }
+                required: [tasks]
+                additionalProperties: false
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{task}:
+    get:
+      operationId: getTask
+      summary: One task, with the text of its issue
+      description: >-
+        Only while the issue has the text that a person has read and given to agents. After a change, the answer is 409 changed
+        until somebody gives it again. Comments on the issue are not part of the task, as anybody can write them.
+      security: [{ lease: [] }]
+      parameters: [{ $ref: "#/components/parameters/Task" }]
+      responses:
+        "200":
+          description: The task
+          content: { application/json: { schema: { $ref: "#/components/schemas/Task" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/tasks/{task}/proposals:
+    post:
+      operationId: propose
+      summary: Propose a commit for a task
+      description: >-
+        Push the commit first, to a branch of the agent. It has to be the branch's last one, and to contain the task's base. Giteon opens
+        a pull request as the agent's owner, or changes the one that is there. An agent has one proposal for each task, always from
+        the same branch. For a better version, push to that branch and propose the new commit. Only a person can merge it.
+      security: [{ lease: [] }]
+      parameters: [{ $ref: "#/components/parameters/Task" }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                branch: { type: string, description: Without refs/heads/ }
+                commit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+                title:
+                  type: string
+                  minLength: 1
+                  maxLength: 120
+                  description: "One line, without numbers of issues, names of people or addresses, such as #1, @name or https://"
+                summary: { type: string, maxLength: 8000, description: What the agent did and how it checked that. People see it as plain text. }
+              required: [branch, commit, title]
+              additionalProperties: false
+      responses:
+        "200":
+          description: The proposal was there already, and has this commit now
+          content: { application/json: { schema: { $ref: "#/components/schemas/Proposal" } } }
+        "201":
+          description: The new proposal
+          content: { application/json: { schema: { $ref: "#/components/schemas/Proposal" } } }
+        default: { $ref: "#/components/responses/Error" }
 components:
   parameters:
+    Task: { name: task, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
     Repository: { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
     Agent: { name: agent, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
   securitySchemes:
     key: { type: http, scheme: bearer, description: "An agent's key. It works only where this is named." }
+    lease: { type: http, scheme: bearer, description: "An agent's lease for the repository of the task. It works only where this is named, and for Git." }
     session:
       type: apiKey
       in: cookie
@@ -299,8 +370,8 @@ components:
   responses:
     Error:
       description: >-
-        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 409 not_followed, busy or name_taken,
-        410 cursor_lost, 429 too_many, 500 internal, 503 unavailable
+        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 409 not_followed, busy, name_taken, or for tasks ended,
+        changed, no_pull_requests, moved, other_base, nothing_new, other_branch or decided, 410 cursor_lost, 429 too_many, 500 internal, 503 unavailable
       headers:
         X-Request-Id: { schema: { type: string, format: uuid } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -370,6 +441,30 @@ components:
         branches: { type: string, description: The names of the branches that the agent may change begin with this. }
       required: [token, expires_at, clone_url, repository, default_branch, branches]
       additionalProperties: false
+    Task:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        repository: { $ref: "#/components/schemas/Id" }
+        issue: { type: integer, minimum: 1, description: Its number in the repository }
+        target: { type: string, description: The branch that the work is for }
+        base: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$", description: The commit at which the work begins. It is the same for all agents. }
+        until: { type: string, format: date-time }
+        proposal: { $ref: "#/components/schemas/Proposal", description: What this agent has proposed }
+        title: { type: string, description: Only for one task }
+        text: { type: string, description: "The same. Absent if the issue has none." }
+        branches: { type: string, description: The names of the branches that the agent may change begin with this. Only for one task. }
+      required: [id, repository, issue, target, base, until]
+      additionalProperties: false
+    Proposal:
+      type: object
+      properties:
+        branch: { type: string }
+        commit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
+        pull_request: { type: integer, minimum: 1, description: Its number in the repository }
+        proposed_at: { type: string, format: date-time, description: When the agent first named this commit }
+      required: [branch, commit, pull_request, proposed_at]
+      additionalProperties: false
     Following:
       type: object
       properties:
@@ -411,7 +506,7 @@ components:
         error:
           type: object
           properties:
-            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, not_followed, busy, name_taken, cursor_lost, too_many, internal, unavailable] }
+            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, not_followed, busy, name_taken, ended, changed, no_pull_requests, moved, other_base, nothing_new, other_branch, decided, cursor_lost, too_many, internal, unavailable] }
             message: { type: string, maxLength: 500 }
             correlation_id: { type: string, format: uuid, description: The same as X-Request-Id }
           required: [code, message, correlation_id]

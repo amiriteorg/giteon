@@ -61,8 +61,9 @@ func cut(text string) string {
 }
 
 // Commits returns the last ones up to from, without those that not has too, if it is set. The newest come first. Total
-// says how many there are, also with ErrTooLarge. If people have written much into them, it returns fewer. It doesn't ask how many lines they change, because the forge has to
-// compare every commit for that, and somebody can make one that takes seconds.
+// says how many there are, also with ErrTooLarge. If people have written much into them, it returns fewer. It doesn't ask
+// how many lines they change, because the forge has to compare every commit for that, and somebody can make one that takes
+// seconds.
 func (c *Client) Commits(ctx context.Context, access string, r Repository, from, not string, most int) (list []Commit, total int, err error) {
 	query := url.Values{"sha": {from}, "stat": {"false"}, "files": {"false"}, "verification": {"false"}, "page": {"1"}}
 	if not != "" {
@@ -152,15 +153,34 @@ func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, mos
 }
 
 // OpenPull returns what one of them asks for.
-func (c *Client) OpenPull(ctx context.Context, access string, r Repository, number int64) (w Work, err error) {
-	_, err = c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &w)
-	if err == nil && w.Base.Ref == "" {
+func (c *Client) OpenPull(ctx context.Context, access string, r Repository, number int64) (Work, error) {
+	p, err := c.Pull(ctx, access, r, number)
+	return p.Work, err
+}
+
+// Pull is a pull request that can be decided already.
+type Pull struct {
+	Work
+	Title     string    `json:"title"`
+	HTMLURL   string    `json:"html_url"`
+	State     string    `json:"state"`
+	Draft     bool      `json:"draft"`
+	Merged    bool      `json:"merged"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Fits      bool      `json:"mergeable"`  // the forge has tried it, and nothing in the files is against merging it
+	Begins    string    `json:"merge_base"` // the last commit that it has in common with the branch that it is for
+}
+
+// Pull returns one, open or not.
+func (c *Client) Pull(ctx context.Context, access string, r Repository, number int64) (p Pull, err error) {
+	_, err = c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &p)
+	if err == nil && p.Base.Ref == "" {
 		err = fmt.Errorf("%w: a pull request into nothing", ErrUnavailable)
 	}
-	if strings.HasPrefix(w.Head.Ref, "refs/pull/") { // the forge's own name for it, because the branch is gone
-		w.Head.Ref = ""
+	if strings.HasPrefix(p.Head.Ref, "refs/pull/") { // the forge's own name for it, because the branch is gone
+		p.Head.Ref = ""
 	}
-	return w, err
+	return p, err
 }
 
 // Merged says whether everything on a branch, up to its last commit id, was merged by a pull request into base. After a

@@ -1,0 +1,432 @@
+package web
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/amiriteorg/giteon/internal/compare"
+	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/tasks"
+)
+
+// taskPage is about an issue: what agents get to read, which of them work on it, and what they propose.
+type taskPage struct {
+	forge.Repository
+	Issue       forge.Issue
+	Title, Text string // of the issue, as agents get it
+	Unseen      bool   // it has characters that nobody would see in the forge
+	Seen        string // names this text
+
+	Task    *tasks.Task // nil if nobody has given it to agents
+	Changed bool        // it has another text now
+	By      string      // who has given it, if the forge says their name
+
+	Usable  bool     // the repository can have proposals
+	Choices []choice // agents that may work there
+
+	Proposals []*proposal
+	Apart     []*proposal // that can't be put beside the others
+	Files     []changed
+	Problem   string // what was wrong with the form
+}
+
+type choice struct {
+	ID          int64
+	Name, Owner string
+	On          bool // it works on this
+	Stays       bool // it does whatever somebody chooses, because it has proposed something
+}
+
+// proposal is what one agent has made.
+type proposal struct {
+	tasks.Member
+	tasks.Look
+	Key       string // names it on the page
+	Unread    bool   // the forge didn't say enough about it
+	Newer     bool   // the agent has pushed something that it hasn't proposed
+	Moved     bool   // the branch that it is for has changed since the work began
+	Mergeable bool   // this person may try it, here
+
+	files []compare.File
+}
+
+// changed is a file that proposals change. Each of them has a side.
+type changed struct {
+	Name       string
+	Same, Meet bool // all do the same to it, or Git couldn't put them together
+	Open       bool
+	Sides      []side
+}
+
+type side struct {
+	Of             []*proposal // more than one if they do the same
+	Kind           compare.Kind
+	Name           string // if that is another one now
+	Added, Removed int
+	Parts          []piece
+}
+
+type piece struct {
+	Line    int
+	Heading string
+	Runs    []run
+}
+
+// run is some lines that all stay, come or go.
+type run struct{ Kind, Text string }
+
+func (s *site) registerTasks(mux *http.ServeMux) {
+	const page = "/repositories/{id}/tasks/{issue}"
+	mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { s.task(w, r, nil) })
+	mux.HandleFunc("POST "+page+"/give", func(w http.ResponseWriter, r *http.Request) {
+		s.task(w, r, func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error {
+			var chosen []int64
+			for _, value := range r.PostForm["agent"] {
+				id, err := strconv.ParseInt(value, 10, 64)
+				if err != nil {
+					return tasks.ErrAgents
+				}
+				chosen = append(chosen, id)
+			}
+			return s.tasks.Give(ctx, access, person, p.Repository, issue, r.PostFormValue("seen"), chosen)
+		})
+	})
+	mux.HandleFunc("POST "+page+"/end", func(w http.ResponseWriter, r *http.Request) {
+		s.task(w, r, func(ctx context.Context, _ string, _ int64, p *taskPage, issue int64) error {
+			return s.tasks.End(ctx, p.Repository, issue)
+		})
+	})
+	mux.HandleFunc("POST "+page+"/merge", func(w http.ResponseWriter, r *http.Request) {
+		s.task(w, r, func(ctx context.Context, access string, _ int64, p *taskPage, issue int64) error {
+			agent, err := strconv.ParseInt(r.PostFormValue("agent"), 10, 64)
+			if err != nil {
+				return tasks.ErrNoTask
+			}
+			err = s.tasks.Merge(ctx, access, p.Repository, issue, agent, r.PostFormValue("seen"))
+			if errors.Is(err, forge.ErrUnavailable) {
+				s.log.ErrorContext(ctx, "merging failed", "error", err)
+				return errNoAnswer
+			}
+			return err
+		})
+	})
+}
+
+var errNoAnswer = errors.New("the forge didn't say whether it has merged something")
+
+// task does what a form asks for, and shows the page. What a form asks for is not done a second time if somebody loads
+// the page again.
+func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	issue, wrong := strconv.ParseInt(r.PathValue("issue"), 10, 64)
+	if err != nil || wrong != nil || id <= 0 || issue <= 0 {
+		s.notFound(w)
+		return
+	} else if err := r.ParseForm(); err != nil {
+		s.show(w, http.StatusBadRequest, content{Title: "That was too much", Text: "Giteon couldn't read the form.", Link: "/", Action: "Go to your repositories"})
+		return
+	}
+	numbers := strconv.FormatInt(id, 10) + "." + strconv.FormatInt(issue, 10)
+	address := "/repositories/" + strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
+	c, p := content{Forge: s.publicURL}, &taskPage{}
+	if !s.look(w, r, &c, numbers, func(ctx context.Context, access string, user forge.User) (err error) {
+		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
+			return err
+		}
+		if do != nil {
+			if err := do(ctx, access, user.ID, p, issue); err == nil {
+				return nil
+			} else if p.Problem = refusal(err); p.Problem == "" {
+				return err
+			}
+		}
+		return s.readTask(ctx, access, p, issue)
+	}) {
+		return
+	}
+	status := http.StatusOK
+	if do != nil {
+		if p.Problem == "" {
+			http.Redirect(w, r, address, http.StatusSeeOther)
+			return
+		}
+		status = http.StatusUnprocessableEntity
+	}
+	c.Title, c.Task = p.Title, p
+	s.show(w, status, c)
+}
+
+// readTask finds out everything that the page shows.
+func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue int64) (err error) {
+	ctx, cancel := context.WithTimeout(ctx, LongestLook)
+	defer cancel()
+	if p.Issue, err = s.forge.Issue(ctx, access, p.Repository, issue); err != nil {
+		return err
+	}
+	var unseen [2]bool
+	p.Title, unseen[0] = visible(p.Issue.Title)
+	p.Text, unseen[1] = visible(p.Issue.Text)
+	p.Seen, p.Unseen, p.Usable = s.tasks.Seen(p.Issue), unseen[0] || unseen[1], tasks.Usable(p.Repository)
+	if !p.Permissions.Pull {
+		return nil
+	}
+	t, err := s.tasks.Of(ctx, p.ID, issue)
+	if err == nil {
+		p.Task, p.Changed = &t, !s.tasks.Same(t, p.Issue)
+	} else if !errors.Is(err, tasks.ErrNoTask) {
+		return err
+	}
+	here, writers, err := s.workers(ctx, access, p.Repository)
+	if err != nil {
+		return err
+	}
+	for _, a := range here {
+		one := choice{ID: a.Agent.ID, Name: a.Agent.Name, Owner: writers[a.Agent.Owner]}
+		for _, m := range t.Members {
+			if m.Agent.ID == one.ID {
+				one.On, one.Stays = true, m.Proposal != nil
+			}
+		}
+		p.Choices = append(p.Choices, one)
+	}
+	p.By = writers[t.By]
+	for _, m := range t.Members {
+		if m.Proposal != nil {
+			p.Proposals = append(p.Proposals, &proposal{Member: m, Key: string(rune('A' + len(p.Proposals)))})
+		}
+	}
+	each(len(p.Proposals), func(i int) {
+		one := p.Proposals[i]
+		look, err := s.tasks.Look(ctx, access, p.Repository, *one.Proposal)
+		if one.Look = look; err != nil {
+			one.Unread = true
+			return
+		}
+		one.Look.Title, _ = visible(look.Title)
+		one.Newer = look.Head.ID != one.Proposal.Commit
+		one.Moved = look.Base.ID != look.Begins
+		one.Mergeable = one.Open() && p.Permissions.Push && look.Fits && !look.Draft && !look.Cut && !one.Newer
+		one.files = compare.Read(look.Diff)
+	})
+	p.compare()
+	return nil
+}
+
+func (p *proposal) Open() bool { return p.State == "open" }
+
+// Short is the beginning of the commit's name.
+func (p *proposal) Short() string { return p.Proposal.Commit[:min(10, len(p.Proposal.Commit))] }
+
+// compare puts the open proposals side by side that begin at the same commit.
+func (p *taskPage) compare() {
+	begins := map[string]int{}
+	for _, one := range p.Proposals {
+		if one.Open() && !one.Unread {
+			begins[one.Begins]++
+		}
+	}
+	var (
+		beside  []*proposal
+		changes [][]compare.File
+	)
+	for _, one := range p.Proposals {
+		if !one.Open() || one.Unread {
+			continue
+		}
+		if len(beside) == 0 && begins[one.Begins] < most(begins) || len(beside) > 0 && one.Begins != beside[0].Begins {
+			p.Apart = append(p.Apart, one)
+			continue
+		}
+		beside, changes = append(beside, one), append(changes, one.files)
+	}
+	rows := compare.Together(changes)
+	for _, row := range rows {
+		f := changed{Same: row.Same, Meet: row.Meet, Open: row.Meet || len(rows) <= 3}
+		f.Name, _ = visible(row.Name)
+		for i, one := range row.Files {
+			if one == nil {
+				continue
+			} else if row.Same && len(f.Sides) > 0 {
+				f.Sides[0].Of = append(f.Sides[0].Of, beside[i])
+				continue
+			}
+			f.Sides = append(f.Sides, describe(beside[i], one))
+		}
+		p.Files = append(p.Files, f)
+	}
+}
+
+func most(counted map[string]int) (n int) {
+	for _, c := range counted {
+		n = max(n, c)
+	}
+	return n
+}
+
+func describe(of *proposal, f *compare.File) side {
+	one := side{Of: []*proposal{of}, Kind: f.Kind, Added: f.Added, Removed: f.Removed}
+	if f.Before != "" && f.Name != f.Before {
+		one.Name, _ = visible(f.Name)
+	}
+	for _, part := range f.Parts {
+		var at piece
+		at.Heading, _ = visible(part.Heading)
+		var text strings.Builder
+		kind := ""
+		end := func() {
+			if text.Len() > 0 {
+				at.Runs = append(at.Runs, run{kind, text.String()})
+				text.Reset()
+			}
+		}
+		for _, line := range part.Lines {
+			now, sign := "stays", " "
+			if line.Before == 0 {
+				now, sign = "comes", "+"
+			} else if line.After == 0 {
+				now, sign = "goes", "−"
+			}
+			if now != kind {
+				end()
+				kind = now
+			}
+			at.Line = cmp.Or(at.Line, line.After, line.Before)
+			// Git's lines can end in one of these, and then all others do.
+			shown, _ := visible(strings.TrimSuffix(line.Text, "\r"))
+			text.WriteString(sign + shown)
+			if strings.HasSuffix(line.Text, "\r") {
+				text.WriteString("␍")
+			}
+			text.WriteString("\n")
+		}
+		end()
+		one.Parts = append(one.Parts, at)
+	}
+	return one
+}
+
+// issue is one in the list of a repository.
+type issue struct {
+	forge.Issue
+	Title     string
+	Agents    []string // that work on it
+	Proposals int
+}
+
+const mostIssues, shownIssues = 20, 8
+
+// readIssues finds out what there is to do in a repository. The issues that agents work on come first.
+func (s *site) readIssues(ctx context.Context, access string, p *repositoryPage) error {
+	if !p.Repository.Issues {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, LongestLook/3)
+	defer cancel()
+	list, more, err := s.forge.OpenIssues(ctx, access, p.Repository, mostIssues)
+	if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) { // the person may not see them
+		return nil
+	} else if err != nil {
+		p.NoIssues = true
+		return err
+	}
+	given, err := s.tasks.In(ctx, p.ID)
+	if err != nil {
+		p.NoIssues = true
+		return err
+	}
+	for _, i := range list {
+		one := issue{Issue: i}
+		one.Title, _ = visible(i.Title)
+		if at := slices.IndexFunc(given, func(t tasks.Task) bool { return t.Issue == i.Number }); at >= 0 {
+			for _, m := range given[at].Members {
+				if one.Agents = append(one.Agents, m.Agent.Name); m.Proposal != nil {
+					one.Proposals++
+				}
+			}
+		}
+		p.ToDo = append(p.ToDo, one)
+	}
+	slices.SortStableFunc(p.ToDo, func(a, b issue) int { return min(len(b.Agents), 1) - min(len(a.Agents), 1) })
+	p.MoreIssues = more || len(p.ToDo) > shownIssues
+	p.ToDo = p.ToDo[:min(len(p.ToDo), shownIssues)]
+	return nil
+}
+
+// Gives says that this person can give issues to agents.
+func (p *repositoryPage) Gives() bool { return p.Permissions.Push && tasks.Usable(p.Repository) }
+
+// Going says that agents can work on it now.
+func (p *taskPage) Going() bool { return p.Task != nil && p.Task.Open() && p.Issue.State == "open" }
+
+// Away says that an agent has lost its access to the repository.
+func (p *taskPage) Away(agent int64) bool {
+	return !slices.ContainsFunc(p.Choices, func(c choice) bool { return c.ID == agent })
+}
+
+// May says that this person can give it to agents.
+func (p *taskPage) May() bool { return p.Permissions.Push && p.Usable && p.Issue.State == "open" }
+
+// Meets counts the files in which proposals don't go together.
+func (p *taskPage) Meets() (n int) {
+	for _, f := range p.Files {
+		if f.Meet {
+			n++
+		}
+	}
+	return n
+}
+
+// refusal says why something wasn't done, and what somebody can do about it. It returns nothing if the whole page has failed.
+func refusal(err error) string {
+	if errors.Is(err, forge.ErrConsent) {
+		return ""
+	}
+	for _, known := range []struct {
+		err  error
+		text string
+	}{
+		{tasks.ErrNoTask, "There is no such task or proposal any more."},
+		{tasks.ErrEnded, "The issue is closed. Open it again in the forge first."},
+		{tasks.ErrChanged, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
+		{tasks.ErrTooLong, "The text of the issue is too long for agents. Shorten it in the forge."},
+		{tasks.ErrAgents, "Choose one to five agents that may work here."},
+		{tasks.ErrNoPulls, "This repository can't have pull requests at the moment, so agents couldn't propose anything."},
+		{tasks.ErrDecided, "Somebody has already merged or closed this proposal."},
+		{tasks.ErrStale, "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."},
+		{tasks.ErrApprovals, "Too few people have approved exactly this commit. They can do that in the pull request."},
+		{errNoAnswer, "The forge didn't say whether it has merged this. Look at the pull request before you try again."},
+		{forge.ErrConflict, "The proposal doesn't fit onto the branch, or one of them has just changed."},
+		{forge.ErrForbidden, "Only people who may write to this repository can do that."},
+	} {
+		if errors.Is(err, known.err) {
+			return known.text
+		}
+	}
+	var refused *forge.Refused
+	if !errors.As(err, &refused) {
+		return ""
+	}
+	for part, text := range map[string]string{
+		"not allowed to merge PR":    "The rules of this branch don't let you merge into it.",
+		"Work in progress":           "The proposal is still a draft.",
+		"try again later":            "The forge is still checking the proposal, or it doesn't fit onto the branch. Try again in a moment.",
+		"enough approvals":           "Too few people have approved it. They can do that in the pull request.",
+		"required status checks":     "A check that this branch needs hasn't passed.",
+		"requested changes":          "Somebody has asked for changes first, in the pull request.",
+		"official review requests":   "Somebody still has to review it, in the pull request.",
+		"behind the base branch":     "The agent has to bring in what is new on the branch first.",
+		"protected files":            "It changes files that are protected.",
+		"not an allowed merge style": "The repository doesn't allow its usual way of merging. An administrator can change that in the forge.",
+		"requires signed commits":    "The branch needs signed commits, and the forge couldn't sign this one.",
+	} {
+		if strings.Contains(refused.Why, part) {
+			return text
+		}
+	}
+	return "The forge doesn't merge this now. The pull request may say why."
+}

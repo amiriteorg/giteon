@@ -1,0 +1,151 @@
+{{define "task"}}
+{{- $page := .}}
+{{- $here := printf "/repositories/%d/tasks/%d" .ID .Issue.Number}}
+  <div class="heading">
+    <div>
+      <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
+      <h1>{{.Title}}</h1>
+    </div>
+    <nav class="places" aria-label="The issue in the forge">
+      <a class="button plain" href="{{.Issue.HTMLURL}}">Issue #{{.Issue.Number}}</a>
+    </nav>
+  </div>
+  {{- with .Problem}}
+  <p class="problem" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if and .Changed .Going}}
+  <p class="problem">The issue has changed since {{with .By}}{{.}}{{else}}somebody{{end}} gave it to agents. They can't go on until somebody has read it and given it to them again.</p>
+  {{- end}}
+  {{- if .Proposals}}
+  <section class="proposals" aria-labelledby="proposals">
+    <div class="legend">
+      <h2 id="proposals">{{len .Proposals}} proposal{{if ne (len .Proposals) 1}}s{{end}}</h2>
+      <p>Nobody has checked what the agents say about them. A person decides which one gets in.</p>
+    </div>
+    <ul class="rows work">
+      {{- range .Proposals}}
+      <li>
+        <h3><span class="ring active">{{.Key}}</span>{{if .Title}}<a href="{{.HTMLURL}}">{{.Title}}</a>{{else}}Pull request #{{.Proposal.Pull}}{{end}}</h3>
+        <p class="about">by the agent {{.Agent.Name}}, at <code>{{.Short}}</code></p>
+        <p class="facts">{{if not .Unread}}<span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}
+          <span class="behind">
+            {{- if .Unread}}Giteon couldn't read it
+            {{- else if .Merged}}Merged
+            {{- else if not .Open}}Closed without merging
+            {{- else if .Newer}}{{.Agent.Name}} has pushed something newer, and hasn't proposed it
+            {{- else if .Draft}}A draft
+            {{- else if not .Fits}}Doesn't fit onto {{.Base.Ref}}, or the forge is still checking
+            {{- else if .Moved}}Fits onto {{.Base.Ref}}, which has changed since
+            {{- else}}Fits onto {{.Base.Ref}}{{end -}}
+          </span></p>
+        <p class="when">{{if .HTMLURL}}<a class="button plain" href="{{.HTMLURL}}">{{if .Open}}Review{{else}}See{{end}} #{{.Proposal.Pull}}</a>{{end}}</p>
+        {{- if .Mergeable}}
+        <details class="merge">
+          <summary>Merge {{.Key}}</summary>
+          <form method="post" action="{{$here}}/merge">
+            <input type="hidden" name="agent" value="{{.Agent.ID}}">
+            <input type="hidden" name="seen" value="{{.Seen}}">
+            <p>You put commit <code>{{.Short}}</code> into {{.Base.Ref}}, in your name. The forge closes the issue then.{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+            <button class="button">Merge {{.Key}} into {{.Base.Ref}}</button>
+          </form>
+        </details>
+        {{- else if and .Open .Cut (not .Unread)}}
+        <p class="merge">It is too long to show all of it here. Look at it and merge it in the forge.</p>
+        {{- end}}
+      </li>
+      {{- end}}
+    </ul>
+  </section>
+  {{- end}}
+  {{- if .Files}}
+  <section class="beside" aria-labelledby="beside">
+    <div class="legend">
+      <h2 id="beside">What they change</h2>
+      {{- with .Meets}}
+      <p>{{if eq . 1}}One file{{else}}{{.}} files{{end}} can only come from one of them</p>
+      {{- end}}
+    </div>
+    {{- range .Files}}
+    <details{{if .Open}} open{{end}}>
+      <summary><code>{{.Name}}</code>
+        <span class="who-does">{{range .Sides}}<span>{{range .Of}}<span class="ring active">{{.Key}}</span>{{end}}<span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></span>{{end}}</span>
+        {{- if .Meet}}<span class="meets">They collide here</span>{{else if .Same}}<span class="same">They do the same</span>{{end}}</summary>
+      <div class="columns">
+        {{- range .Sides}}
+        <div class="change" tabindex="0" role="group" aria-label="{{range $i, $one := .Of}}{{if $i}} and {{end}}{{$one.Agent.Name}}{{end}}">
+          <p>{{range $i, $one := .Of}}{{if $i}} and {{end}}<span class="ring active" aria-hidden="true">{{$one.Key}}</span>{{$one.Agent.Name}}{{end}}
+            {{- if eq .Kind "new"}} makes this file{{else if eq .Kind "deleted"}} deletes this file{{else if .Name}} calls it <code>{{.Name}}</code>{{end}}</p>
+          {{- range .Parts}}
+          <pre><span class="where">Line {{.Line}}{{with .Heading}} in {{.}}{{end}}</span>
+{{range .Runs}}{{if eq .Kind "comes"}}<ins>{{.Text}}</ins>{{else if eq .Kind "goes"}}<del>{{.Text}}</del>{{else}}{{.Text}}{{end}}{{end}}</pre>
+          {{- else}}
+          <p class="quiet">There are no lines to show, as in a picture.</p>
+          {{- end}}
+        </div>
+        {{- end}}
+      </div>
+    </details>
+    {{- end}}
+    {{- range .Apart}}
+    <p class="note">{{.Key}} isn't here, because it begins at another commit than the others.</p>
+    {{- end}}
+    {{- range .Proposals}}{{if .Cut}}
+    <p class="note">Only the beginning of {{.Key}} is here. <a href="{{.HTMLURL}}">See all of it</a></p>
+    {{- end}}{{end}}
+  </section>
+  {{- end}}
+  <div class="sides">
+    <section class="asked" aria-labelledby="asked">
+      <h2 id="asked">What the issue says</h2>
+      <p>{{with .Issue.User.Login}}{{.}} has written it. {{end}}Agents get exactly this, and nothing that others say below it.</p>
+      {{- if .Unseen}}
+      <p class="problem">There are characters in it that the forge doesn't show, but that agents read. Here they look like ‹U+200B›.</p>
+      {{- end}}
+      {{- if .Text}}
+      <div class="text">{{.Text}}</div>
+      {{- else}}
+      <p>Only its title.</p>
+      {{- end}}
+    </section>
+    <div class="side">
+      <section class="on-it">
+        <h2>{{if .Going}}Agents on it{{else}}Agents{{end}}</h2>
+        {{- if .Task}}
+        <p>{{if .Going}}{{with .By}}{{.}} gave it to them{{else}}Somebody gave it to them{{end}} on <time datetime="{{.Task.GivenAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.Task.GivenAt.Format "2 January 2006"}}</time>. They can propose something until <time datetime="{{.Task.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Task.Until.Format "2 January 2006"}}</time>.
+          {{- else if ne .Issue.State "open"}}The issue is closed, so nobody works on it any more.
+          {{- else}}It has ended. Nobody can propose anything now.{{end}}</p>
+        {{- if .Going}}
+        <ul>
+          {{- range .Task.Members}}
+          <li><span class="dot{{if $page.Away .Agent.ID}} off{{end}}"></span>{{.Agent.Name}} <span>{{if $page.Away .Agent.ID}}may not work here any more{{else if .Proposal}}proposed something on <time datetime="{{.Proposal.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.Proposal.At.Format "2 January"}}</time>{{else if .ReadAt}}has read it{{else}}hasn't read it yet{{end}}</span></li>
+          {{- end}}
+        </ul>
+        {{- if .Permissions.Push}}
+        <form method="post" action="{{$here}}/end"><button class="plain">End it for all</button></form>
+        {{- end}}
+        {{- end}}
+        {{- else}}
+        <p>Nobody has given it to agents.</p>
+        {{- end}}
+      </section>
+      {{- if .May}}
+      <form class="give" method="post" action="{{$here}}/give">
+        <h2>{{if .Changed}}Give it to them again{{else if .Going}}Change who works on it{{else if .Task}}Give it to agents again{{else}}Give it to agents{{end}}</h2>
+        {{- if .Choices}}
+        <input type="hidden" name="seen" value="{{.Seen}}">
+        <fieldset>
+          <legend class="hidden">Agents</legend>
+          {{- range .Choices}}
+          <label><input type="checkbox" name="agent" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}} <span>of {{.Owner}}</span></label>
+          {{- end}}
+        </fieldset>
+        <p>Read the issue first, because they do what it says. Each works for itself, on branches of its own, and all begin at the last commit on {{.DefaultBranch}}. If one has proposed something already, that stays.</p>
+        <button class="button">Give it to them</button>
+        {{- else}}
+        <p>No agent may work in this repository. {{if .Permissions.Admin}}<a href="/agents">Let one in</a>{{else}}An administrator can let one in.{{end}}</p>
+        {{- end}}
+      </form>
+      {{- end}}
+    </div>
+  </div>
+{{end}}

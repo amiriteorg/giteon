@@ -54,6 +54,8 @@
 {{- template "agents" .Agents}}
 {{- else if .Repository}}
 {{- template "repository" .Repository}}
+{{- else if .Task}}
+{{- template "task" .Task}}
 {{- else if .Person}}
 {{- template "repositories" .}}
 {{- else}}
