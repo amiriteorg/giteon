@@ -69,7 +69,7 @@ func (s *site) commits(ctx context.Context, access string, r forge.Repository, f
 	}
 	list, total, err := s.forge.Commits(ctx, access, r, from, not, most)
 	if fixed && err == nil {
-		size := 200
+		size := 400 + len(r.FullName)
 		for _, c := range list {
 			size += 200 + len(c.ID) + len(c.HTMLURL) + len(c.Content.Message) + len(c.Content.Author.Name) + 100*len(c.Parents)
 		}
