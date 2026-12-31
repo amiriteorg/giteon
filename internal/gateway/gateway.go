@@ -5,6 +5,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -241,7 +242,7 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 
 // forward passes a request on, and the answer back. in is where the request comes from.
 func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease, q forge.GitRequest, in *input) {
-	answering := false
+	answering, answered := false, false
 	err := g.watched(r.Context(), l, in, func(ctx context.Context) error {
 		answer, err := g.agents.Forward(ctx, l, q)
 		if err != nil {
@@ -263,12 +264,16 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease
 				_ = control.Flush() // progress, and signs of life
 			}
 			if errors.Is(err, io.EOF) {
+				answered = true
 				return nil
 			} else if err != nil {
 				return err
 			}
 		}
 	})
+	if answered {
+		return
+	}
 	if err != nil && answering {
 		g.log.WarnContext(r.Context(), "git answer ended early", "id", w.Header().Get(api.RequestID), "error", err)
 		panic(http.ErrAbortHandler) // so that the client notices too
@@ -284,20 +289,22 @@ func (g *gateway) watched(ctx context.Context, l agents.Lease, in *input, do fun
 	defer cancel()
 	ctx, stop := context.WithCancelCause(ctx)
 	finished, watching := make(chan struct{}), make(chan struct{})
+	var ended error
 	go func() {
 		defer close(watching)
-		if err := g.watch(ctx, l, finished); err != nil {
-			stop(err)
+		if ended = g.watch(ctx, l, finished); ended != nil {
+			stop(ended)
 			in.end()
 		}
 	}()
-	defer func() { close(finished); stop(nil); <-watching }()
-
 	err := do(ctx)
-	if err == nil {
+	close(finished)
+	stop(nil) // a question to the forge that is still open
+	<-watching
+	if err == nil && ended == nil { // otherwise nothing more can be read, also if this part got all it needed
 		return nil
 	}
-	cause := context.Cause(ctx)
+	cause := cmp.Or(ended, context.Cause(ctx))
 	if over(l) {
 		cause = agents.ErrToken
 	}
