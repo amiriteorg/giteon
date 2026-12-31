@@ -1,0 +1,255 @@
+// Package compare reads what Git says about a change, and finds where two changes meet.
+package compare
+
+import (
+	"cmp"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+// File is what a change does to one file.
+type File struct {
+	Name           string // afterwards, or before if it is gone
+	Before         string // empty if the file is new
+	Kind           Kind
+	Added, Removed int
+	Parts          []Part // none if Git doesn't show it, as for a picture
+}
+
+// Kind says what happens to a file.
+type Kind string
+
+const (
+	Changed Kind = "changed"
+	New     Kind = "new"
+	Gone    Kind = "deleted"
+	Renamed Kind = "renamed"
+)
+
+// Part is a piece of a file, with some lines around those that change.
+type Part struct {
+	Heading string // the function or so in which it is
+	Lines   []Line
+	Changes []Span
+}
+
+// Line is one line of a part. Before and After are its numbers, or 0 where it isn't.
+type Line struct {
+	Before, After int
+	Text          string
+}
+
+// Span is what a change replaces in the file as it was: the lines from From up to but without To. If both are the same, it
+// adds something before that line.
+type Span struct{ From, To int }
+
+// Meets says whether Git couldn't put both changes together by itself. It also gives up if they touch each other.
+func (s Span) Meets(o Span) bool { return s.From <= o.To && o.From <= s.To }
+
+var part = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$`)
+
+// Read reads a diff in Git's format. It leaves out what it doesn't understand, because others decide what is in it.
+func Read(diff string) (files []File) {
+	var (
+		file          *File
+		now           *Part
+		before, after int // the next lines
+		left, right   int // so many follow in this part
+	)
+	for text := range strings.Lines(diff) {
+		text = strings.TrimSuffix(text, "\n")
+		if now != nil && (left > 0 || right > 0) {
+			line, sign := Line{}, byte(' ')
+			if text != "" { // some programs cut spaces off the end
+				sign, line.Text = text[0], text[1:]
+			}
+			if sign == '\\' { // no newline at the end of the file
+				continue
+			}
+			if sign != '+' {
+				line.Before, before, left = before, before+1, left-1
+			}
+			if sign != '-' {
+				line.After, after, right = after, after+1, right-1
+			}
+			switch sign {
+			case '+':
+				file.Added++
+				now.change(before, before)
+			case '-':
+				file.Removed++
+				now.change(line.Before, before)
+			}
+			now.Lines = append(now.Lines, line)
+			continue
+		}
+		if names, found := strings.CutPrefix(text, "diff --git "); found {
+			files = append(files, File{Kind: Changed})
+			file, now = &files[len(files)-1], nil
+			// Only for files without any lines, where nothing else has the name. Without a rename, both are the same.
+			if half := (len(names) - 1) / 2; len(names) > 4 && names[half] == ' ' {
+				file.Name = name(names[half+1:])
+				file.Before = file.Name
+			}
+			continue
+		}
+		if file == nil {
+			continue
+		}
+		if found := part.FindStringSubmatch(text); found != nil {
+			number := func(i int) int {
+				if found[i] == "" {
+					return 1
+				}
+				n, _ := strconv.Atoi(found[i])
+				return n
+			}
+			before, left, after, right = number(1), number(2), number(3), number(4)
+			if left == 0 { // then Git names the line before
+				before++
+			}
+			if right == 0 {
+				after++
+			}
+			file.Parts = append(file.Parts, Part{Heading: found[5]})
+			now = &file.Parts[len(file.Parts)-1]
+			continue
+		}
+		switch what, rest, _ := strings.Cut(text, " "); what {
+		case "---":
+			if rest != "/dev/null" {
+				file.Before = name(rest)
+			}
+		case "+++":
+			if rest != "/dev/null" {
+				file.Name = name(rest)
+			} else if file.Before != "" {
+				file.Name = file.Before
+			}
+		case "new":
+			file.Kind, file.Before = New, ""
+		case "deleted":
+			file.Kind = Gone
+		case "rename":
+			file.Kind = Renamed
+			if from, found := strings.CutPrefix(rest, "from "); found {
+				file.Before = unquoted(from)
+			} else if to, found := strings.CutPrefix(rest, "to "); found {
+				file.Name = unquoted(to)
+			}
+		}
+	}
+	return slices.DeleteFunc(files, func(f File) bool { return f.Name == "" })
+}
+
+// change notes that the lines from from up to to are replaced. Lines that go and come one after the other are one change.
+func (p *Part) change(from, to int) {
+	if n := len(p.Changes); n > 0 && p.Changes[n-1].To == from && p.last() {
+		p.Changes[n-1].To = to
+		return
+	}
+	p.Changes = append(p.Changes, Span{from, to})
+}
+
+// last says that the last line was a changed one.
+func (p *Part) last() bool {
+	l := p.Lines[len(p.Lines)-1]
+	return l.Before == 0 || l.After == 0
+}
+
+func name(text string) string {
+	text = unquoted(strings.TrimSuffix(text, "\t")) // Git adds one if there are spaces in it
+	if _, rest, found := strings.Cut(text, "/"); found {
+		return rest // without a/ or b/
+	}
+	return text
+}
+
+// unquoted reads a name as Git writes it if it has odd characters.
+func unquoted(text string) string {
+	if plain, err := strconv.Unquote(text); err == nil && strings.HasPrefix(text, `"`) {
+		return plain
+	}
+	return text
+}
+
+// Row is a file that at least one of several changes touches. Files has one entry for each of them, or nil.
+type Row struct {
+	Name  string
+	Files []*File
+	Same  bool // all that touch it do the same
+	Meet  bool // at least two change the same lines, or do things that don't go together
+}
+
+// Together puts changes side by side that begin at the same commit. The files where they meet come first.
+func Together(changes [][]File) (rows []Row) {
+	at := map[string]int{}
+	for i, files := range changes {
+		for n := range files {
+			f := &files[n]
+			key := cmp.Or(f.Before, f.Name)
+			if _, found := at[key]; !found {
+				at[key] = len(rows)
+				rows = append(rows, Row{Name: key, Files: make([]*File, len(changes))})
+			}
+			rows[at[key]].Files[i] = f
+		}
+	}
+	for i := range rows {
+		r := &rows[i]
+		var all []*File
+		for _, f := range r.Files {
+			if f != nil {
+				all = append(all, f)
+			}
+		}
+		if len(all) < 2 {
+			continue
+		}
+		r.Same = true
+		for n, a := range all {
+			for _, b := range all[:n] {
+				same := a.same(b)
+				r.Same = r.Same && same
+				r.Meet = r.Meet || !same && a.meets(b)
+			}
+		}
+	}
+	slices.SortStableFunc(rows, func(a, b Row) int {
+		switch {
+		case a.Meet != b.Meet:
+			return map[bool]int{true: -1, false: 1}[a.Meet]
+		default:
+			return strings.Compare(a.Name, b.Name)
+		}
+	})
+	return rows
+}
+
+func (f *File) same(o *File) bool {
+	return f.Kind == o.Kind && f.Name == o.Name && (len(f.Parts) > 0 || f.Kind == Renamed) &&
+		slices.EqualFunc(f.Parts, o.Parts, func(a, b Part) bool { return slices.Equal(a.Lines, b.Lines) })
+}
+
+// meets is for two that don't do the same.
+func (f *File) meets(o *File) bool {
+	moved := f.Name != f.Before && o.Name != o.Before && f.Name != o.Name // to different places
+	if f.Before == "" || o.Before == "" || f.Kind == Gone || o.Kind == Gone || moved || f.hidden() || o.hidden() {
+		return true
+	}
+	for _, a := range f.Parts {
+		for _, b := range o.Parts {
+			for _, one := range a.Changes {
+				if slices.ContainsFunc(b.Changes, one.Meets) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// hidden says that nobody can see what changes in it, as in a picture.
+func (f *File) hidden() bool { return f.Kind == Changed && len(f.Parts) == 0 }
