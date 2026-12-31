@@ -16,7 +16,7 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --page: #f6f7f8; --raised: #fff; --line: #dfe3e7; --edge: #bcc3ca; --ink: #121417; --quiet: #535b64; --light: #0a6cae;
+    --page: #f6f7f8; --raised: #fff; --line: #dfe3e7; --edge: #bcc3ca; --ink: #121417; --quiet: #535b64; --track: #858e97; --light: #0a6cae;
     --zinc-50: #fbfbfc; --zinc-100: #f6f7f8; --zinc-150: #eef0f2; --zinc-200: #dfe3e7; --zinc-250: #d5dadf; --zinc-300: #c9cfd5;
     --zinc-350: #bcc3ca; --zinc-400: #98a0a9; --zinc-450: #7f8891; --zinc-500: #68717a; --zinc-550: #5d666f; --zinc-600: #535b64;
     --zinc-650: #454c54; --zinc-700: #383e45; --zinc-750: #2b3036; --zinc-800: #1f2327; --zinc-850: #181b1f; --zinc-900: #121417;
@@ -32,7 +32,7 @@
 }
 @media (prefers-color-scheme: dark) {
   :root {
-    --page: #0b0c0e; --raised: #131518; --line: #22252a; --edge: #3a4048; --ink: #eef0f2; --quiet: #a3a9b1; --light: #7cd0ff;
+    --page: #0b0c0e; --raised: #131518; --line: #22252a; --edge: #3a4048; --ink: #eef0f2; --quiet: #a3a9b1; --track: #5e656f; --light: #7cd0ff;
     --steel-900: #0b0c0e; --steel-850: #0f1114; --steel-800: #0b0c0e; --steel-750: #131518; --steel-700: #1c1f23; --steel-650: #22252a;
     --steel-600: #2b2f35; --steel-550: #3a4048; --steel-500: #4b525b; --steel-450: #5f6770; --steel-400: #747c86; --steel-350: #8a929b;
     --steel-300: #a3a9b1; --steel-250: #b5bac1; --steel-200: #c7cbd0; --steel-150: #dadde1; --steel-100: #eef0f2;
@@ -64,7 +64,7 @@
   --color-card: var(--page);
   --color-code-bg: var(--page);
   --color-input-background: var(--raised);
-  --color-input-border: var(--edge);
+  --color-input-border: var(--track);
   --color-input-border-hover: var(--quiet);
   --color-secondary: var(--line);
   --color-footer: var(--page);
@@ -124,7 +124,7 @@ a:hover, a.muted:hover { color: var(--light); }
 .ui.secondary.pointing.menu .active.item { border-color: var(--light); }
 
 /* A sentence is quiet, and the names in it are ink. */
-.feeds .flex-item-main, #activity-feed .flex-item-main, .issue-title-meta, .pull-desc, .timeline-item .text { color: var(--quiet); }
+.feeds .flex-item-main, #activity-feed .flex-item-main, .issue-title-meta, .pull-desc, .timeline-item .text:not(.comment-content) { color: var(--quiet); }
 .pull-desc a, .pull-desc code a, .feeds .flex-item-main .markup { color: var(--ink); }
 
 /* On a phone, a file's name has a line of its own. */

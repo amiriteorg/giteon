@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"strings"
 
 	"github.com/amiriteorg/giteon/internal/agents"
 	"github.com/amiriteorg/giteon/internal/api"
@@ -49,7 +50,7 @@ type content struct {
 	More         bool
 	Agents       *agentsPage // instead of the repositories
 
-	Front bool // for everybody who isn't signed in
+	Front string // for everybody who isn't signed in: the address of this Giteon, without a slash
 
 	// Something is wrong, or has ended.
 	Text, Link, Action, RequestID string
@@ -101,7 +102,7 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if errors.Is(err, forge.ErrSignedOut) {
-		s.show(w, http.StatusOK, content{Front: true})
+		s.show(w, http.StatusOK, content{Front: strings.TrimSuffix(s.url.String(), "/")})
 		return
 	} else if err != nil {
 		s.fail(w, r, err)

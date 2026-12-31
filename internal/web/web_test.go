@@ -22,7 +22,7 @@ func pages(t *testing.T) map[string]string {
 	in := place{ID: 1, Name: "maria/one", URL: "https://git.example/maria/one", Until: now}
 	all := map[string]string{}
 	for name, c := range map[string]content{
-		"front":        {Front: true},
+		"front":        {Front: "https://giteon.example"},
 		"repositories": {Title: "Repositories", Person: "maria", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
 		"none":         {Title: "Repositories", Person: "maria"},
 		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
@@ -60,7 +60,7 @@ func TestFiles(t *testing.T) {
 		return w
 	}
 	named := regexp.MustCompile(`/static/[0-9a-f]{12}/[a-z-]+\.([a-z0-9]+)`)
-	kinds := map[string]string{"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "svg": "image/svg+xml", "webp": "image/webp", "woff2": "font/woff2"}
+	kinds := map[string]string{"css": "text/css; charset=utf-8", "js": "text/javascript; charset=utf-8", "png": "image/png", "svg": "image/svg+xml", "webp": "image/webp", "woff2": "font/woff2"}
 	todo := []string{pages(t)["front"]}
 	seen := map[string]bool{}
 	for len(todo) > 0 {
@@ -84,6 +84,9 @@ func TestFiles(t *testing.T) {
 		}
 		todo = todo[1:]
 	}
+	if card := `content="https://giteon.example` + addresses["card.png"] + `"`; !strings.Contains(pages(t)["front"], card) {
+		t.Errorf("no whole address for the picture that goes with a link: %s", card) // others can't find it otherwise
+	}
 	if len(seen) != len(files) {
 		t.Errorf("the front page and its style use %d files of %d", len(seen), len(files))
 	}
@@ -102,7 +105,7 @@ func TestForgeHasTheSameColours(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range []string{"page", "raised", "line", "edge", "ink", "quiet", "light"} {
+	for _, name := range []string{"page", "raised", "line", "edge", "ink", "quiet", "track", "light"} {
 		values := func(css []byte) string { // for light and dark, in this order
 			var got []string
 			for _, found := range regexp.MustCompile(`[ {]--`+name+`: (#[0-9a-f]+);`).FindAllSubmatch(css, -1) {

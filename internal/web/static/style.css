@@ -5,7 +5,7 @@
    is active. The forge's theme in infra/config/forgejo has the same colours. */
 :root {
   color-scheme: light;
-  --page: #f6f7f8; --raised: #fff; --line: #dfe3e7; --edge: #bcc3ca; --ink: #121417; --quiet: #535b64; --track: #98a0a9;
+  --page: #f6f7f8; --raised: #fff; --line: #dfe3e7; --edge: #bcc3ca; --ink: #121417; --quiet: #535b64; --track: #858e97;
   --light: #0a6cae; --bad: #b3261e;
   --side: clamp(1.25rem, 2.6vw, 2.5rem);
   --mono: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace;
@@ -13,7 +13,7 @@
 @media (prefers-color-scheme: dark) {
   :root {
     color-scheme: dark;
-    --page: #0b0c0e; --raised: #131518; --line: #22252a; --edge: #3a4048; --ink: #eef0f2; --quiet: #a3a9b1; --track: #5a616a;
+    --page: #0b0c0e; --raised: #131518; --line: #22252a; --edge: #3a4048; --ink: #eef0f2; --quiet: #a3a9b1; --track: #5e656f;
     --light: #7cd0ff; --bad: #ff9d94;
   }
 }
@@ -53,7 +53,7 @@ time { white-space: nowrap; }
 .button:focus-visible, button:focus-visible { border-radius: 99px; }
 label { color: var(--quiet); }
 input, select {
-  min-block-size: 2.75rem; max-inline-size: 100%; padding: .5rem .85rem; border: 1px solid var(--edge); border-radius: .65rem;
+  min-block-size: 2.75rem; max-inline-size: 100%; padding: .5rem .85rem; border: 1px solid var(--track); border-radius: .65rem;
   background-color: var(--raised); color: var(--ink); appearance: none; transition: border-color .15s;
 }
 input:hover, select:hover { border-color: var(--quiet); }
@@ -207,6 +207,11 @@ details p { flex: 1 1 18rem; }
 .answers > div { display: none; grid-template-columns: minmax(0, 8fr) minmax(0, 4fr); gap: 1.2rem 3rem; align-content: start; }
 .try:has([value="own"]:checked) .own, .try:has([value="main"]:checked) .main-branch, .try:has([value="other"]:checked) .other,
 .try:has([value="tag"]:checked) .tag, .try:has([value="ended"]:checked) .ended { display: grid; }
+@supports not selector(:has(a)) { /* then all of them, one below the other */
+  .try fieldset { display: none; }
+  .answers { gap: 2rem; margin-block-start: 1.9rem; }
+  .answers > div { display: grid; }
+}
 .answers pre { font-size: .9rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .answers b { color: var(--bad); font-weight: 500; }
 .answers .own b { color: var(--light); }
