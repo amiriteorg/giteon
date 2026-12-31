@@ -2,14 +2,16 @@
 groups:
   - name: giteon
     rules:
+      # When the server is busy, a check can end without a result. Then the last one counts for a while. Otherwise, the owner
+      # would hear that the service is back. NotReporting is for longer gaps.
       - alert: ServiceDown
-        expr: probe_success{probe!="http3"} == 0
+        expr: last_over_time(probe_success{probe!="http3"}[2m]) == 0
         for: 2m
         labels: { severity: critical }
         annotations: { summary: "{{ $labels.probe }} does not answer" }
 
       - alert: Http3Down
-        expr: probe_success{probe="http3"} == 0
+        expr: last_over_time(probe_success{probe="http3"}[2m]) == 0
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "HTTP/3 does not work, so clients fall back to HTTP/2" }

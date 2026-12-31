@@ -43,6 +43,26 @@ tests:
           - exp_labels: { probe: http3, severity: warning }
             exp_annotations: { summary: "HTTP/3 does not work, so clients fall back to HTTP/2" }
 
+  # The server is so busy that some checks end without a result. That is no recovery, and no outage either.
+  - name: checks without a result
+    interval: 15s
+    input_series:
+      - { series: 'probe_success{probe="forge"}', values: "1x4 0x12 stale _x2 0x20 1x10" }
+      - { series: 'probe_success{probe="http3"}', values: "1x4 0x24 stale _x2 0x20 1x10" }
+      - { series: 'probe_success{probe="giteond"}', values: "1x4 stale _x60" }
+    alert_rule_test:
+      - eval_time: 4m45s
+        alertname: ServiceDown
+        exp_alerts: [{ exp_labels: { probe: forge, severity: critical }, exp_annotations: { summary: forge does not answer } }]
+      - eval_time: 7m45s
+        alertname: Http3Down
+        exp_alerts:
+          - exp_labels: { probe: http3, severity: warning }
+            exp_annotations: { summary: "HTTP/3 does not work, so clients fall back to HTTP/2" }
+      # Control: one good result ends it at once.
+      - { eval_time: 10m30s, alertname: ServiceDown }
+      - { eval_time: 13m30s, alertname: Http3Down }
+
   # Forgejo: 10% of the requests fail. giteond: 4% do.
   - name: failing requests
     interval: 15s
