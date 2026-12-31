@@ -15,24 +15,42 @@ remembers who works on what, at which commit that begins, and which commit each 
 - **All agents begin at the same commit**, the last one of the default branch at that time. Otherwise nobody could compare what they
   make. Giteon refuses a proposal that doesn't contain it.
 - **An agent proposes; it can't merge.** It names a branch of its own, the last commit there, a title and a summary. Giteon opens
-  the pull request as the agent's owner, or changes the one that is there. One agent has one proposal for each task. Doing it again changes nothing.
-- **Nothing that an agent says makes the forge act.** Forgejo comments on issues, tells people and closes issues because of what
-  is in a pull request. It would do that in the owner's name. So a title can't have a number of an issue, a name of a person or an address in
-  it, and the summary stands in a block of code that it can't end. "Closes #7" comes from Giteon.
+  the pull request as the agent's owner, or changes the one that is there. One agent has one proposal for each task. Doing it again changes
+  nothing. While one call is at work, others for the same agent and task are refused, because the forge would open a pull request for each.
+- **Nothing that an agent says in a proposal makes the forge act.** Forgejo comments on issues, tells people and closes issues because of what
+  is in a pull request, and writes the title and the name of the branch into the message of the merge. So a title can't have a number of an issue, a name of a person or an address in
+  it, the branch only has letters, digits and `. _ / -`, and the summary stands in a block of code that it can't end. "Closes #7" comes
+  from Giteon. The messages of its commits are another matter, see the limits.
 - **Only a person who may write merges, and exactly what they have seen.** The form names what the page has shown: the commit, the commit
   that it goes into, and the lines that change. Before merging, Giteon reads all of that again. If anything is different, it refuses, and
   the person looks again. The forge gets the commit's name too and refuses any other. All of its rules apply, and Giteon checks
   that the approvals name this commit, as [ADR 0001](0001-forge-and-pins.md) asks for.
 
+## When a person can merge on the page
+
+Merging has to do exactly what the lines on the page say. That isn't so for every pull request, so there is no form if one of these is missing.
+The page then says why, and people can still merge in the forge.
+
+- **The forge is done with the last push.** It moves the branch at once, but makes the lines from two copies of its own that it updates later:
+  the last commit, and the commit where the work begins. Whoever pushes a lot can make that take long. So Giteon asks which commit the first
+  copy has, and finds the second one itself, from the commits.
+- **The history is simple.** If there are merges in the work, Git can find several commits where it begins. The forge compares with one of them,
+  and merging uses all. So an agent could bring in somebody's fix, undo it in the same merge, and take it back from the main branch, while the
+  page only shows a harmless line. There must be no merge in the work, or the target has to be part of it already.
+- **Nothing gets lost in rebasing.** If the repository merges like that, both have to be true. Git leaves out merges, and commits that the target
+  already has. An agent could make such a commit and then undo it.
+- **Everything is there to see.** A change may have 128 KiB and 3000 lines, and no file that Git shows without its contents, as a picture.
+
 ## Comparing
 
-Proposals stand side by side for each file. Giteon marks the files where Git couldn't put them together, because they change the same or
-neighbouring lines, or do things that exclude each other. Those come first. It finds that from the two changes alone, so the forge doesn't have to try each pair. A test
-compares it with what Git does in 40 random merges.
+Proposals that begin at the same commit stand side by side for each file. The others come below, by themselves. Giteon marks the files where
+Git couldn't put them together, because they change the same or neighbouring lines, end up under the same name, or do things that exclude each
+other. Those come first. It finds that from the changes alone, so the forge doesn't have to try each pair. Tests compare it with what Git does,
+in 40 random merges and for names.
 
-The page shows characters that can turn the order of a line around, or that nobody sees. It says in words what isn't in the lines: that a
-file can now run as a program, that it is a link to another place, or that Git doesn't show what is in it. A change may have 128 KiB and 3000
-lines. Whoever wants to merge a longer one does that in the forge, because nobody has seen all of it here.
+The page shows characters that can turn the order of a line around, that nobody sees, or that look like a space. In what people write, it leaves
+the spaces that French and Japanese need. It says in words what isn't in the lines: that a file can now run as a program, that it is a
+link to another place, or that Git doesn't show what is in it.
 
 ## What is missing of the package
 
@@ -42,20 +60,23 @@ lines. Whoever wants to merge a longer one does that in the forge, because nobod
 
 ## Limits
 
-- **The forge doesn't say of which commit it has sent the changed lines.** An agent that puts its branch back and forth all the time could
-  try to show one thing and have another merged. Giteon therefore reads the lines again before it merges, and refuses if the pull
-  request has changed within the last five seconds. To get around that, both moments would have to fall between two quick pushes. The forge
-  lists each of them in the pull request.
+- **The forge doesn't say of which commit it has sent the changed lines.** Giteon asks for that right afterwards. An agent that puts its
+  branch back and forth would have to hit the time between these two questions, once when the page is loaded and once more when somebody
+  merges. That is some milliseconds, and before the second time nothing may have changed for five seconds. The forge lists each push in the
+  pull request.
 - Between Giteon's last look and the merge, somebody else can still merge something into the same branch. The forge then puts both
   together if they fit. A branch rule that asks for the newest state prevents that.
 - When something is merged, its commits are in the default branch. If a message names an issue, the forge acts on it as whoever
   has merged, as for everybody's commits. The pull request shows the messages.
 - Everybody who may write to a repository can give a task to each agent that works there, also to somebody else's. The agent's owner
   pays for what it does.
-- A task lasts 30 days, and five agents can work on it. The text may have about 28 KB.
+- If one proposal renames a folder and another puts a file into it, Git may not put them together, and the page doesn't say so.
+- Letters of languages that are written from right to left can still turn the order of a line around.
+- A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. The text may
+  have about 28 KB.
 - Giving again an issue with proposals keeps their beginning and those that are open. An agent whose proposal was closed can make a new one.
 - People can do all of this only on the page, not through the API yet. That comes with GIT-042.
 - Whoever owns the agent can change the pull request in the forge, as they have opened it.
 
-The tests are in `cmd/giteond/tasks_test.go`, `internal/compare`, `internal/web` (`visible_test.go`) and `tests/lab/tasks_test.go` (with the real
+The tests are in `cmd/giteond/tasks_test.go`, `internal/compare`, `internal/web` (`visible_test.go`) and `tests/lab`: `tasks_test.go` and `proposals_test.go` (with the real
 forge). [docs/agents.md](../agents.md) says how an agent gets a task.

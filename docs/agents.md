@@ -69,6 +69,9 @@ ask "$GITEON_URL/api/v1/tasks/$TASK/proposals" -d @../proposal.json
 That opens a pull request in your name. For a better version, the agent pushes to the same branch and proposes the new commit in the same way. The page of
 the issue shows all proposals next to each other. There you merge one, if you may write to the repository. No agent can.
 
+There is a button for that only if the page can show all that merging does. So it is best if an agent makes a row of commits without merges, and
+rebases its work if it needs something newer. A person has to look at pictures, other files without lines, and very long changes in the forge.
+
 [ADR 0011](adr/0011-tasks.md) says what Giteon checks, and what it can't.
 
 ## If something is refused
@@ -85,6 +88,7 @@ the issue shows all proposals next to each other. There you merge one, if you ma
 | `ended`, `changed` | The task is over, or its text is another one now. A person has to give it again |
 | `moved` | Push the commit first, and name the last one of the branch in full |
 | `other_base` | The work has to begin at the task's `base`. Rebase it onto that, or onto something newer |
+| `busy` | Another call proposes something for the same task. Try again in a few seconds |
 | `other_branch`, `decided` | Go on with the branch that you proposed first. If somebody has closed the proposal, wait for a person |
 | The forge doesn't allow this | See whether the repository is archived |
 
