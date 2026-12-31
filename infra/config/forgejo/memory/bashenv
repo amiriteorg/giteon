@@ -1,0 +1,13 @@
+# When the forge has no memory left, Linux ends the process with the most. That would be Forgejo itself, and everybody loses
+# their work. So all others go first, and the rest goes on. A push that is ended fails, or has arrived although it looks so.
+#
+# bash reads this before each script. The image starts all of Forgejo with one: the server, a process for each SSH connection,
+# and the hooks of a push. What Forgejo starts without bash is Git. The last hook tells Forgejo what has arrived. If that
+# is missing, Forgejo doesn't show the branch until it changes again. So this hook goes later than the others.
+#
+# Not echo: bash sends the end of the line on its own, and Linux refuses that. And a push would show every complaint.
+case "$0 ${*: -1}" in
+"/usr/local/bin/gitea web") ;;
+*/post-receive\ * | */post-receive.d/* | *" post-receive") printf 500 2> /dev/null > /proc/self/oom_score_adj ;;
+*) printf 1000 2> /dev/null > /proc/self/oom_score_adj ;;
+esac

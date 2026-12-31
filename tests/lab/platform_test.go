@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -579,4 +580,97 @@ func TestCodeWithoutPullRequests(t *testing.T) {
 	if page := env.giteonBrowser(t, bob).giteon(t, path, http.StatusOK); strings.Contains(page, "Seven days") || !strings.Contains(page, "topic") {
 		t.Errorf("Bob may see the branch, but not the pull request: %s", page)
 	}
+}
+
+// GIT-044: pushes that go straight to the forge don't wait for each other, and each needs memory. When there are too many,
+// some may fail. But if Linux ends the forge itself for lack of memory, everybody loses their work.
+func TestForgeOutlivesManyPushes(t *testing.T) {
+	const many = 100
+	alice := env.newUser(t, "alice")
+	env.allowSSH(t, alice)
+	repo, dir := env.newRepo(t, alice, "crowd")
+	inside := func(command string) string {
+		t.Helper()
+		out, err := env.docker(t, "exec", env.container("forgejo"), "sh", "-c", command)
+		if err != nil {
+			t.Fatalf("the forge isn't there any more: %s", out)
+		}
+		return strings.TrimSpace(out)
+	}
+
+	// Whoever has the higher number goes first. The pushes below come over SSH, and this one over HTTPS.
+	conn, err := tls.Dial("tcp", "127.0.0.1:"+env.httpsPort, &tls.Config{ServerName: env.gitHost, RootCAs: env.roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "POST /%s.git/git-receive-pack HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: 100\r\n\r\n0", repo, env.gitHost, alice.basicToken()); err != nil {
+		t.Fatal(err)
+	}
+	numbers := func(program string) []string {
+		return strings.Fields(inside(`for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null | grep -qE '` + program + `' && cat $p/oom_score_adj; done; true`))
+	}
+	waitFor(t, "Git", func() bool { return len(numbers("^[^ ]*git .*receive-pack")) > 0 })
+	for program, want := range map[string]string{"^[^ ]*git .*receive-pack": "1000", "^[^ ]*gitea .*web": "0"} {
+		if got := numbers(program); len(got) != 1 || got[0] != want {
+			t.Errorf("%s has %v, want %s", program, got, want)
+		}
+	}
+	_ = conn.Close()
+
+	began := func() string {
+		out, err := env.docker(t, "inspect", "--format", "{{.State.StartedAt}}", env.container("forgejo"))
+		return must(t, out, err)
+	}
+	ended := func() (n int) {
+		if _, err := fmt.Sscanf(inside("grep 'oom_kill ' /sys/fs/cgroup/memory.events"), "oom_kill %d", &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	start, before, vars := began(), ended(), env.gitEnv(t, alice)
+	var (
+		wait    sync.WaitGroup
+		mu      sync.Mutex
+		arrived []string
+	)
+	for n := range many {
+		wait.Go(func() {
+			branch := "crowd-" + itoa(n)
+			if _, err := run(t, dir, vars, "git", "push", "-q", env.sshRemote(repo), "HEAD:refs/heads/"+branch); err == nil {
+				mu.Lock()
+				defer mu.Unlock()
+				arrived = append(arrived, branch)
+			}
+		})
+	}
+	wait.Wait()
+	after := ended()
+	if now := began(); now != start {
+		t.Fatalf("the forge has begun anew: %s, before %s", now, start)
+	}
+	if after == before {
+		t.Error("control: there was enough memory for all, so this shows nothing")
+	}
+	if len(arrived) == 0 {
+		t.Error("none has arrived")
+	}
+	there := env.mustGit(t, alice, dir, "ls-remote", "--heads", "origin")
+	for _, branch := range arrived {
+		if !strings.Contains(there, "refs/heads/"+branch+"\n") {
+			t.Errorf("%s was accepted, and isn't there", branch)
+		}
+	}
+	// A push can be ended when Git has the branch, and Forgejo doesn't know it yet.
+	var known []struct{ Name string }
+	for page := 1; ; page++ {
+		var more []struct{ Name string }
+		if env.api(t, alice, "GET", "/repos/"+repo+"/branches?limit=50&page="+itoa(page), nil, http.StatusOK, &more); len(more) == 0 {
+			break
+		}
+		known = append(known, more...)
+	}
+	t.Logf("%d of %d pushes were accepted, and %d processes ended. Git has %d branches, and Forgejo shows %d", len(arrived), many, after-before, strings.Count(there, "refs/heads/"), len(known))
+	env.commit(t, alice, dir, "after.txt", "after")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "HEAD:refs/heads/after")
 }

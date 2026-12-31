@@ -1,0 +1,4 @@
+#!/bin/sh
+# Forgejo starts Git through this, see bashenv.
+echo 1000 > /proc/self/oom_score_adj
+exec /usr/bin/git "$@"
