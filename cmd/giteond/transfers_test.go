@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log/slog"
@@ -584,6 +585,29 @@ func TestTransfersWaitInLine(t *testing.T) {
 			t.Errorf("one afterwards = %+v", got)
 		}
 	})
+	t.Run("one that asks before it sends its content", func(t *testing.T) {
+		handler := w.gateway(usual)
+		address, finish := hurried(t, handler), hold(t, handler)
+		conn, err := net.Dial("tcp", strings.TrimPrefix(address, "http://"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		want := "0032want " + w.head + "\n00000009done\n"
+		_, _ = fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: %d\r\nExpect: 100-continue\r\n\r\n", fetch, w.token, len(want))
+		time.Sleep(1500 * time.Millisecond) // an ordinary request ends after a second
+		finish()
+		_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+		answers := bufio.NewReader(conn)
+		if line, err := answers.ReadString('\n'); err != nil || line != "HTTP/1.1 100 Continue\r\n" {
+			t.Fatalf("= %q %v", line, err)
+		}
+		_, _ = answers.ReadString('\n')
+		_, _ = io.WriteString(conn, want)
+		if line, err := answers.ReadString('\n'); err != nil || line != "HTTP/1.1 200 OK\r\n" {
+			t.Errorf("then %q %v", line, err)
+		}
+	})
 	t.Run("not for ever", func(t *testing.T) {
 		short := usual
 		short.Wait = 50 * time.Millisecond
@@ -591,7 +615,7 @@ func TestTransfersWaitInLine(t *testing.T) {
 		address, finish := hurried(t, handler), hold(t, handler)
 		defer finish()
 		for range 5 { // each leaves the line again
-			if got := <-list(address); got.status != 429 {
+			if got := <-list(address); got.status != 429 || got.took < short.Wait {
 				t.Errorf("= %+v", got)
 			}
 		}
@@ -639,12 +663,17 @@ func TestTransfersWaitInLine(t *testing.T) {
 	})
 }
 
+// waitsFor is a part of a hook. It also ends when a test has failed, and its files are gone.
+func waitsFor(file string) string {
+	return fmt.Sprintf("while [ -d '%s' ] && [ ! -e '%s' ]; do sleep 0.05; done\n", filepath.Dir(file), file)
+}
+
 // The forge works on some pushes at a time. The others have come already, and wait for their turn.
 func TestPushesTakeTurns(t *testing.T) {
 	w := newWorking(t)
 	other, _ := w.lease(t, w.key, 2)
 	began, may := filepath.Join(t.TempDir(), "began"), filepath.Join(t.TempDir(), "may")
-	hook := fmt.Sprintf("#!/bin/sh\ntouch '%s'\nwhile [ ! -e '%s' ]; do sleep 0.05; done\n", began, may)
+	hook := fmt.Sprintf("#!/bin/sh\ntouch '%s'\n%s", began, waitsFor(may))
 	if err := os.WriteFile(filepath.Join(w.bare, "hooks", "pre-receive"), []byte(hook), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -681,6 +710,75 @@ func TestPushesTakeTurns(t *testing.T) {
 	good("the first", await(t, slow))
 	good("the second", await(t, quick))
 	good("another one", await(t, begin(address, second, other, "last")))
+
+	// A push that takes the forge long doesn't stop the others.
+	if err := os.Remove(may); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(began); err != nil {
+		t.Fatal(err)
+	}
+	limits.Turn = 300 * time.Millisecond
+	address = w.limited(t, limits)
+	slow = begin(address, push, w.token, "slower")
+	waitFor(t, "the slow push", func() bool { _, err := os.Stat(began); return err == nil })
+	good("one that comes after a slow one", await(t, begin(address, second, other, "after")))
+	if len(slow) != 0 {
+		t.Errorf("control: the slow one has ended: %+v", <-slow)
+	}
+	if err := os.WriteFile(may, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	good("the slow one", await(t, slow))
+}
+
+// Whoever has many pushes doesn't hold up somebody with one.
+func TestPushesOfOthersComeBetween(t *testing.T) {
+	w := newWorking(t)
+	b := w.signIn(t, bob)
+	w.forge.set(func() { w.forge.members[2] = []int64{bob} })
+	id, key := w.newAgent(t, b, "bobs-agent")
+	w.call(t, b, "PUT", "/api/v1/repos/2/agents/"+id, in(time.Hour), 200, apitest.Access)
+	bobs, _ := w.lease(t, key, 2)
+	order, may := filepath.Join(t.TempDir(), "order"), filepath.Join(t.TempDir(), "may")
+	hook := fmt.Sprintf("#!/bin/sh\nread -r _ _ ref\necho \"${ref##*/}\" >> '%s'\n%s", order, waitsFor(may))
+	for _, bare := range []string{w.bare, w.other} {
+		if err := os.WriteFile(filepath.Join(bare, "hooks", "pre-receive"), []byte(hook), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sofar := func() string { raw, _ := os.ReadFile(order); return string(raw) }
+	address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9, Turns: 1, Turn: time.Minute})
+	done := make(chan outcome, 5)
+	begin := func(path, token, branch string) {
+		go func() {
+			done <- send(t, "POST", address+path, token, -1, strings.NewReader(w.commands(branch)+w.pack))
+		}()
+	}
+	begin(push, w.token, "refs/heads/agents/worker/alice")
+	waitFor(t, "the first push", func() bool { return sofar() == "alice\n" })
+	for range 3 {
+		begin(push, w.token, "refs/heads/agents/worker/alice")
+	}
+	waitFor(t, "Alice's pushes", func() bool { return strings.Count(w.log.String(), `"msg":"push"`) == 4 })
+	time.Sleep(200 * time.Millisecond)
+	begin("/git/2.git/git-receive-pack", bobs, "refs/heads/agents/bobs-agent/bob")
+	waitFor(t, "Bob's push", func() bool { return strings.Count(w.log.String(), `"msg":"push"`) == 5 })
+	time.Sleep(200 * time.Millisecond)
+	if sofar() != "alice\n" {
+		t.Fatalf("they don't wait: %q", sofar())
+	}
+	if err := os.WriteFile(may, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 5 {
+		if got := await(t, done); got.status != 200 {
+			t.Errorf("= %+v", got)
+		}
+	}
+	if got := sofar(); got != "alice\nalice\nbob\nalice\nalice\n" {
+		t.Errorf("they went in this order: %q", got)
+	}
 }
 
 // Somebody removes an agent at the moment when it is let in.

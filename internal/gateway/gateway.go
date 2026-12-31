@@ -154,6 +154,8 @@ func (g *gateway) start(w http.ResponseWriter, r *http.Request) (l agents.Lease,
 			g.refuseMore(w)
 			return l, nil, false
 		}
+		// The first thing it gets can be the word to send its content, and the server's time for that may be over.
+		g.answers(w)
 		if l, ok = g.check(w, r); !ok { // the access can have ended in the meantime
 			in.give()
 			leave()

@@ -55,7 +55,13 @@ func (b *lockedBuffer) take() string {
 	b.Lock()
 	defer b.Unlock()
 	defer b.Reset()
-	return b.String()
+	return b.Buffer.String()
+}
+
+func (b *lockedBuffer) String() string {
+	b.Lock()
+	defer b.Unlock()
+	return b.Buffer.String()
 }
 
 func newServer(t *testing.T) *server {
