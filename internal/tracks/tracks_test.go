@@ -29,28 +29,18 @@ func number(t *testing.T, s string) float64 {
 	return n
 }
 
-// height returns where a path is at x. It knows what Draw uses: M, L, C with even handles, and H.
+// height returns where a path is at x. It knows what Draw uses: M and L.
 func height(t *testing.T, path string, x float64) float64 {
 	t.Helper()
 	var fromX, fromY float64
-	for _, part := range regexp.MustCompile(`([MLCH])([^MLCH]*)`).FindAllStringSubmatch(path, -1) {
+	for _, part := range regexp.MustCompile(`([ML])([^ML]*)`).FindAllStringSubmatch(path, -1) {
 		var n []float64
 		for _, s := range strings.Fields(part[2]) {
 			n = append(n, number(t, s))
 		}
-		toX, toY := n[len(n)-1], fromY
-		if part[1] != "H" {
-			toX, toY = n[len(n)-2], n[len(n)-1]
-		}
+		toX, toY := n[0], n[1]
 		if part[1] != "M" && fromX <= x && x <= toX && toX > fromX {
-			u := (x - fromX) / (toX - fromX)
-			if part[1] == "C" {
-				if math.Abs(n[0]-fromX-(toX-fromX)/3) > .2 || math.Abs(n[2]-fromX-(toX-fromX)*2/3) > .2 {
-					t.Fatalf("uneven handles in %s", path)
-				}
-				return fromY*math.Pow(1-u, 3) + 3*n[1]*u*(1-u)*(1-u) + 3*n[3]*u*u*(1-u) + toY*u*u*u
-			}
-			return fromY + (toY-fromY)*u
+			return fromY + (toY-fromY)*(x-fromX)/(toX-fromX)
 		}
 		fromX, fromY = toX, toY
 	}
@@ -112,7 +102,7 @@ func TestDraw(t *testing.T) {
 	// What is open leaves the main line, or other work, at the commit where it begins, and ends at its last one.
 	for key, from := range map[string]Dot{"x": p.Dots[0], "y": p.Dots[1], "z": tracks["x"].Dots[1]} {
 		track := tracks[key]
-		if start, _, _ := strings.Cut(strings.TrimPrefix(track.Path, "M"), "C"); start != from.X+" "+from.Y {
+		if start, _, _ := strings.Cut(strings.TrimPrefix(track.Path, "M"), "L"); start != from.X+" "+from.Y {
 			t.Errorf("%s begins at %s, not at %s %s", key, start, from.X, from.Y)
 		}
 		if last := track.Dots[len(track.Dots)-1]; track.End.X != last.X || track.End.Y != last.Y || track.End.Y == middle {
@@ -193,6 +183,50 @@ func TestMergedWorkFitsIn(t *testing.T) {
 				if y, r := number(t, dot.Y), number(t, dot.R); y < r || y > p.Height-r {
 					t.Errorf("a commit at %v in a picture %v high", y, p.Height)
 				}
+			}
+		}
+	}
+}
+
+// Several agents work at the same time, and all make one or two commits. Their lines must not run on top of each other.
+func TestLinesKeepApart(t *testing.T) {
+	history := []string{"m0"}
+	head := "m0"
+	for round := range 5 {
+		for i := range 6 { // all of them begin at the same commit
+			history = append(history, fmt.Sprintf("w%d-%d %s", round, i, head))
+		}
+		for i := range 6 {
+			merge := fmt.Sprintf("m%d-%d", round, i)
+			history = append(history, fmt.Sprintf("%s %s w%d-%d", merge, head, round, i))
+			head = merge
+		}
+	}
+	var open []Line
+	for i := range 4 {
+		history = append(history, fmt.Sprintf("o%d m0", i))
+		open = append(open, Line{Key: fmt.Sprint("o", i), From: "m0", Commits: []string{fmt.Sprint("o", i)}})
+	}
+	p := Draw(head, commits(history...), append(Merged(head, commits(history...)), open...), Size{1300, 420, 1})
+	type level struct{ from, to, y float64 }
+	var levels []level
+	for _, track := range p.Tracks {
+		var before []float64
+		for _, at := range regexp.MustCompile(`[ML]([-0-9.]+) ([-0-9.]+)`).FindAllStringSubmatch(track.Path, -1) {
+			x, y := number(t, at[1]), number(t, at[2])
+			if before != nil && before[1] == y {
+				levels = append(levels, level{before[0], x, y})
+			}
+			before = []float64{x, y}
+		}
+	}
+	if len(levels) < 10 {
+		t.Fatalf("control: only %d lines run beside the main one", len(levels))
+	}
+	for i, a := range levels {
+		for _, b := range levels[:i] {
+			if a.from < b.to && b.from < a.to && math.Abs(a.y-b.y) < 8 {
+				t.Errorf("two lines run at %v and %v from %v to %v", a.y, b.y, max(a.from, b.from), min(a.to, b.to))
 			}
 		}
 	}

@@ -1,4 +1,4 @@
-// Command drawing makes the picture on the front page from Giteon's own history: a dot for each commit, an arc for each
+// Command drawing makes the picture on the front page from Giteon's own history: a dot for each commit, a branch for each
 // pull request. Run it with "go generate ./internal/web" on main, then look at the page.
 package main
 

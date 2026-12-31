@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="internal/web/static/card.png" width="600" alt="Giteon. Above the name is an engraving of a trunk with wings and roots.">
 
 # Giteon
 

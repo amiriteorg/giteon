@@ -1,5 +1,5 @@
-// Package tracks draws the history of a repository as a particle detector would show it: the main line runs through the
-// middle, work that was merged leaves it and comes back, and work that is still open ends in the open.
+// Package tracks draws the history of a repository like Giteon's mark: the main line runs through the middle, and branches
+// leave it at 120 degrees. Work that was merged comes back, and work that is still open ends in the open.
 package tracks
 
 import (
@@ -7,7 +7,6 @@ import (
 	"math"
 	"slices"
 	"strconv"
-	"strings"
 	"time"
 )
 
@@ -107,8 +106,19 @@ func first(all map[string]*point, c *point) *point {
 	return all[c.Parents[0]]
 }
 
-// Draw places the commits by time, one after the other. The oldest have to come first among those of the same second.
+// Draw places the commits by time, one after the other. The oldest have to come first among those of the same second. The
+// picture is as high as its lines need, and at most as high as size.
 func Draw(head string, commits []Commit, lines []Line, size Size) Picture {
+	const room = 27 // for a number, which has the same size in every picture
+	_, above, below := draw(head, commits, lines, size, 0)
+	height := min(size.Height, above+below+2*room)
+	p, _, _ := draw(head, commits, lines, size, above+(height-above-below)/2)
+	p.Height = math.Ceil(height)
+	return p
+}
+
+// draw also says how far the lines go from the middle.
+func draw(head string, commits []Commit, lines []Line, size Size, middle float64) (p Picture, above, below float64) {
 	most, open := 1, 0
 	for _, l := range lines {
 		if most = max(most, len(l.Commits)); l.To == "" {
@@ -118,9 +128,9 @@ func Draw(head string, commits []Commit, lines []Line, size Size) Picture {
 	lanes := float64((open + 1) / 2) // on each side
 	size.Height *= min(1, .2+.2*lanes+.08*float64(most))
 
-	p := Picture{Size: size}
+	p = Picture{Size: size}
 	all := index(commits)
-	left, right, middle := 14*size.Scale, size.Width-14*size.Scale, size.Height/2
+	left, right := 14*size.Scale, size.Width-14*size.Scale
 	step := min((right-left)/math.Max(1, float64(len(all)-1)), 110*size.Scale)
 	for i, c := range inOrder(commits) {
 		all[c.ID].x, all[c.ID].y = left+step*float64(i), middle
@@ -132,26 +142,50 @@ func Draw(head string, commits []Commit, lines []Line, size Size) Picture {
 	slices.Reverse(p.Dots)
 	p.Main = "M" + f(left) + " " + f(middle) + "H" + f(right)
 
+	// What is open has its lanes from the beginning, so merged work goes around them.
+	var taken []lane
 	nth, side := 0, -1.0
-	for _, l := range slices.SortedStableFunc(slices.Values(lines), func(a, b Line) int { return cmp.Compare(begins(all, a), begins(all, b)) }) {
+	inTurn := slices.SortedStableFunc(slices.Values(lines), func(a, b Line) int { return cmp.Compare(begins(all, a), begins(all, b)) })
+	heights := map[int]float64{}
+	for i, l := range inTurn {
+		if l.To != "" {
+			continue
+		}
+		height := size.Height * .43 * (1 - float64(nth/2)/lanes)
+		if nth%2 == 0 {
+			height = -height
+		}
+		start := left - 30*size.Scale
+		if from := all[l.From]; from != nil {
+			start = from.x
+		}
+		heights[i], taken = height, append(taken, lane{start, max(start, ends(all, l, left)), height})
+		above, below = max(above, -height), max(below, height)
+		nth++
+	}
+	for i, l := range inTurn {
 		from, to := all[l.From], all[l.To]
 		if from != nil && !from.used { // it isn't in the picture yet
 			from = nil
 		}
 		if l.To != "" && to != nil {
 			height := size.Height * .43 * math.Pow(float64(len(l.Commits))/float64(most), .55)
-			p.Tracks = append(p.Tracks, arc(all, l, from, to.x, left, middle, side*height, size.Scale))
+			start, arms := left-30*size.Scale, 1.0
+			if from != nil {
+				start, arms = from.x, 2
+			}
+			// At least a third of the way is beside the main line, so short work stays close to it.
+			height = side * min(height, (to.x-start)*slope*2/3/arms)
+			own := free(taken, lane{start, to.x, height}, size.Height*.46, 13*size.Scale)
+			taken = append(taken, own)
+			p.Tracks = append(p.Tracks, returns(all, l, from, to.x, left, middle, own.height, size.Scale))
+			above, below = max(above, -own.height), max(below, own.height)
 			side = -side
 		} else if l.To == "" {
-			height := size.Height * .43 * (1 - float64(nth/2)/lanes)
-			if nth%2 == 0 {
-				height = -height
-			}
-			p.Tracks = append(p.Tracks, stays(all, l, from, left, middle, height, size.Scale))
-			nth++
+			p.Tracks = append(p.Tracks, stays(all, l, from, left, middle, heights[i], size.Scale))
 		}
 	}
-	return p
+	return p, above, below
 }
 
 // begins puts merged work first, as others can begin on it. Then what is open and begins first gets the outer place, so
@@ -164,62 +198,102 @@ func begins(all map[string]*point, l Line) float64 {
 	return from.x
 }
 
-// arc leaves its base and comes back to the main line, like the track of a particle in a magnetic field. Below the main
-// line, height is positive, as in SVG.
-func arc(all map[string]*point, l Line, from *point, to, left, middle, height, scale float64) Track {
-	const points = 48
-	start, base := left-30*scale, middle+height/2 // from before the picture
-	if from != nil {
-		start, base = from.x, from.y
-	}
-	room := middle * .93 // work that began on other work can be further away from the middle than its own height
-	at := func(x float64) float64 {
-		u := min(1, max(0, (x-start)/(to-start)))
-		y := base + (middle-base)*u*u*(3-2*u) + height*math.Pow(math.Sin(math.Pi*math.Pow(u, .85)), .8)
-		return min(middle+room, max(middle-room, y))
-	}
-	var path strings.Builder
-	path.WriteString("M" + f(start) + " " + f(base))
-	top := start
-	for i := 1; i <= points; i++ {
-		// Close together at both ends, where the arc is steep.
-		x := start + (to-start)*(1-math.Cos(math.Pi*float64(i)/points))/2
-		y := at(x)
-		if i == points {
-			y = middle
+// lane is where a branch runs beside the main line.
+type lane struct{ from, to, height float64 }
+
+// free finds a height near the one that a branch should have, where nothing else runs at the same time. If there is none
+// up to most, it keeps its own.
+func free(taken []lane, want lane, most, apart float64) lane {
+	for n := range 40 {
+		away := apart * float64((n+1)/2) // further out and further in, in turns
+		if n%2 == 0 {
+			away = -away
 		}
-		if (y-at(top))*height > 0 {
-			top = x
+		try := math.Copysign(math.Abs(want.height)+away, want.height)
+		if math.Abs(want.height)+away < apart || math.Abs(try) > most {
+			continue
 		}
-		path.WriteString("L" + f(x) + " " + f(y))
+		if !slices.ContainsFunc(taken, func(l lane) bool {
+			return l.from < want.to && want.from < l.to && math.Abs(l.height-try) < apart*.95
+		}) {
+			want.height = try
+			return want
+		}
 	}
-	return track(all, l, path.String(), at, top, height, scale)
+	return want
 }
 
-// stays leaves its base and goes on beside the main line, up to its last commit.
-func stays(all map[string]*point, l Line, from *point, left, middle, height, scale float64) Track {
-	start, base, end := left-30*scale, middle+height, left
+// slope is that of a branch, 30 degrees up or down, so that it leaves the main line at 120 degrees.
+const slope = 0.5774
+
+type corner struct{ x, y float64 }
+
+// through returns a path and its height at any x.
+func through(corners []corner) (path string, at func(x float64) float64) {
+	path = "M" + f(corners[0].x) + " " + f(corners[0].y)
+	for _, c := range corners[1:] {
+		path += "L" + f(c.x) + " " + f(c.y)
+	}
+	return path, func(x float64) float64 {
+		for i, c := range corners[1:] {
+			if before := corners[i]; x <= c.x && c.x > before.x {
+				return before.y + (c.y-before.y)*max(0, x-before.x)/(c.x-before.x)
+			}
+		}
+		return corners[len(corners)-1].y
+	}
+}
+
+// returns leaves its base, runs beside the main line and comes back to it. Below the main line, height is positive, as in
+// SVG. If there isn't enough room for all of that, it turns back before it is as far away.
+func returns(all map[string]*point, l Line, from *point, to, left, middle, height, scale float64) Track {
+	start, base := left-30*scale, middle+height // from before the picture
 	if from != nil {
 		start, base = from.x, from.y
 	}
+	own := middle + height
+	corners := []corner{{start, base}}
+	leaves, back := start+math.Abs(own-base)/slope, to-math.Abs(height)/slope
+	top := (leaves + back) / 2
+	if leaves <= back {
+		corners = append(corners, corner{leaves, own}, corner{back, own})
+	} else {
+		up := math.Copysign(slope, height)
+		top = (start + to + (middle-base)/up) / 2 // where both ways meet
+		if (own-base)*height > 0 && top > start && top < to {
+			corners = append(corners, corner{top, base + up*(top-start)})
+		} else {
+			top = start
+		}
+	}
+	path, at := through(append(corners, corner{to, middle}))
+	return track(all, l, path, at, top, height, scale)
+}
+
+// ends returns where the last commit of a branch is.
+func ends(all map[string]*point, l Line, left float64) float64 {
+	end := left
 	for _, id := range l.Commits {
 		if c := all[id]; c != nil {
 			end = max(end, c.x)
 		}
 	}
-	turn := min(end-start, 90*scale) // the way from the main line to its own
-	at := func(x float64) float64 {
-		u := 1.0
-		if turn > 0 {
-			u = min(1, max(0, (x-start)/turn))
-		}
-		return base + (middle+height-base)*u*u*(3-2*u)
+	return end
+}
+
+// stays leaves its base and goes on beside the main line, up to its last commit. It is always in its own lane by then,
+// even if it has to be steeper for that.
+func stays(all map[string]*point, l Line, from *point, left, middle, height, scale float64) Track {
+	start, base, own := left-30*scale, middle+height, middle+height
+	if from != nil {
+		start, base = from.x, from.y
 	}
-	// With its handles at a third and two thirds, this curve is what at computes.
-	path := "M" + f(start) + " " + f(base) + "C" + f(start+turn/3) + " " + f(base) + " " + f(start+turn*2/3) + " " + f(middle+height) + " " + f(start+turn) + " " + f(middle+height)
-	if end > start+turn {
-		path += "H" + f(end)
+	end := max(start, ends(all, l, left))
+	corners := []corner{{start, base}}
+	if leaves := start + math.Abs(own-base)/slope; leaves < end {
+		corners = append(corners, corner{leaves, own})
 	}
+	path, at := through(append(corners, corner{end, own}))
 	t := track(all, l, path, at, end, height, scale)
 	t.End = Dot{f(end), f(at(end)), "8"} // in every size, as it has a letter in it
 	return t

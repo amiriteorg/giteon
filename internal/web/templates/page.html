@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<meta name="theme-color" content="#0b0c0e" media="(prefers-color-scheme: dark)">
-<meta name="theme-color" content="#f6f7f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
 <title>{{if .Front}}Giteon: Git hosting for people and agents{{else}}{{.Title}} · Giteon{{end}}</title>
 {{- if .Front}}
 <meta name="description" content="Keep your code in one place and let coding agents work in it. An agent works only where you let it, an hour at a time, on branches of its own.">
@@ -16,14 +16,15 @@
 <meta name="twitter:card" content="summary_large_image">
 {{- end}}
 <link rel="icon" href="{{file "icon.svg"}}" type="image/svg+xml">
-<link rel="preload" href="{{file "host-grotesk.woff2"}}" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{file "inter.woff2"}}" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="{{file "cormorant-garamond.woff2"}}" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="{{file "style.css"}}">
 <script src="{{file "giteon.js"}}" defer></script>
 </head>
 <body>
 <a class="skip" href="#main">Skip to the content</a>
-<header>
-  <a class="brand" href="/">{{template "mark"}}Giteon</a>
+<header{{if .Front}} class="dark"{{end}}>
+  <a class="brand" href="/">{{template "lockup"}}</a>
   {{- if .Person}}
   <nav aria-label="Giteon">
     <a href="/"{{if not .Agents}} aria-current="page"{{end}}>Repositories</a>
@@ -72,4 +73,4 @@
 </footer>
 </body>
 </html>
-{{define "mark"}}<svg class="mark" viewBox="0 0 64 64" width="30" height="30" aria-hidden="true"><path d="M46.05 16.39A21 21 0 1 0 53 32H41.6"/><circle cx="32" cy="32" r="6.2"/></svg>{{end}}
+{{define "lockup"}}<svg class="lockup" viewBox="12 12 356 100" width="164" height="46" role="img" aria-label="Giteon"><g fill-rule="evenodd"><g transform="translate(12 12)"><path d="M2 69.978 44 45.729V75.751L2 100Z M98 69.978 56 45.729V75.751L98 100Z"/><path class="root" d="M37 0H63V27.831L50 35.337 37 27.831Z"/></g><g transform="translate(136 42) scale(0.4000000)"><path transform="translate(0 0)" d="M94 14 81 28C74 21 65 17 54 17C35 17 21 32 21 50C21 69 35 84 54 84C64 84 72 81 78 76V61H50V44H98V85C86 96 71 102 53 102C23 102 0 80 0 50C0 21 24 -2 54 -2C72 -2 85 5 94 14Z"/><path transform="translate(122 0)" d="M0 0H20V100H0Z"/><path transform="translate(161 0)" d="M0 0H88V18H54V100H34V18H0Z"/><path transform="translate(266 0)" d="M0 0H75V18H20V41H69V58H20V82H76V100H0Z"/><path transform="translate(360 0)" d="M53 -2A53 52 0 1 1 53 102A53 52 0 1 1 53 -2ZM53 17A32 33 0 1 1 53 83A32 33 0 1 1 53 17Z"/><path transform="translate(485 0)" d="M0 100V0H5L74 60V0H94V100H89L20 40V100Z"/></g></g></svg>{{end}}
