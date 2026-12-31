@@ -16,7 +16,7 @@ Giteon is a Git-compatible, agent-native software forge and eventually an intero
 - **Topology:** production node A, physically separate compute node B; offsite private storage; independent federation peer and probe when approved. No transparent multi-master Git or two-node automatic failover.
 - **Security:** no anonymous job execution at alpha, no shared admin PAT for agents, no privileged CI on production, no replayable writes via 0-RTT, no cross-node private data by default. Allowlist federation peers initially.
 - **Performance:** establish a reproducible baseline and budgets; optimize Git pack streaming, authorization-aware caches, connection reuse, indexing, compression and disk utilization before inventing protocols.
-- **Ownership:** Giteon hosts source/collaborates/distributes; Hostile is the primary application hosting, isolated execution and deployment provider; Genos owns alternative version-control semantics; Invincible executes agent engineering; OpenClone is pilot tenant; Apostate Research develops experiments. Each must work independently. Giteon Foundry owns workflow policy and delegates physical compute to Hostile rather than duplicating Fleet. GHIC-1 below governs the interface.
+- **Ownership:** Giteon hosts source/collaborates/distributes; Hostile is the primary application hosting, isolated execution and deployment provider; Invincible executes agent engineering; OpenClone is pilot tenant; Apostate Research develops experiments. Each must work independently. Giteon Foundry owns workflow policy and delegates physical compute to Hostile rather than duplicating Fleet. GHIC-1 below governs the interface.
 
 ### Known facts and assumptions
 
@@ -158,7 +158,6 @@ The two dockets' project-specific tasks are complementary; implement GHIC from o
 | Vault | Export, recovery and signed public mirrors | Alpha backups; beta mirrors |
 | Fabric | Federated actor discovery and collaboration | Experimental beta |
 | Atlas | Federated public repository indexing | Later |
-| Genos Adapter | Alternative VCS backend | Later, contract first |
 
 Phase 1 UI surfaces: home/repository list; tree/blob/diff/commit browser; issues; PR conversation/files/checks; actions; releases; organization settings. Use a visually original Giteon design, accessible keyboard navigation, responsive layouts, dense but legible code, dark/light modes, bookmarks and clear status/error states. No cosmetic fake functionality, proprietary UI clone, billing or custom social feed in alpha. Large diffs virtualized, binary files and pathological text safely rendered with limits. Native Forgejo fallback is access-controlled and honors the same ACLs.
 
@@ -427,8 +426,6 @@ Runner security:
 
 Invincible integration contract: OpenAPI or optional MCP adapter over same service layer, no independent authorization. Giteon leases task and returns base OID; Hostile issues a separate scoped compute lease; Invincible executes in an isolated workspace with allowed checkout/ref, uploads patch/result/evidence, reports terminal status. GHIC maps and reconciles task/job identities and receipts; do not equate Giteon merge with Hostile promotion. Giteon owns proposal and merge rules. MCP tools default read-only, scoped write tools explicit.
 
-Genos later adapter contract: resolve ref, list changes, materialize read-only snapshot, submit proposal, evidence link and provenance IDs. Git backend first; define explicit semantic loss in Git/Genos bridge; no unconditional bidirectional conversion.
-
 ---
 
 ## 6. Federation, independence and security
@@ -493,7 +490,7 @@ giteon/
   api/openapi.yaml
   db/migrations/
   protocol/{spec,schemas,vectors}/
-  integrations/{invincible,genos}/
+  integrations/invincible/
   infra/
   docs/{adr,runbooks,operator,security}/
   tests/{unit,integration,e2e,security,performance,conformance}/
@@ -547,7 +544,6 @@ Every work package requires code/config/docs plus tests, actual evidence, and re
 | GIT-054 | P2 / 053,011 | Native QUIC streaming experiment and H2 baseline benchmark | Integrity, interruption/resume, denied peer, fallback; performance gate in §3.3; no unsupported conformance claim |
 | GIT-055 | P2 / 052,053 | Independent operator conformance kit; optional external ForgeFed implementation tests | Outside operator runs node independently; direct peer operations documented; no mandatory giteon.dev login/index |
 | GIT-060 | P2 / 055 | Atlas public indexing and opt-out; operator portability and federation documentation | Two independent indexers, source removal policy, no private entries, result attribution |
-| GIT-061 | P2 / 041 | Genos backend spike via adapter, version semantic contract | Git backend unaffected; native history semantics verified; explicit unsupported conversion cases |
 | GIT-070 | P2 / 030,055 | Public runner risk review and dedicated hardware proof; signed reproducible builds | Qualified security sign-off, separate host/trust network, tenant/budget policy; optional, not default |
 | GIT-090 | P0 / phase dependent | Release candidate QA and incident/rollback drill | No critical open defects; permissions and recovery gates; signed images/manifest, owner authorizes rollout |
 
@@ -572,7 +568,7 @@ The schedule assumes founder plus multiple coding agents and available human cod
 | Week 7–12 | M3 agent-native beta | 040–043 | Full Invincible task with scoped identity, competing proposals and evidence; revocation tested; invited projects only |
 | Month 4–6 | M4 federation lab/beta | 050–053 | Cross-node public issue/PR/mirror across two nodes; moderation, duplicate events, outage, private leakage tests; no production identity risk |
 | Month 6–9 | M5 QUIC native + external operator | 054–055 | QUIC prototype benchmark + integrity gates; independent non-Giteon operator successfully contributes; publish protocol vectors |
-| Month 9–12+ | M6 open network | 060–061,070 optional | Operator docs, Atlas optional, Genos adapter if ready, external security review before public CI |
+| Month 9–12+ | M6 open network | 060,070 optional | Operator docs, Atlas optional, external security review before public CI |
 | Each release | Audit / recovery | 090 | Staging smoke, rollback/restore, measured targets, sign-off |
 
 **Go/no-go decisions:**
