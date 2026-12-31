@@ -92,8 +92,17 @@ func (c *Client) OpenNewPull(ctx context.Context, access string, r Repository, p
 }
 
 // between finds the open pull request between two branches. The forge has an address for that, but there it may name one
-// that somebody has closed long ago.
+// that somebody has closed long ago. Then this looks at those that changed last.
 func (c *Client) between(ctx context.Context, access string, r Repository, p NewPull) (int64, error) {
+	var named struct {
+		Number int64  `json:"number"`
+		State  string `json:"state"`
+		Work
+	}
+	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+url.PathEscape(p.Base)+"/"+url.PathEscape(p.Head), nil, &named); err == nil &&
+		named.Number > 0 && named.State == "open" && named.Head.Repository == r.ID {
+		return named.Number, ErrConflict
+	}
 	list, _, _, err := c.OpenPulls(ctx, access, r, 50) // the last changed first
 	if err != nil {
 		return 0, err

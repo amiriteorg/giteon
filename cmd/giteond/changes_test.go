@@ -46,6 +46,7 @@ type content struct {
 	needs    int               // so many have to approve what goes into a branch
 	unmerged string            // why the forge refuses to merge
 	lost     bool              // it merges, and nobody gets the answer
+	style    string            // how it merges, if not with a merge commit
 }
 
 type issue struct {
@@ -86,6 +87,9 @@ type pull struct {
 	conflicts          bool
 	mergeBase, decided string // the latter is who merged it
 	reviews            []map[string]any
+
+	// The forge isn't done with the last push: its copy of the branch, and where it believes that the work begins.
+	lateHead, lateBase string
 }
 
 // follow brings a pull request up to date with its branches.
@@ -106,7 +110,7 @@ func (p pull) answer() map[string]any {
 	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
 		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
 		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
-		"draft": p.draft, "additions": p.added, "deletions": 0, "mergeable": !p.conflicts && !p.draft, "merge_base": p.mergeBase}
+		"draft": p.draft, "additions": p.added, "deletions": 0, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
@@ -182,14 +186,20 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	in("GET git/refs/pull/{number}/head", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		name := "refs/pull/" + r.PathValue("number") + "/head"
-		answer(w, 200, []any{map[string]any{"ref": name, "object": map[string]string{"sha": c.refs[name]}}})
+		id := c.refs[name]
+		for _, p := range c.pulls {
+			if p.live && strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+				id = cmp.Or(p.lateHead, p.head)
+			}
+		}
+		answer(w, 200, []any{map[string]any{"ref": name, "object": map[string]string{"sha": id}}})
 	})
 	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		number, diff := strings.CutSuffix(r.PathValue("number"), ".diff")
 		for i := range c.pulls {
 			if p := &c.pulls[i]; !blind(r, c) && strconv.FormatInt(p.number, 10) == number {
 				if c.follow(p); diff {
-					_, _ = w.Write([]byte(c.diffs[p.head]))
+					_, _ = w.Write([]byte(c.diffs[cmp.Or(p.lateHead, p.head)]))
 					return
 				}
 				answer(w, 200, p.answer())

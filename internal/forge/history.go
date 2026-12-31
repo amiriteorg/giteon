@@ -162,6 +162,7 @@ func (c *Client) OpenPull(ctx context.Context, access string, r Repository, numb
 type Pull struct {
 	Work
 	Title     string    `json:"title"`
+	Text      string    `json:"body"`
 	HTMLURL   string    `json:"html_url"`
 	State     string    `json:"state"`
 	Draft     bool      `json:"draft"`
@@ -197,8 +198,15 @@ func (c *Client) Merged(ctx context.Context, access string, r Repository, base, 
 	} else if err != nil {
 		return false, err
 	}
-	// Its answer has the branch as it is now. This ref stays where it was when somebody merged it.
-	name := fmt.Sprintf("refs/pull/%d/head", pull.Number)
+	// Its answer has the branch as it is now.
+	last, err := c.LastOf(ctx, access, r, pull.Number)
+	return last == id && id != "", err
+}
+
+// LastOf returns the last commit of a pull request, or nothing if the forge has none. The forge keeps a copy of the
+// branch for that. After a push it is behind for a moment, or longer if there is much to do. After a merge it stays.
+func (c *Client) LastOf(ctx context.Context, access string, r Repository, number int64) (id string, err error) {
+	name := fmt.Sprintf("refs/pull/%d/head", number)
 	var refs []struct {
 		Ref    string `json:"ref"`
 		Object struct {
@@ -206,14 +214,14 @@ func (c *Client) Merged(ctx context.Context, access string, r Repository, base, 
 		} `json:"object"`
 	}
 	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/git/"+name, nil, &refs); err != nil && !errors.Is(err, ErrNotFound) {
-		return false, err
+		return "", err
 	}
 	for _, ref := range refs {
 		if ref.Ref == name {
-			return ref.Object.ID == id, nil
+			return ref.Object.ID, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // Waiting is an open pull request in any repository.

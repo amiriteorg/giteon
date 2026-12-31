@@ -31,8 +31,7 @@ type taskPage struct {
 	Choices []choice // agents that may work there
 
 	Proposals []*proposal
-	Apart     []*proposal // that can't be put beside the others
-	Files     []changed
+	Beside    []group
 	Problem   string // what was wrong with the form
 }
 
@@ -49,11 +48,17 @@ type proposal struct {
 	tasks.Look
 	Key       string // names it on the page
 	Unread    bool   // the forge didn't say enough about it
+	Late      bool   // the forge isn't done with the last push
 	Newer     bool   // the agent has pushed something that it hasn't proposed
 	Moved     bool   // the branch that it is for has changed since the work began
 	Mergeable bool   // this person may try it, here
+}
 
-	files []compare.File
+// group is some proposals that begin at the same commit, so that people can compare them.
+type group struct {
+	Of     []*proposal
+	Others bool // there are other groups
+	Files  []changed
 }
 
 // changed is a file that proposals change. Each of them has a side.
@@ -112,16 +117,13 @@ func (s *site) registerTasks(mux *http.ServeMux) {
 				return tasks.ErrNoTask
 			}
 			err = s.tasks.Merge(ctx, access, p.Repository, issue, agent, r.PostFormValue("seen"))
-			if errors.Is(err, forge.ErrUnavailable) {
+			if errors.Is(err, tasks.ErrNoAnswer) {
 				s.log.ErrorContext(ctx, "merging failed", "error", err)
-				return errNoAnswer
 			}
 			return err
 		})
 	})
 }
-
-var errNoAnswer = errors.New("the forge didn't say whether it has merged something")
 
 // task does what a form asks for, and shows the page. What a form asks for is not done a second time if somebody loads
 // the page again.
@@ -173,8 +175,8 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 		return err
 	}
 	var unseen [2]bool
-	p.Title, unseen[0] = visible(p.Issue.Title)
-	p.Text, unseen[1] = visible(p.Issue.Text)
+	p.Title, unseen[0] = inProse(p.Issue.Title)
+	p.Text, unseen[1] = inProse(p.Issue.Text)
 	p.Seen, p.Unseen, p.Usable = s.tasks.Seen(p.Issue), unseen[0] || unseen[1], tasks.Usable(p.Repository)
 	if !p.Permissions.Pull {
 		return nil
@@ -207,18 +209,17 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 	each(len(p.Proposals), func(i int) {
 		one := p.Proposals[i]
 		look, err := s.tasks.Look(ctx, access, p.Repository, *one.Proposal)
+		look.Title, _ = inProse(look.Title)
 		if one.Look = look; err != nil {
 			one.Unread = true
 			return
 		}
-		one.Look.Title, _ = visible(look.Title)
-		one.Newer = look.Head.ID != one.Proposal.Commit
-		one.Moved = look.Base.ID != look.Begins
-		one.Mergeable = one.Open() && p.Permissions.Push && look.Fits && !look.Draft && !look.Cut && !one.Newer
-		one.files = compare.Read(look.Diff)
-		if n := len(one.files); look.Cut && n > 1 {
-			one.files = one.files[:n-1] // part of it is missing, so nobody can say anything about it
+		if odd(look.Files) {
+			one.Files, one.Cut, one.Not, one.Look.Seen = nil, true, tasks.ErrLong, ""
 		}
+		one.Late, one.Newer = errors.Is(one.Not, tasks.ErrLate), errors.Is(one.Not, tasks.ErrNewer)
+		one.Moved = look.Base.ID != look.Begins
+		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits && !look.Draft
 	})
 	p.compare()
 	return nil
@@ -229,50 +230,79 @@ func (p *proposal) Open() bool { return p.State == "open" }
 // Short is the beginning of the commit's name.
 func (p *proposal) Short() string { return p.Proposal.Commit[:min(10, len(p.Proposal.Commit))] }
 
-// compare puts the open proposals side by side that begin at the same commit.
-func (p *taskPage) compare() {
-	begins := map[string]int{}
-	for _, one := range p.Proposals {
-		if one.Open() && !one.Unread {
-			begins[one.Begins]++
+// Why says what keeps everybody from merging it here, if that isn't on the page already.
+func (p *proposal) Why() string {
+	switch p.Not {
+	case tasks.ErrLong:
+		return "It is too long to show all of it here. Look at it and merge it in the forge."
+	case tasks.ErrUnseen:
+		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
+	case tasks.ErrTangled:
+		return "Merging it could do more than its lines say, because there are merges in it, or because of how this repository merges. " +
+			"The agent can put its work onto the last commit on " + p.Base.Ref + " as one commit and propose that. Or somebody merges it in the forge."
+	}
+	return ""
+}
+
+// odd says that there are so many characters that nobody sees that the page would be many times as long as the change.
+func odd(files []compare.File) bool {
+	n := 0
+	for _, f := range files {
+		for _, part := range f.Parts {
+			for _, line := range part.Lines {
+				for _, r := range line.Text {
+					if unseen(r) {
+						n++
+					}
+				}
+			}
 		}
 	}
-	var (
-		beside  []*proposal
-		changes [][]compare.File
-	)
+	return n > 2000+mostLines
+}
+
+const mostLines = 3000 // each can end in a carriage return
+
+// compare puts the open proposals side by side that begin at the same commit. The largest group comes first.
+func (p *taskPage) compare() {
 	for _, one := range p.Proposals {
-		if !one.Open() || one.Unread {
+		if !one.Open() || one.Unread || one.Late {
 			continue
 		}
-		if len(beside) == 0 && begins[one.Begins] < most(begins) || len(beside) > 0 && one.Begins != beside[0].Begins {
-			p.Apart = append(p.Apart, one)
-			continue
+		at := slices.IndexFunc(p.Beside, func(g group) bool { return g.Of[0].Begins == one.Begins })
+		if at < 0 {
+			at, p.Beside = len(p.Beside), append(p.Beside, group{})
 		}
-		beside, changes = append(beside, one), append(changes, one.files)
+		p.Beside[at].Of = append(p.Beside[at].Of, one)
+	}
+	slices.SortStableFunc(p.Beside, func(a, b group) int { return len(b.Of) - len(a.Of) })
+	for i := range p.Beside {
+		g := &p.Beside[i]
+		g.Others = len(p.Beside) > 1
+		g.compare()
+	}
+}
+
+func (g *group) compare() {
+	changes := make([][]compare.File, len(g.Of))
+	for i, one := range g.Of {
+		changes[i] = one.Files
 	}
 	rows := compare.Together(changes)
 	for _, row := range rows {
 		f := changed{Same: row.Same, Meet: row.Meet, Open: row.Meet || len(rows) <= 3 || slices.ContainsFunc(row.Files, special)}
-		f.Name, _ = visible(row.Name)
+		f.Name = inLine(row.Name)
 		for i, one := range row.Files {
 			if one == nil {
 				continue
 			} else if row.Same && len(f.Sides) > 0 {
-				f.Sides[0].Of = append(f.Sides[0].Of, beside[i])
+				f.Sides[0].Of = append(f.Sides[0].Of, g.Of[i])
 				continue
 			}
-			f.Sides = append(f.Sides, describe(beside[i], one))
+			f.Sides = append(f.Sides, describe(g.Of[i], one))
 		}
-		p.Files = append(p.Files, f)
+		g.Files = append(g.Files, f)
 	}
-}
-
-func most(counted map[string]int) (n int) {
-	for _, c := range counted {
-		n = max(n, c)
-	}
-	return n
 }
 
 // special is for what the lines of a file don't say, and what somebody could miss.
@@ -302,14 +332,14 @@ func describe(of *proposal, f *compare.File) side {
 	case f.Mode == compare.Plain:
 		one.Mode = "stops it from running as a program"
 	default:
-		one.Mode, _ = visible(fmt.Sprintf("changes its mode from %s to %s", f.Was, f.Mode))
+		one.Mode = inLine(fmt.Sprintf("changes its mode from %s to %s", f.Was, f.Mode))
 	}
 	if f.Before != "" && f.Name != f.Before {
-		one.Name, _ = visible(f.Name)
+		one.Name = inLine(f.Name)
 	}
 	for _, part := range f.Parts {
 		var at piece
-		at.Heading, _ = visible(part.Heading)
+		at.Heading = inLine(part.Heading)
 		var text strings.Builder
 		kind := ""
 		end := func() {
@@ -331,8 +361,7 @@ func describe(of *proposal, f *compare.File) side {
 			}
 			at.Line = cmp.Or(at.Line, line.After, line.Before)
 			// Git's lines can end in one of these, and then all others do.
-			shown, _ := visible(strings.TrimSuffix(line.Text, "\r"))
-			text.WriteString(sign + shown)
+			text.WriteString(sign + inCode(strings.TrimSuffix(line.Text, "\r")))
 			if strings.HasSuffix(line.Text, "\r") {
 				text.WriteString("␍")
 			}
@@ -378,7 +407,7 @@ func (s *site) readIssues(ctx context.Context, access string, p *repositoryPage)
 	}
 	for _, i := range list {
 		one := issue{Issue: i}
-		one.Title, _ = visible(i.Title)
+		one.Title, _ = inProse(i.Title)
 		if at := slices.IndexFunc(given, func(t tasks.Task) bool { return t.Issue == i.Number }); at >= 0 {
 			for _, m := range given[at].Members {
 				if one.Agents = append(one.Agents, m.Agent.Name); m.Proposal != nil {
@@ -409,8 +438,8 @@ func (p *taskPage) Away(agent int64) bool {
 func (p *taskPage) May() bool { return p.Permissions.Push && p.Usable && p.Issue.State == "open" }
 
 // Meets counts the files in which proposals don't go together.
-func (p *taskPage) Meets() (n int) {
-	for _, f := range p.Files {
+func (g group) Meets() (n int) {
+	for _, f := range g.Files {
 		if f.Meet {
 			n++
 		}
@@ -431,12 +460,12 @@ func refusal(err error) string {
 		{tasks.ErrEnded, "The issue is closed. Open it again in the forge first."},
 		{tasks.ErrChanged, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
 		{tasks.ErrTooLong, "The text of the issue is too long for agents. Shorten it in the forge."},
-		{tasks.ErrAgents, "Choose one to five agents that may work here."},
+		{tasks.ErrAgents, "Choose one to five agents that may work here. Those that have proposed something stay, and count too."},
 		{tasks.ErrNoPulls, "This repository can't have pull requests at the moment, so agents couldn't propose anything."},
 		{tasks.ErrDecided, "Somebody has already merged or closed this proposal."},
 		{tasks.ErrStale, "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."},
 		{tasks.ErrApprovals, "Too few people have approved exactly this commit. They can do that in the pull request."},
-		{errNoAnswer, "The forge didn't say whether it has merged this. Look at the pull request before you try again."},
+		{tasks.ErrNoAnswer, "The forge didn't say whether it has merged this. Look at the pull request before you try again."},
 		{forge.ErrConflict, "The proposal doesn't fit onto the branch, or one of them has just changed."},
 		{forge.ErrForbidden, "Only people who may write to this repository can do that."},
 	} {

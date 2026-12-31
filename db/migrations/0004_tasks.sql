@@ -23,6 +23,7 @@ CREATE TABLE task_agents (
   commit      text,        -- what it proposes
   pull        bigint,      -- the number of the pull request
   proposed_at timestamptz,
+  busy_until  timestamptz, -- while a call proposes something, no other can
   PRIMARY KEY (task_id, agent_id),
   CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL OR commit IS NULL))
 );

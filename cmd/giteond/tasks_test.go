@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -19,11 +20,19 @@ import (
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/tasks"
 )
 
 func (i issue) answer() any {
 	return map[string]any{"number": i.number, "title": i.title, "body": i.text, "state": i.state, "html_url": fmt.Sprintf("https://forge.example/issues/%d", i.number),
 		"user": map[string]any{"id": 9, "login": "carol"}, "pull_request": nil}
+}
+
+func (c *content) mergeStyle() string {
+	if c == nil {
+		return "merge"
+	}
+	return cmp.Or(c.style, "merge")
 }
 
 // registerProposals adds what Forgejo does with issues, new pull requests and merging.
@@ -83,7 +92,7 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 	in("PATCH pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		var body map[string]string
 		if p := find(w, r, c); p != nil && json.NewDecoder(r.Body).Decode(&body) == nil {
-			p.title, p.text = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text)
+			p.title, p.text, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), time.Now()
 			answer(w, 201, p.answer())
 		}
 	})
@@ -103,7 +112,7 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 		}
 		refuse := func(status int, why string) { answer(w, status, map[string]any{"message": why}) }
 		switch {
-		case json.NewDecoder(r.Body).Decode(&body) != nil || body.Do != "merge":
+		case json.NewDecoder(r.Body).Decode(&body) != nil || body.Do != c.mergeStyle():
 			refuse(422, "secret detail")
 		case p.state != "open":
 			refuse(404, "secret detail")
@@ -304,12 +313,28 @@ func TestTask(t *testing.T) {
 		t.Errorf("who has read it: %s", text)
 	}
 
+	other := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 200, apitest.Task, withKey(w.leases["scout"]))
+	if field(t, other, "branches") != "agents/scout/" {
+		t.Errorf("the task for the other agent: %s", other)
+	}
 	a, b := w.commits("agents/fixer/count", "a1", "m2", "many"), w.commits("agents/scout/x", "b1", "m2", "<b>few</b>")
 	first := w.propose(t, "fixer", offer("agents/fixer/count", a, "Count them", "I counted. Closes #8, thanks @bob\n```\n"), 201)
 	if again := w.propose(t, "fixer", offer("agents/fixer/count", a, "Count them", "I counted."), 200); again != first {
 		t.Errorf("proposing again: %s, before %s", again, first)
 	}
-	w.propose(t, "scout", offer("agents/scout/x", b, "Estimate them", ""), 201)
+	second := w.propose(t, "scout", offer("agents/scout/x", b, "Estimate them", "I guessed."), 201)
+	if again := w.propose(t, "scout", offer("agents/scout/x", b, "Estimate them", "I guessed."), 200); again != second || time.Since(w.pull(1).updated) < tasks.Settled {
+		t.Errorf("the same again: %s, before %s; this has changed the pull request: %v", again, second, time.Since(w.pull(1).updated) < tasks.Settled)
+	}
+	// Another title is something new, as is another summary above.
+	if w.propose(t, "scout", offer("agents/scout/x", b, "Guess them", "I guessed."), 200); w.pull(1).title != "Guess them" {
+		t.Errorf("another title: %+v", w.pull(1))
+	}
+	w.propose(t, "scout", offer("agents/scout/x", b, "Estimate them", "I guessed."), 200)
+	w.change(func(c *content) { c.pulls[1].updated = time.Now().Add(-time.Minute) })
+	if other := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 200, apitest.Task, withKey(w.leases["scout"])); field(t, other, "proposal.commit") != b {
+		t.Errorf("the task for the other agent: %s", other)
+	}
 	if p := w.pull(0); p.title != "Count them" || p.into != "main" || !strings.HasPrefix(p.text, "The agent `fixer` proposes this for #7. It began at "+name("m2")) ||
 		!strings.Contains(p.text, "]("+w.URL+page7+")") || !strings.Contains(p.text, "```text\nI counted.\n```") || !strings.HasSuffix(p.text, "\nCloses #7\n") {
 		t.Errorf("the pull request: %+v", p)
@@ -397,7 +422,15 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 		"another diff of the same commit": {func(w *taskWork) {
 			w.change(func(c *content) { c.diffs[name("a1")] = fmt.Sprintf(change, "worse") })
 		}, stale},
-		"another target":             {func(w *taskWork) { w.commits("main", "m3", "m2", "") }, stale},
+		"another commit with the same diff": {func(w *taskWork) {
+			w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a2", "m2", "many"), "Count them", ""), 200)
+			w.change(func(c *content) { c.pulls[0].updated = time.Now().Add(-time.Minute) })
+		}, stale},
+		"another target": {func(w *taskWork) { w.commits("main", "m3", "m2", "") }, stale},
+		"another branch at the same commit": {func(w *taskWork) {
+			w.change(func(c *content) { c.refs["refs/heads/release"], c.pulls[0].into = name("m2"), "release" })
+		}, stale},
+		"the forge falls behind":     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].lateHead = name("m2") }) }, stale},
 		"a moment ago":               {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
 		"closed":                     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].state = "closed" }) }, "Somebody has already merged or closed this proposal."},
 		"no approval":                {func(w *taskWork) { w.change(func(c *content) { c.needs = 1 }) }, few},
@@ -405,6 +438,15 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 		"approval of another commit": {approval(func(one map[string]any) { one["commit_id"] = name("a0") }), few},
 		"old approval":               {approval(func(one map[string]any) { one["stale"] = true }), few},
 		"approval of a stranger":     {approval(func(one map[string]any) { one["official"] = false }), few},
+		"dismissed approval":         {approval(func(one map[string]any) { one["dismissed"] = true }), few},
+		"approval in the end (control)": {func(w *taskWork) { // the forge doesn't promise the order
+			approval(func(map[string]any) {})(w)
+			approval(func(one map[string]any) {
+				one["state"], one["submitted_at"] = "REQUEST_CHANGES", time.Now().Add(-time.Minute)
+			})(w)
+		}, ""},
+		"squashing (control)": {func(w *taskWork) { w.change(func(c *content) { c.style = "squash" }) }, ""},
+		"rebasing (control)":  {func(w *taskWork) { w.change(func(c *content) { c.style = "rebase" }) }, ""},
 		"approval taken back": {func(w *taskWork) {
 			approval(func(map[string]any) {})(w)
 			approval(func(one map[string]any) {
@@ -443,42 +485,115 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 	}
 }
 
+// If the forge fails before Giteon asks for the merge, nobody has to wonder whether there was one.
+func TestNoAnswerBeforeMerging(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	seen := w.seen(t, "fixer")
+	w.forge.set(func() {
+		w.forge.refuse = func(asked string) bool { return strings.HasSuffix(asked, "/pulls/100.diff") }
+	})
+	if status, answer := w.merge(t, w.alice, "fixer", seen); status < 500 || strings.Contains(answer, "whether it has merged") {
+		t.Errorf("= %d %s", status, plainText(answer))
+	}
+	w.forge.set(func() { w.forge.refuse = nil })
+	if status, _ := w.merge(t, w.alice, "fixer", seen); status != 303 {
+		t.Errorf("control: %d", status)
+	}
+}
+
 // Some proposals have no form for merging, because nobody could see here what they would merge.
 func TestSomeProposalsHaveNoForm(t *testing.T) {
 	w := newWork(t)
 	w.give(t, "fixer", "scout")
 	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
 	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
-	reset := w.pull(0)
+	var reset content
+	w.change(func(c *content) { reset = *c })
+	// main goes on, and what the agent has made contains another commit from there, or a merge.
+	onward := func(c *content) {
+		c.commits[name("m3")] = commit{parents: []string{name("m2")}, at: time.Now()}
+		c.refs["refs/heads/main"] = name("m3")
+	}
+	merging := func(c *content, parents ...string) {
+		for i := range parents {
+			parents[i] = name(parents[i])
+		}
+		c.commits[name("s1")] = commit{parents: []string{name("m1")}, at: time.Now()}
+		c.commits[name("a1")] = commit{parents: parents, at: time.Now()}
+	}
+	const tangled = "Merging it could do more than its lines say"
 	for name_, tc := range map[string]struct {
 		change func(c *content)
 		has    string
+		form   bool
 	}{
-		"draft":      {func(c *content) { c.pulls[0].draft = true }, "A draft"},
-		"conflicts":  {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking"},
-		"long":       {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it here."},
-		"many lines": {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here."},
-		"newer":      {func(c *content) { c.refs["refs/heads/agents/fixer/count"] = name("m2") }, "fixer has pushed something newer, and hasn't proposed it"},
-		"closed":     {func(c *content) { c.pulls[0].state = "closed" }, "Closed without merging"},
-		"unread":     {func(c *content) { c.pulls[0].number = 555 }, "Giteon couldn't read it"},
+		"main goes on (control)": {onward, "Fits onto main, which has changed since", true},
+		"draft":                  {func(c *content) { c.pulls[0].draft = true }, "A draft", false},
+		"conflicts":              {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking", false},
+		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it here.", false},
+		"many lines":             {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here.", false},
+		"characters without a shape": {func(c *content) { c.diffs[name("a1")] = fmt.Sprintf(change, strings.Repeat("\x01", 100<<10)) },
+			"A is too long to show it here.", false},
+		"newer":  {func(c *content) { c.refs["refs/heads/agents/fixer/count"] = name("m2") }, "fixer has pushed something newer, and hasn't proposed it", false},
+		"closed": {func(c *content) { c.pulls[0].state = "closed" }, "Closed without merging", false},
+		"unread": {func(c *content) { c.pulls[0].number = 555 }, "Giteon couldn't read it", false},
+		"a picture": {func(c *content) {
+			c.diffs[name("a1")] += "diff --git a/map.png b/map.png\nindex bdc955b..8835708 100644\nBinary files a/map.png and b/map.png differ\n"
+		}, "Git doesn't show all that changes in its files.", false},
+		"a picture less (control)": {func(c *content) {
+			c.diffs[name("a1")] += "diff --git a/map.png b/map.png\ndeleted file mode 100644\nindex bdc955b..0000000\nBinary files a/map.png and /dev/null differ\n"
+		}, "fixer deletes this file", true},
+		"nothing (control)": {func(c *content) { c.diffs[name("a1")] = "" }, "A doesn't change any file.", true},
+		// The forge still has the lines of the last push, or only believes that the work begins elsewhere.
+		"a late forge":     {func(c *content) { c.pulls[0].lateHead, c.diffs[name("m2")] = name("m2"), "" }, "The forge is still reading what fixer has pushed.", false},
+		"a late beginning": {func(c *content) { c.pulls[0].lateBase = name("m1") }, "The forge is still reading what fixer has pushed.", false},
+		// Such a merge can take back what main has got from the other side. The forge's lines don't show that.
+		"a merge, and main goes on": {func(c *content) { onward(c); merging(c, "m2", "s1") }, tangled, false},
+		"a merge (control)":         {func(c *content) { merging(c, "m2", "s1") }, "Fits onto main", true},
+		"a merge of main (control)": {func(c *content) { onward(c); merging(c, "m2", "m3") }, "Fits onto main", true},
+		"many commits, and main goes on": {func(c *content) {
+			onward(c)
+			for i := range 60 {
+				c.commits[name(fmt.Sprint("n", i))] = commit{parents: []string{cmp.Or(map[int]string{0: name("m2")}[i], name(fmt.Sprint("n", i-1)))}, at: time.Now()}
+			}
+			c.commits[name("a1")] = commit{parents: []string{name("n59")}, at: time.Now()}
+		}, tangled, false},
+		// Rebasing drops merges, and what main has got meanwhile.
+		"rebasing, and main goes on": {func(c *content) { onward(c); c.style = "rebase-merge" }, tangled, false},
+		"rebasing a merge":           {func(c *content) { merging(c, "m2", "s1"); c.style = "rebase" }, tangled, false},
+		"rebasing (control)":         {func(c *content) { c.style = "rebase" }, "Fits onto main", true},
 	} {
 		t.Run(name_, func(t *testing.T) {
 			w.change(func(c *content) {
-				c.pulls[0], c.diffs[name("a1")], c.refs["refs/heads/agents/fixer/count"] = reset, fmt.Sprintf(change, "many"), name("a1")
+				*c = reset
+				c.pulls, c.diffs, c.refs, c.commits = slices.Clone(c.pulls), maps.Clone(c.diffs), maps.Clone(c.refs), maps.Clone(c.commits)
 			})
-			if w.seen(t, "fixer") == "" {
+			seen := w.seen(t, "fixer")
+			if seen == "" {
 				t.Fatal("control: there is no form")
 			}
-			seen := w.seen(t, "fixer")
 			w.change(tc.change)
-			if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, tc.has) {
+			body := w.want(t, w.alice, page7, 200)
+			if text := plainText(body); !strings.Contains(text, tc.has) {
 				t.Errorf("the page lacks %q: %s", tc.has, text)
 			}
-			if w.seen(t, "fixer") != "" || w.seen(t, "scout") == "" {
-				t.Error("the forms are wrong")
+			if strings.HasPrefix(name_, "a late") && strings.Contains(signs(body), "+many") {
+				t.Error("the page has lines, and nobody knows of which commit")
 			}
-			if status, _ := w.merge(t, w.alice, "fixer", seen); status != 422 && status != 404 || w.pull(0).merged {
+			if form := w.seen(t, "fixer") != ""; form != tc.form || w.seen(t, "scout") == "" && w.pull(1).mergeBase == w.pull(1).base {
+				t.Errorf("form = %v; that of the other: %v", form, w.seen(t, "scout") != "")
+			}
+			if tc.form {
+				if status, answer := w.merge(t, w.alice, "fixer", w.seen(t, "fixer")); status != 303 {
+					t.Errorf("merging = %d %s", status, problemOf(answer))
+				}
+			} else if status, _ := w.merge(t, w.alice, "fixer", seen); status != 422 && status != 404 || w.pull(0).merged {
 				t.Errorf("merging anyway = %d", status)
+			}
+			if status, _ := w.merge(t, w.alice, "fixer", ""); status == 303 {
+				t.Error("merging without having seen anything")
 			}
 		})
 	}
@@ -490,6 +605,7 @@ func TestGiving(t *testing.T) {
 	far, _ := w.newAgent(t, w.alice, "far-away") // it may not work there
 	seen := hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")
 	both := []string{w.ids["fixer"], w.ids["scout"]}
+	const fiveAgents = "Choose one to five agents that may work here. Those that have proposed something stay, and count too."
 	text := func(text string) func(c *content) { return func(c *content) { c.issues[0].text = text } }
 	for name_, tc := range map[string]struct {
 		who    *http.Client
@@ -505,9 +621,9 @@ func TestGiving(t *testing.T) {
 		"nothing seen":          {w.alice, "", both, nil, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
 		"too long":              {w.alice, seen, both, text(strings.Repeat("a", 29<<10)), "The text of the issue is too long for agents. Shorten it in the forge."},
 		"closed":                {w.alice, seen, both, func(c *content) { c.issues[0].state = "closed" }, "The issue is closed. Open it again in the forge first."},
-		"no agents":             {w.alice, seen, nil, nil, "Choose one to five agents that may work here."},
-		"an agent elsewhere":    {w.alice, seen, []string{w.ids["fixer"], far}, nil, "Choose one to five agents that may work here."},
-		"nonsense":              {w.alice, seen, []string{"all"}, nil, "Choose one to five agents that may work here."},
+		"no agents":             {w.alice, seen, nil, nil, fiveAgents},
+		"an agent elsewhere":    {w.alice, seen, []string{w.ids["fixer"], far}, nil, fiveAgents},
+		"nonsense":              {w.alice, seen, []string{"all"}, nil, fiveAgents},
 		"without pull requests": {w.alice, seen, both, func(c *content) { c.noPulls = true }, "This repository can't have pull requests at the moment, so agents couldn't propose anything."},
 	} {
 		t.Run(name_, func(t *testing.T) {
@@ -544,6 +660,7 @@ func TestProposing(t *testing.T) {
 	good := w.commits("agents/fixer/count", "a1", "m2", "many")
 	w.commits("agents/scout/x", "b1", "m2", "few")
 	w.commits("agents/fixer/old", "a3", "m1", "old")
+	w.commits("agents/fixer/(#2)", "a5", "m2", "many") // the forge would act on that after the merge
 	w.change(func(c *content) { c.refs["refs/heads/agents/fixer/nothing"] = name("m2") })
 
 	w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+w.ids["fixer"], in(time.Hour), 200, apitest.Access)
@@ -567,6 +684,9 @@ func TestProposing(t *testing.T) {
 		"two lines":          {w.leases["fixer"], offer(branch, good, "Count\nthem", ""), 400, "invalid_request"},
 		"unseen letters":     {w.leases["fixer"], offer(branch, good, "Count\u202e them", ""), 400, "invalid_request"},
 		"no title":           {w.leases["fixer"], offer(branch, good, "", ""), 400, "invalid_request"},
+		"spaces around it":   {w.leases["fixer"], offer(branch, good, " "+title, ""), 400, "invalid_request"},
+		"a zero":             {w.leases["fixer"], offer(branch, good, title, "a\x00b"), 400, "invalid_request"},
+		"an issue's branch":  {w.leases["fixer"], offer("agents/fixer/(#2)", name("a5"), title, ""), 400, "invalid_request"},
 		"a long title":       {w.leases["fixer"], offer(branch, good, strings.Repeat("ä", 121), ""), 400, "invalid_request"},
 		"a long summary":     {w.leases["fixer"], offer(branch, good, title, strings.Repeat("a", 8001)), 400, "invalid_request"},
 		"half a commit":      {w.leases["fixer"], offer(branch, good[:12], title, ""), 409, "moved"},
@@ -592,6 +712,22 @@ func TestProposing(t *testing.T) {
 	w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 401, apitest.Error)
 	w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 401, apitest.Error, withKey(w.leases["fixer"])) // that is for the key
 
+	w.change(func(c *content) { c.noPulls = true })
+	if got := w.propose(t, "fixer", offer(branch, good, title, ""), 409); field(t, got, "error.code") != "no_pull_requests" {
+		t.Errorf("without pull requests: %s", got)
+	}
+	w.change(func(c *content) { c.noPulls = false })
+	busy := func(until string) {
+		if _, err := w.pool.Exec(t.Context(), "UPDATE task_agents SET busy_until = now() + $1::interval", until); err != nil {
+			t.Fatal(err)
+		}
+	}
+	busy("1 minute") // another call is at work
+	if got := w.propose(t, "fixer", offer(branch, good, title, ""), 409); field(t, got, "error.code") != "busy" || w.pull(0).number != 0 {
+		t.Errorf("while another call is at work: %s", got)
+	}
+	busy("-1 second") // it has never ended
+
 	// Control: everything is right, also with as much as possible. Many ask at once, as if the answer had been lost.
 	long := offer(branch, good, strings.Repeat("ä", 120), strings.Repeat("`", 8000))
 	var wait sync.WaitGroup
@@ -609,7 +745,8 @@ func TestProposing(t *testing.T) {
 	}
 	wait.Wait()
 	slices.Sort(answers)
-	if !slices.Equal(answers, []int{200, 200, 200, 200, 200, 201}) || w.pull(1).number != 0 {
+	made := slices.Index(answers, 201)
+	if made < 0 || slices.ContainsFunc(answers[:made], func(status int) bool { return status != 200 }) || slices.ContainsFunc(answers[made+1:], func(status int) bool { return status != 409 }) || w.pull(1).number != 0 {
 		t.Errorf("six at once: %v, and a second pull request %+v", answers, w.pull(1))
 	}
 	fence := strings.Repeat("`", 8001)
@@ -622,7 +759,7 @@ func TestProposing(t *testing.T) {
 	if got := w.propose(t, "fixer", offer("agents/fixer/second", name("a4"), title, ""), 409); field(t, got, "error.code") != "other_branch" {
 		t.Errorf("another branch: %s", got)
 	}
-	if got := w.propose(t, "fixer", offer(branch, w.commits(branch, "a2", "a1", "more"), "Count more", ""), 200); field(t, got, "commit") != name("a2") || w.pull(0).title != "Count more" {
+	if got := w.propose(t, "fixer", offer(branch, w.commits(branch, "a2", "a1", "more"), "Count more", strings.Repeat("ä", 8000)), 200); field(t, got, "commit") != name("a2") || w.pull(0).title != "Count more" {
 		t.Errorf("a newer commit: %s, %+v", got, w.pull(0))
 	}
 	w.change(func(c *content) { c.issues[0].text = "Something else." })
@@ -646,6 +783,9 @@ func TestProposing(t *testing.T) {
 		t.Errorf("without access: %s", text)
 	}
 	w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 401, "", withKey(w.leases["fixer"]))
+	if got := w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 200, apitest.Tasks, withKey(w.keys["fixer"])); strings.TrimSpace(got) != `{"tasks":[]}` {
+		t.Errorf("tasks without access: %s", got)
+	}
 	w.call(t, w.alice, "PUT", "/api/v1/repos/1/agents/"+w.ids["fixer"], in(time.Hour), 200, apitest.Access)
 	w.leases["fixer"], _ = w.lease(t, w.keys["fixer"], 1)
 	if status, _ := w.post(t, w.bob, page7+"/end", nil); status != 422 {
@@ -669,9 +809,11 @@ func TestProposingAfterACrash(t *testing.T) {
 	w.give(t, "fixer")
 	good := w.commits("agents/fixer/count", "a1", "m2", "many")
 	w.change(func(c *content) {
+		c.refs["refs/heads/release"] = name("m2")
 		c.pulls = []pull{{number: 20, state: "closed", from: "agents/fixer/count", into: "main", source: 1, updated: time.Now()},
 			{number: 21, state: "open", from: "agents/fixer/count", into: "main", source: 77, updated: time.Now()},
-			{number: 22, state: "open", from: "agents/fixer/count", into: "main", source: 1, live: true, updated: time.Now().Add(-time.Hour)}}
+			{number: 22, state: "open", from: "agents/fixer/count", into: "main", source: 1, live: true, updated: time.Now().Add(-time.Hour)},
+			{number: 23, state: "open", from: "agents/fixer/count", into: "release", source: 1, live: true, updated: time.Now()}}
 	})
 	if got := w.propose(t, "fixer", offer("agents/fixer/count", good, "Count them", ""), 200); field(t, got, "pull_request") != "22" || w.pull(2).title != "Count them" {
 		t.Errorf("= %s, %+v", got, w.pull(2))
@@ -689,6 +831,20 @@ func TestNothingIsHidden(t *testing.T) {
 	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "if a \u202e} \u2066then"), "Count them", ""), 201)
 	if body := signs(w.want(t, w.alice, page7, 200)); !strings.Contains(body, "<ins>+if a ‹U+202E›} ‹U+2066›then\n</ins>") {
 		t.Errorf("the change: %s", body)
+	}
+	w.change(func(c *content) {
+		c.pulls[0].title, c.issues[0].title = "Count\u202e", "Waves\u202e"
+		c.diffs[name("a1")] = "diff --git \"a/wa\\tves\\342\\200\\256.go\" \"b/new\\342\\200\\256.go\"\nsimilarity index 90%\nrename from \"wa\\tves\\342\\200\\256.go\"\nrename to \"new\\342\\200\\256.go\"\n" +
+			"@@ -1 +1 @@ package\u202e waves\n-a\n+b\u00a0c\r\n"
+	})
+	body, list := signs(w.want(t, w.alice, page7, 200)), signs(w.want(t, w.alice, "/repositories/1", 200))
+	for _, part := range []string{"Count‹U+202E›</a>", "<h1>Waves‹U+202E›</h1>", "<code>wa‹U+0009›ves‹U+202E›.go</code>", "<code>new‹U+202E›.go</code>", "package‹U+202E› waves", "<ins>+b‹U+00A0›c␍\n</ins>"} {
+		if !strings.Contains(body, part) {
+			t.Errorf("the page lacks %q: %s", part, body)
+		}
+	}
+	if !strings.Contains(list, "Waves‹U+202E›") {
+		t.Errorf("the list: %s", list)
 	}
 }
 
@@ -713,8 +869,54 @@ func TestComparing(t *testing.T) {
 		one.parents = append(one.parents, name("m3"))
 		c.commits[name("b1")] = one
 	})
-	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "B isn't here, because it begins at another commit than the others.") || strings.Contains(text, "foam.go") {
+	text := plainText(w.want(t, w.alice, page7, 200))
+	first, second := strings.Index(text, "What A changes"), strings.Index(text, "What B changes This begins at another commit, so nothing is compared with the others")
+	if first < 0 || second < first || strings.Index(text, "waves.go") < first || strings.Index(text, "waves.go") > second || strings.Index(text, "foam.go") < second {
 		t.Errorf("two beginnings: %s", text)
+	}
+	if w.seen(t, "scout") == "" {
+		t.Error("two beginnings: all of B is on the page, and nobody can merge it")
+	}
+}
+
+// Five agents can work on a task. Those that have proposed something stay when somebody chooses others.
+func TestFiveAgents(t *testing.T) {
+	w := newWork(t)
+	names := []string{"fixer", "scout"}
+	for i := range 4 {
+		one := fmt.Sprint("more-", i)
+		w.ids[one], w.keys[one] = w.newAgent(t, w.alice, one)
+		w.call(t, w.alice, "PUT", "/api/v1/repos/1/agents/"+w.ids[one], in(time.Hour), 200, apitest.Access)
+		w.leases[one], _ = w.lease(t, w.keys[one], 1)
+		names = append(names, one)
+	}
+	give := func(agents ...string) string {
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")}}
+		for _, one := range agents {
+			form.Add("agent", w.ids[one])
+		}
+		status, answer := w.post(t, w.alice, page7+"/give", form)
+		if status == 303 {
+			return ""
+		}
+		return problemOf(answer)
+	}
+	if why := give(names...); !strings.HasPrefix(why, "Choose one to five") || w.count(t, "tasks") != 0 {
+		t.Errorf("six: %q", why)
+	}
+	if why := give(names[:5]...); why != "" || w.count(t, "task_agents") != 5 {
+		t.Errorf("five: %q", why)
+	}
+	if why := give(names[5]); why != "" || w.count(t, "task_agents") != 1 {
+		t.Errorf("another one instead of them: %q", why)
+	}
+	w.give(t, names[:5]...)
+	w.propose(t, "fixer", offer("agents/fixer/x", w.commits("agents/fixer/x", "a1", "m2", "many"), "Mine", ""), 201)
+	if why := give(names[1:]...); !strings.HasPrefix(why, "Choose one to five") || w.count(t, "task_agents") != 5 {
+		t.Errorf("five others: %q, now %d", why, w.count(t, "task_agents"))
+	}
+	if why := give(names[2:]...); why != "" || w.count(t, "task_agents") != 5 {
+		t.Errorf("four others: %q, now %d", why, w.count(t, "task_agents"))
 	}
 }
 

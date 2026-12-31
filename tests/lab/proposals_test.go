@@ -1,0 +1,257 @@
+//go:build lab
+
+package lab
+
+import (
+	"fmt"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/tasks"
+)
+
+// trial is a repository of Alice, in which an agent of Bob has a task.
+type trial struct {
+	*testing.T
+	alice, bob   *user
+	a, nobody    *browser
+	repo, dir    string // hers
+	page         string
+	agent        worked
+	id, task     string // of the agent, and what it has to do
+	work, branch string // where it works
+}
+
+func newTrial(t *testing.T, prepare func(r *trial)) *trial {
+	r := &trial{T: t, bob: env.newUser(t, "bob"), alice: env.newUser(t, "alice"), nobody: &browser{Client: env.client()}}
+	r.repo, r.dir = env.newRepo(t, r.alice, "waves")
+	env.commit(t, r.alice, r.dir, "waves.txt", "one\ntwo\nthree\n")
+	env.commit(t, r.alice, r.dir, "door.txt", "open\n")
+	env.mustGit(t, r.alice, r.dir, "push", "-q", "origin", "main")
+	env.api(t, r.alice, "PUT", "/repos/"+r.repo+"/collaborators/"+r.bob.name, map[string]any{"permission": "write"}, http.StatusNoContent, nil)
+	var repo struct {
+		ID    int64
+		Empty bool
+	}
+	waitFor(t, "the first branch", func() bool {
+		env.api(t, r.alice, "GET", "/repos/"+r.repo, nil, http.StatusOK, &repo)
+		return !repo.Empty
+	})
+	if prepare != nil {
+		prepare(r)
+	}
+	env.api(t, r.alice, "POST", "/repos/"+r.repo+"/issues", map[string]any{"title": "Count the waves"}, http.StatusCreated, nil)
+	r.page = fmt.Sprintf("/repositories/%d/tasks/1", repo.ID)
+	r.a = env.giteonBrowser(t, r.alice)
+	b := env.giteonBrowser(t, r.bob)
+
+	name := "agent-" + randomHex(4)
+	made := b.ask(t, "", "POST", "/agents", map[string]string{"name": name}, http.StatusCreated, apitest.Key)
+	r.id = made["agent"].(map[string]any)["id"].(string)
+	r.a.ask(t, "", "PUT", fmt.Sprintf("/repos/%d/agents/%s", repo.ID, r.id), map[string]any{"until": time.Now().Add(6 * time.Hour)}, http.StatusOK, apitest.Access)
+	r.agent = worked{name: name, key: made["key"].(string), repository: repo.ID, full: r.repo, owner: r.bob}
+	lease := r.nobody.ask(t, r.agent.key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(repo.ID)}, http.StatusCreated, apitest.Lease)
+	r.agent.lease, r.agent.address = lease["token"].(string), lease["clone_url"].(string)
+
+	seen, _ := r.form("give")
+	if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {r.id}}); status != http.StatusSeeOther {
+		t.Fatalf("giving = %d %s", status, problem)
+	}
+	r.task = r.nobody.ask(t, r.agent.key, "GET", "/tasks", nil, http.StatusOK, apitest.Tasks)["tasks"].([]any)[0].(map[string]any)["id"].(string)
+	r.work, r.branch = filepath.Join(t.TempDir(), "work"), "agents/"+name+"/count"
+	if err := os.Mkdir(r.work, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	r.does("git clone -q " + r.agent.address + " .; git switch -q -c " + r.branch)
+	return r
+}
+
+func (r *trial) shell(dir string, vars []string, script string) string {
+	r.Helper()
+	out, err := run(r.T, dir, vars, "bash", "-euo", "pipefail", "-c", script)
+	return strings.TrimSpace(must(r.T, out, err))
+}
+
+// owns runs something as Alice, and does something as the agent.
+func (r *trial) owns(script string) string { return r.shell(r.dir, env.gitEnv(r.T, r.alice), script) }
+func (r *trial) does(script string) string { return r.shell(r.work, r.agent.vars(r.T), script) }
+
+// commits pushes what a script has made to the agent's branch, and returns the commit.
+func (r *trial) commits(script string) string {
+	r.Helper()
+	r.does(script + "\ngit push -q -f origin " + r.branch)
+	return r.does("git rev-parse HEAD")
+}
+
+const counts = "printf 'one\\nmany\\nthree\\n' > waves.txt; git commit -q -m 'Count them' waves.txt"
+
+func (r *trial) proposes(branch, commit string, want int) map[string]any {
+	r.Helper()
+	schema := apitest.Proposal
+	if want >= 400 {
+		schema = apitest.Error
+	}
+	return r.nobody.ask(r.T, r.agent.lease, "POST", "/tasks/"+r.task+"/proposals", map[string]string{"branch": branch, "commit": commit, "title": "Count them", "summary": "I counted."}, want, schema)
+}
+
+// form returns what the page puts into a form, or nothing if there is none, and the text of the page.
+func (r *trial) form(action string) (seen, text string) {
+	r.Helper()
+	body := r.a.giteon(r.T, r.page, http.StatusOK)
+	if found := regexp.MustCompile(`(?s)action="` + r.page + "/" + action + `".*?name="seen" value="([^"]*)"`).FindStringSubmatch(body); found != nil {
+		seen = found[1]
+	}
+	return seen, strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(body, " ")), " ")
+}
+
+func (r *trial) post(form string, values url.Values) (status int, problem string) {
+	r.Helper()
+	status, _, body := r.a.visit(r.T, "POST", env.url(env.giteonHost)+r.page+"/"+form, values)
+	if found := regexp.MustCompile(`(?s)role="alert">(.*?)</p>`).FindStringSubmatch(body); found != nil {
+		problem = found[1]
+	}
+	return status, problem
+}
+
+func (r *trial) merges(seen string) (int, string) {
+	r.Helper()
+	return r.post("merge", url.Values{"agent": {r.id}, "seen": {seen}})
+}
+
+type opened struct {
+	Number  int64
+	Updated time.Time `json:"updated_at"`
+}
+
+func (r *trial) pulls() (list []opened) {
+	env.api(r.T, r.alice, "GET", "/repos/"+r.repo+"/pulls?state=all&limit=50", nil, http.StatusOK, &list)
+	return list
+}
+
+// An agent could bring in somebody's work and undo it in the same merge. Git then takes it back from the main branch too, and
+// the forge's lines don't show that.
+func TestAProposalUndoesSomething(t *testing.T) {
+	r := newTrial(t, func(r *trial) {
+		r.owns(`git switch -q -c shut; echo shut > door.txt; git commit -q -m "Shut the door" door.txt; git push -q origin shut; sleep 2
+			git switch -q main; echo hello > README; git add README; git commit -q -m Readme; git push -q origin main`)
+	})
+	r.owns(`git merge -q --no-ff -m "Shut it" shut; git push -q origin main`)
+	r.proposes(r.branch, r.commits("git fetch -q; git merge -q -s ours -m 'Bring it in' origin/shut; "+counts), http.StatusCreated)
+	var text string
+	waitFor(t, "a proposal that fits", func() bool { _, text = r.form("merge"); return strings.Contains(text, "Fits onto main") })
+	if seen, _ := r.form("merge"); seen != "" || strings.Contains(text, "door.txt") || !strings.Contains(text, "Merging it could do more than its lines say") {
+		t.Errorf("form = %v: %s", seen != "", text)
+	}
+
+	// Control: that really happens, and one commit on top of the main branch is fine.
+	if got := r.owns("git fetch -q; git switch -q --detach origin/main; git merge -q --no-edit origin/" + r.branch + "; cat door.txt; git switch -q main"); !strings.HasSuffix(got, "open") {
+		t.Errorf("control: Git merges it, and the door is %q", got)
+	}
+	r.proposes(r.branch, r.commits("git fetch -q; git reset -q --hard origin/main; printf '\\0\\1' > picture; git add picture; git commit -q -m Picture; "+counts), http.StatusOK)
+	waitFor(t, "a picture", func() bool { _, text = r.form("merge"); return strings.Contains(text, "makes this file Git doesn") })
+	if seen, _ := r.form("merge"); seen != "" || !strings.Contains(text, "show all that changes in its files") {
+		t.Errorf("with a picture: form = %v: %s", seen != "", text)
+	}
+	r.proposes(r.branch, r.commits("git reset -q --hard origin/main; "+counts), http.StatusOK)
+	waitFor(t, "the merge", func() bool {
+		seen, _ := r.form("merge")
+		if seen == "" {
+			return false
+		}
+		status, problem := r.merges(seen)
+		if status != http.StatusSeeOther && !strings.Contains(problem, "has changed since") { // it has to wait after a push
+			t.Fatalf("control: merging = %d %s", status, problem)
+		}
+		return status == http.StatusSeeOther
+	})
+	if got := r.owns("git fetch -q; git show origin/main:door.txt origin/main:waves.txt"); got != "shut\none\nmany\nthree" {
+		t.Errorf("control: after merging, main has %q", got)
+	}
+}
+
+// The forge moves a branch at once, but the lines of a pull request later. Whoever pushes a lot can make that take long.
+func TestTheForgeIsLate(t *testing.T) {
+	r := newTrial(t, nil)
+	good := r.commits(counts)
+	r.proposes(r.branch, good, http.StatusCreated)
+	waitFor(t, "a form", func() bool { seen, _ := r.form("merge"); return seen != "" })
+	const parts, each = 4, 400
+	r.does(fmt.Sprintf(`for i in $(seq 0 %d); do echo "create refs/heads/agents/%s/f$i %s"; done | git update-ref --stdin`, parts*each-1, r.agent.name, good))
+	var all sync.WaitGroup
+	for part := range parts {
+		all.Go(func() {
+			script := fmt.Sprintf(`git push -q origin $(seq -f "refs/heads/agents/%s/f%%.0f" %d %d)`, r.agent.name, part*each, (part+1)*each-1)
+			if out, err := run(t, r.work, r.agent.vars(t), "bash", "-c", script); err != nil {
+				t.Errorf("many branches: %v %.300s", err, out)
+			}
+		})
+	}
+	all.Wait()
+	bad := r.commits("echo 'and a wreck' >> waves.txt; git commit -q -m 'Count them better' waves.txt")
+	r.proposes(r.branch, bad, http.StatusOK)
+	late, began := 0, time.Now()
+	for seen := ""; seen == "" && time.Since(began) < 2*time.Minute; time.Sleep(200 * time.Millisecond) {
+		var text string
+		if seen, text = r.form("merge"); strings.Contains(text, "and a wreck") {
+			continue
+		} else if late++; seen != "" || strings.Contains(text, "many") {
+			t.Fatalf("after %v: the page names %s, but has the lines from before; form = %v", time.Since(began), bad[:10], seen != "")
+		}
+	}
+	t.Logf("the forge was late for %d pages", late)
+	if late == 0 {
+		t.Error("control: the forge was never late")
+	}
+	if seen, text := r.form("merge"); seen == "" || !strings.Contains(text, "and a wreck") {
+		t.Errorf("control: in the end, form = %v: %s", seen != "", text)
+	}
+}
+
+// An agent that isn't sure whether something has arrived asks again. That opens nothing twice, and keeps nobody from merging.
+func TestProposingAgain(t *testing.T) {
+	r := newTrial(t, nil)
+	commit := r.commits(counts)
+	var all sync.WaitGroup
+	answers := make([]int, 6)
+	for i := range answers {
+		all.Go(func() {
+			body := fmt.Sprintf(`{"branch":%q,"commit":%q,"title":"Count them","summary":"I counted."}`, r.branch, commit)
+			req, _ := http.NewRequestWithContext(t.Context(), "POST", env.url(env.giteonHost)+"/api/v1/tasks/"+r.task+"/proposals", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+r.agent.lease)
+			if res, err := r.nobody.Do(req); err == nil {
+				answers[i] = res.StatusCode
+				res.Body.Close()
+			}
+		})
+	}
+	all.Wait()
+	made := 0
+	for _, status := range answers {
+		if status == http.StatusCreated {
+			made++
+		} else if status != http.StatusOK && status != http.StatusConflict {
+			t.Errorf("six at once: %v", answers)
+		}
+	}
+	before := r.pulls()
+	if made != 1 || len(before) != 1 {
+		t.Fatalf("six at once: %v, and %d pull requests", answers, len(before))
+	}
+	time.Sleep(tasks.Settled + time.Second)
+	seen, _ := r.form("merge")
+	r.proposes(r.branch, commit, http.StatusOK)
+	if after := r.pulls(); len(after) != 1 || !after[0].Updated.Equal(before[0].Updated) {
+		t.Errorf("the same again has changed the pull request: %v, before %v", after, before)
+	}
+	if status, problem := r.merges(seen); status != http.StatusSeeOther {
+		t.Errorf("merging after that = %d %s", status, problem)
+	}
+}

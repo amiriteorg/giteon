@@ -258,6 +258,7 @@ func Together(changes [][]File) (rows []Row) {
 			}
 		}
 	}
+	collide(rows)
 	slices.SortStableFunc(rows, func(a, b Row) int {
 		switch {
 		case a.Meet != b.Meet:
@@ -267,6 +268,31 @@ func Together(changes [][]File) (rows []Row) {
 		}
 	})
 	return rows
+}
+
+// collide marks files that end up in the same place although they come from different ones, or where one needs a folder with
+// the name of the other.
+func collide(rows []Row) {
+	type comer struct{ row, change int }
+	comers := map[string][]comer{} // the files that weren't there under this name before
+	for i, r := range rows {
+		for n, f := range r.Files {
+			if f != nil && f.Kind != Gone && f.Name != f.Before {
+				comers[f.Name] = append(comers[f.Name], comer{i, n})
+			}
+		}
+	}
+	for name, here := range comers {
+		for at := len(name); at > 0; at = strings.LastIndexByte(name[:at], '/') {
+			for _, other := range comers[name[:at]] {
+				for _, one := range here {
+					if one.change != other.change && (one.row != other.row || at < len(name)) {
+						rows[one.row].Meet, rows[other.row].Meet = true, true
+					}
+				}
+			}
+		}
+	}
 }
 
 func (f *File) same(o *File) bool {

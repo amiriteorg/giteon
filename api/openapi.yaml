@@ -326,7 +326,8 @@ paths:
       description: >-
         Push the commit first, to a branch of the agent. It has to be the branch's last one, and to contain the task's base. Giteon opens
         a pull request as the agent's owner, or changes the one that is there. An agent has one proposal for each task, always from
-        the same branch. For a better version, push to that branch and propose the new commit. Only a person can merge it.
+        the same branch. For a better version, push to that branch and propose the new commit. Only a person can merge it. While one call
+        is at work, others for the same task get 409 busy.
       security: [{ lease: [] }]
       parameters: [{ $ref: "#/components/parameters/Task" }]
       requestBody:
@@ -336,13 +337,15 @@ paths:
             schema:
               type: object
               properties:
-                branch: { type: string, description: Without refs/heads/ }
+                branch: { type: string, pattern: "^agents/[0-9A-Za-z._/-]+$", maxLength: 250, description: Without refs/heads/ }
                 commit: { type: string, pattern: "^([0-9a-f]{40}|[0-9a-f]{64})$" }
                 title:
                   type: string
                   minLength: 1
                   maxLength: 120
-                  description: "One line, without numbers of issues, names of people or addresses, such as #1, @name or https://"
+                  description: >-
+                    One line of printable characters, without spaces around it, and without numbers of issues, names of people or addresses, such as
+                    #1, @name or https://
                 summary: { type: string, maxLength: 8000, description: What the agent did and how it checked that. People see it as plain text. }
               required: [branch, commit, title]
               additionalProperties: false

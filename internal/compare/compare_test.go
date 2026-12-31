@@ -251,6 +251,30 @@ func TestTogether(t *testing.T) {
 	}
 }
 
+// Files can also collide because of their names.
+func TestMeetInNames(t *testing.T) {
+	x, z := lines(20, nil), strings.ReplaceAll(lines(20, nil), "line", "word")
+	for name, tc := range map[string]struct {
+		changes  [2]map[string]string
+		conflict bool
+	}{
+		"one renames to a name that the other makes": {[2]map[string]string{{"x": "", "y": x}, {"y": "mine\n"}}, true},
+		"both rename to the same name":               {[2]map[string]string{{"x": "", "y": x}, {"z": "", "y": z}}, true},
+		"one makes a file, the other a folder":       {[2]map[string]string{{"n": "file\n"}, {"n/a/b": "in it\n"}}, true},
+		"two files (control)":                        {[2]map[string]string{{"n": "a\n"}, {"na/n": "b\n"}}, false},
+		"the same rename (control)":                  {[2]map[string]string{{"x": "", "y": x}, {"x": "", "y": x}}, false},
+		"two files in a folder (control)":            {[2]map[string]string{{"n/a": "a\n", "n/c": "c\n"}, {"n/b": "b\n"}}, false},
+	} {
+		r := newRepository(t, map[string]string{"x": x, "z": z})
+		a, b := r.branch("a", tc.changes[0]), r.branch("b", tc.changes[1])
+		_, err := r.git("merge", "-q", "--no-edit", "a")
+		meet := slices.ContainsFunc(Together([][]File{a, b}), func(row Row) bool { return row.Meet })
+		if meet != tc.conflict || (err != nil) != tc.conflict {
+			t.Errorf("%s: meet is %v, and Git says %v", name, meet, err)
+		}
+	}
+}
+
 // Others write what is in a diff.
 func FuzzRead(f *testing.F) {
 	f.Add("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@ f\n a\n-b\n\\ No newline at end of file\n")

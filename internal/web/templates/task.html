@@ -32,6 +32,7 @@
             {{- if .Unread}}Giteon couldn't read it
             {{- else if .Merged}}Merged
             {{- else if not .Open}}Closed without merging
+            {{- else if .Late}}The forge is still reading what {{.Agent.Name}} has pushed. Load the page again in a moment
             {{- else if .Newer}}{{.Agent.Name}} has pushed something newer, and hasn't proposed it
             {{- else if .Draft}}A draft
             {{- else if not .Fits}}Doesn't fit onto {{.Base.Ref}}, or the forge is still checking
@@ -49,20 +50,22 @@
             <button class="button">Merge {{.Key}} into {{.Base.Ref}}</button>
           </form>
         </details>
-        {{- else if and .Open .Cut (not .Unread)}}
-        <p class="merge">It is too long to show all of it here. Look at it and merge it in the forge.</p>
-        {{- end}}
+        {{- else}}{{with .Why}}
+        <p class="merge">{{.}}</p>
+        {{- end}}{{end}}
       </li>
       {{- end}}
     </ul>
   </section>
   {{- end}}
-  {{- if .Files}}
-  <section class="beside" aria-labelledby="beside">
+  {{- range $n, $group := .Beside}}
+  <section class="beside" aria-labelledby="beside-{{$n}}">
     <div class="legend">
-      <h2 id="beside">What they change</h2>
-      {{- with .Meets}}
-      <p>{{if eq . 1}}One file{{else}}{{.}} files{{end}} can only come from one of them</p>
+      <h2 id="beside-{{$n}}">What {{if .Others}}{{range $i, $one := .Of}}{{if $i}} and {{end}}{{.Key}}{{end}}{{else if eq (len .Of) 1}}it{{else}}they{{end}} change{{if eq (len .Of) 1}}s{{end}}</h2>
+      {{- if .Meets}}
+      <p>{{if eq .Meets 1}}One file{{else}}{{.Meets}} files{{end}} can only come from one of them</p>
+      {{- else if $n}}
+      <p>This begins at another commit, so nothing is compared with the others</p>
       {{- end}}
     </div>
     {{- range .Files}}
@@ -86,11 +89,13 @@
       </div>
     </details>
     {{- end}}
-    {{- range .Apart}}
-    <p class="note">{{.Key}} isn't here, because it begins at another commit than the others.</p>
-    {{- end}}
-    {{- range .Proposals}}{{if .Cut}}
+    {{- range .Of}}
+    {{- if and .Cut .Files}}
     <p class="note">Only the beginning of {{.Key}} is here. <a href="{{.HTMLURL}}">See all of it</a></p>
+    {{- else if .Cut}}
+    <p class="note">{{.Key}} is too long to show it here. <a href="{{.HTMLURL}}">See it in the forge</a></p>
+    {{- else if not .Files}}
+    <p class="note">{{.Key}} doesn't change any file.</p>
     {{- end}}{{end}}
   </section>
   {{- end}}

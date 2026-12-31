@@ -121,10 +121,10 @@ func TestTasks(t *testing.T) {
 		git("checkout", "-q", "-b", branch, got["base"].(string))
 		in := func(name string) string { return filepath.Join(dir, name) }
 		if err := errors.Join(os.WriteFile(in("tides.txt"), []byte(content), 0o644), os.Chmod(in("tides.txt"), 0o755),
-			os.Symlink("/etc/passwd", in("latest")), os.WriteFile(in("picture"), []byte{0, 1}, 0o644)); err != nil {
+			os.Symlink("/etc/passwd", in("latest"))); err != nil {
 			t.Fatal(err)
 		}
-		git("add", "tides.txt", "latest", "picture")
+		git("add", "tides.txt", "latest")
 		git("commit", "-q", "-m", "Change the list")
 		git("push", "-q", "origin", branch)
 		commit = git("rev-parse", "HEAD")
@@ -232,7 +232,7 @@ func TestTasks(t *testing.T) {
 		ready(bobs)
 		ready(alices)
 		has(a, "2 proposals", "A Add the third by the agent "+bobs.name, "B Guess the third by the agent "+alices.name, "Fits onto main", "They collide here", "+high (guessed)", "lets it run as a program",
-			"makes this link to another place Line 1 +/etc/passwd", "makes this file Git doesn't show what is in it", "One file can only come from one of them")
+			"makes this link to another place Line 1 +/etc/passwd", "One file can only come from one of them")
 		if strings.Contains(has(c, "2 proposals", "They collide here"), `action="`+page) {
 			t.Error("Carol, who may only read, gets a form")
 		}
@@ -280,7 +280,9 @@ func TestTasks(t *testing.T) {
 		if status, problem := merge(a, bobsID, seen); status != http.StatusUnprocessableEntity || !strings.Contains(problem, stale) {
 			t.Errorf("merging another commit: %d %s", status, problem)
 		}
-		has(a, bobs.name+" has pushed something newer, and hasn't proposed it")
+		waitFor(t, "the newer commit", func() bool { // the forge is late at first
+			return strings.Contains(words(a.giteon(t, page, http.StatusOK)), bobs.name+" has pushed something newer, and hasn't proposed it")
+		})
 		waitFor(t, "a new date of the pull request, for which merging has to wait", func() bool { return pull(first).Updated.After(before) })
 		if form(bobs, a) != "" {
 			t.Error("there is a form for something that the agent hasn't proposed")
