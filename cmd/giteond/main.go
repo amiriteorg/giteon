@@ -17,11 +17,13 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/amiriteorg/giteon/db"
+	"github.com/amiriteorg/giteon/internal/agents"
 	"github.com/amiriteorg/giteon/internal/api"
 	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/config"
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/gateway"
 	"github.com/amiriteorg/giteon/internal/health"
 	"github.com/amiriteorg/giteon/internal/web"
 )
@@ -63,16 +65,16 @@ func serve(log *slog.Logger) error {
 	if err := db.Migrate(ctx, pool); err != nil {
 		return fmt.Errorf("database: %w", err)
 	}
-	handler, people, followed, err := routes(cfg, pool, log)
+	app, err := assemble(cfg, pool, log)
 	if err != nil {
 		return err
 	}
 	looking := make(chan struct{})
-	go func() { followed.Run(ctx); close(looking) }()
+	go func() { app.changes.Run(ctx); close(looking) }()
 	defer func() { stop(); <-looking }()
 	go func() {
 		for {
-			if err := errors.Join(people.Sweep(ctx), followed.Sweep(ctx)); err != nil && ctx.Err() == nil {
+			if err := errors.Join(app.people.Sweep(ctx), app.changes.Sweep(ctx), app.agents.Sweep(ctx)); err != nil && ctx.Err() == nil {
 				log.Warn("could not delete what has run out", "error", err)
 			}
 			select {
@@ -84,7 +86,7 @@ func serve(log *slog.Logger) error {
 	}()
 	srv := &http.Server{
 		Addr:              cfg.Listen,
-		Handler:           http.MaxBytesHandler(handler, 1<<20),
+		Handler:           app,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      30 * time.Second,
@@ -110,22 +112,33 @@ func serve(log *slog.Logger) error {
 	return nil
 }
 
-// routes puts everything that giteond serves together.
-func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handler, *auth.Service, *changes.Service, error) {
+// giteond is everything that serves, and the parts that also work by themselves.
+type giteond struct {
+	http.Handler
+	people  *auth.Service
+	changes *changes.Service
+	agents  *agents.Service
+}
+
+func assemble(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*giteond, error) {
 	forgejo := forge.New(cfg.ForgejoURL, cfg.ForgejoPublicURL, cfg.OAuthClientID, cfg.OAuthClientSecret,
 		cfg.URL.JoinPath("auth/callback").String())
 	people, err := auth.New(pool, forgejo, cfg.TokenKey)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
 	}
 	followed, err := changes.New(pool, forgejo, changes.Reader{Name: cfg.ReaderName, Token: cfg.ReaderToken}, cfg.WebhookURL.String(), cfg.TokenKey, log)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, err
+	}
+	working, err := agents.New(pool, forgejo, people, cfg.TokenKey)
+	if err != nil {
+		return nil, err
 	}
 
 	app := http.NewServeMux()
-	api.Register(app, people, forgejo, followed, log)
-	web.Register(app, people, forgejo, cfg.ForgejoPublicURL, log)
+	api.Register(app, people, forgejo, followed, working, cfg.URL, log)
+	web.Register(app, people, forgejo, working, cfg.URL, cfg.ForgejoPublicURL, log)
 
 	client := &http.Client{Timeout: 5 * time.Second}
 	probes := health.Handler(map[string]health.Check{
@@ -133,10 +146,11 @@ func routes(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (http.Handl
 		"forge":    forgeCheck(client, cfg.ForgejoURL),
 	}, 3*time.Second, log)
 	mux := http.NewServeMux()
-	mux.Handle("/", api.Protect(app, web.ContentSecurityPolicy, log))
+	mux.Handle("/", http.MaxBytesHandler(api.Protect(app, web.ContentSecurityPolicy, log), 1<<20))
+	mux.Handle("/git/", api.Protect(gateway.Handler(working, gateway.Usual, log), web.ContentSecurityPolicy, log)) // it has limits of its own
 	mux.Handle("/healthz", probes)
 	mux.Handle("/readyz", probes)
-	return mux, people, followed, nil
+	return &giteond{mux, people, followed, working}, nil
 }
 
 func openDatabase(ctx context.Context, cfg config.Config) (*pgxpool.Pool, error) {

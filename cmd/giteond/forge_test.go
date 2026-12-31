@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -27,6 +28,10 @@ type fakeForge struct {
 	members   map[int64][]int64 // who may see a repository
 	content   map[int64]*content
 	slow      func(path string)      // called before each answer to Giteon's own account
+	locked    int64                  // an administrator has locked this account
+	git       http.HandlerFunc       // serves the repositories, if set
+	names     map[int64]string       // of repositories that were renamed
+	main      map[int64]string       // default branches, if not main
 	refuse    func(call string) bool // called before each answer to anybody, with "GET /api/v1/user"
 	long      int64                  // the answer about this repository is too long
 	texts     map[int64]string       // something about a repository that Giteon doesn't need
@@ -55,7 +60,7 @@ const clientID, clientSecret = "client-id", "client-secret-5f1d"
 func newForge(t *testing.T) *fakeForge {
 	f := &fakeForge{
 		users: map[int64]string{reader: "giteon"}, members: map[int64][]int64{}, content: map[int64]*content{}, consent: map[int64]*consent{},
-		narrow: map[int64][]string{}, codes: map[string]code{}, access: map[string]int64{readerToken: reader}, tokenLife: time.Hour,
+		narrow: map[int64][]string{}, names: map[int64]string{}, main: map[int64]string{}, codes: map[string]code{}, access: map[string]int64{readerToken: reader}, tokenLife: time.Hour,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/healthz", func(http.ResponseWriter, *http.Request) {})
@@ -109,6 +114,13 @@ func newForge(t *testing.T) *fakeForge {
 			answer(w, status, map[string]any{"message": "secret detail"})
 			return
 		}
+		f.mu.Lock()
+		git := f.git
+		f.mu.Unlock()
+		if git != nil && strings.HasPrefix(r.URL.Path, "/owner/") {
+			git(w, r)
+			return
+		}
 		mux.ServeHTTP(w, r)
 	}))
 	t.Cleanup(f.Close)
@@ -127,17 +139,19 @@ func (f *fakeForge) set(change func()) {
 	change()
 }
 
+func (f *fakeForge) name(id int64) string { return cmp.Or(f.names[id], fmt.Sprintf("repo-%d", id)) }
+
 func (f *fakeForge) repository(id, user int64) map[string]any {
 	return map[string]any{
 		"topics": tooMuch(id == f.long), "text": f.texts[id],
-		"id": id, "full_name": fmt.Sprintf("owner/repo-%d", id), "description": "a <b>description</b>", "private": true,
+		"id": id, "full_name": "owner/" + f.name(id), "description": "a <b>description</b>", "private": true,
 		"empty":             f.content[id].empty(),
 		"has_pull_requests": f.content[id] == nil || !f.content[id].noPulls,
-		"default_branch":    "main", "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
+		"default_branch":    cmp.Or(f.main[id], "main"), "object_format_name": "sha1", "html_url": f.URL + "/owner/repo",
 		"clone_url": f.URL + "/owner/repo.git", "ssh_url": "ssh://git@forge.example/owner/repo.git",
 		"updated_at": "2026-12-30T12:00:00+01:00",
 		// Others may write to 4, and see only the issues of 5.
-		"permissions": map[string]bool{"admin": f.members[id][0] == user, "push": f.members[id][0] == user || id == 4, "pull": f.members[id][0] == user || id != 5},
+		"permissions": map[string]bool{"admin": f.members[id][0] == user, "push": f.writes(id, user), "pull": f.members[id][0] == user || id != 5},
 	}
 }
 
@@ -148,6 +162,10 @@ func (f *fakeForge) as(next func(http.ResponseWriter, *http.Request, int64)) htt
 		user, ok := f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 		if !ok {
 			answer(w, 401, map[string]any{"message": "invalid username, password or token"})
+			return
+		}
+		if user == f.locked {
+			answer(w, 403, map[string]any{"message": "secret detail"})
 			return
 		}
 		if f.narrow[user] != nil && strings.Contains(r.URL.Path, "/repo") {
@@ -279,4 +297,9 @@ func answer(w http.ResponseWriter, status int, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_, _ = w.Write(bytes.ReplaceAll(raw, []byte(`"too much"`), many)) // much faster than having json write it
+}
+
+// writes says who may push: the owner, and in repository 4 everybody.
+func (f *fakeForge) writes(id, user int64) bool {
+	return len(f.members[id]) > 0 && f.members[id][0] == user || id == 4
 }

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -69,16 +70,19 @@ type Tokens struct {
 
 // Client reaches one Forgejo instance.
 type Client struct {
+	base  *url.URL
 	api   *url.URL
 	oauth oauth2.Config
 	http  *http.Client
 	large chan struct{} // has one for everybody who reads a large answer
+	git   *http.Client  // for transfers
 }
 
 // New returns a client. Browsers reach the forge at public, giteond at internal. Sign-ins return to callback.
 func New(internal, public *url.URL, clientID, clientSecret, callback string) *Client {
 	return &Client{
-		api: internal.JoinPath("api/v1"),
+		base: internal,
+		api:  internal.JoinPath("api/v1"),
 		oauth: oauth2.Config{
 			ClientID: clientID, ClientSecret: clientSecret, RedirectURL: callback, Scopes: scopes,
 			Endpoint: oauth2.Endpoint{
@@ -92,6 +96,10 @@ func New(internal, public *url.URL, clientID, clientSecret, callback string) *Cl
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		large: make(chan struct{}, largeAtOnce),
+		git: &http.Client{ // no limit for the time, and none of Go's own compression
+			Transport:     &http.Transport{DialContext: (&net.Dialer{Timeout: 5 * time.Second}).DialContext, DisableCompression: true, MaxIdleConnsPerHost: 10, IdleConnTimeout: time.Minute},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		},
 	}
 }
 

@@ -20,8 +20,6 @@ import (
 
 	"github.com/amiriteorg/giteon/db"
 	"github.com/amiriteorg/giteon/internal/apitest"
-	"github.com/amiriteorg/giteon/internal/auth"
-	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/config"
 	"github.com/amiriteorg/giteon/internal/pgtest"
 )
@@ -34,14 +32,12 @@ const alice, bob = 7, 8
 // repositories 1 to 5, Bob owns 6.
 type server struct {
 	*httptest.Server
-	forge   *fakeForge
-	pool    *pgxpool.Pool
-	log     *lockedBuffer
-	config  config.Config
-	people  *auth.Service
-	changes *changes.Service
-	routes  http.Handler
-	stop    func() // ends the part that looks at repositories
+	forge  *fakeForge
+	pool   *pgxpool.Pool
+	log    *lockedBuffer
+	config config.Config
+	*giteond
+	stop func() // ends the part that looks at repositories
 }
 
 type lockedBuffer struct {
@@ -70,7 +66,7 @@ func newServer(t *testing.T) *server {
 		s.forge.members[id+1] = []int64{alice}
 	}
 	s.forge.members[6] = []int64{bob}
-	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.routes.ServeHTTP(w, r) }))
+	s.Server = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { s.giteond.ServeHTTP(w, r) }))
 	t.Cleanup(s.Close)
 	parse := func(raw string) *url.URL {
 		u, err := url.Parse(raw)
@@ -98,7 +94,7 @@ func (s *server) restart(t *testing.T) {
 	t.Helper()
 	s.stop()
 	var err error
-	if s.routes, s.people, s.changes, err = routes(s.config, s.pool, slog.New(slog.NewJSONHandler(s.log, nil))); err != nil {
+	if s.giteond, err = assemble(s.config, s.pool, slog.New(slog.NewJSONHandler(s.log, nil))); err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
@@ -256,7 +252,7 @@ func TestAPIContract(t *testing.T) {
 		covered[tc.operation] = true
 	}
 	for _, path := range spec.Paths {
-		if !covered[path] {
+		if !covered[path] && !strings.Contains(path, "agent") && path != "/api/v1/leases" { // for those, see TestAgentsAPI
 			t.Errorf("no test for %s", path)
 		}
 	}

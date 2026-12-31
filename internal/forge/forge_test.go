@@ -13,11 +13,28 @@ import (
 	"time"
 )
 
-// answers pretends to be a forge, and counts who is reading a large answer at the same time.
+// answers pretends to be a forge, and remembers when each large answer was read.
 type answers struct {
-	size          int
-	one           bool // text has all of it
-	reading, most atomic.Int32
+	size  int
+	one   bool // text has all of it
+	reads atomic.Int64
+	mu    sync.Mutex
+	large []*answer
+}
+
+// most is how many large answers were read at the same time. Each counts from its first read to its last one. The end of
+// the connection comes later, when somebody else may already be reading.
+func (a *answers) most() (most int) {
+	for _, one := range a.large {
+		now := 0
+		for _, other := range a.large {
+			if other.first <= one.first && one.first <= other.last {
+				now++
+			}
+		}
+		most = max(most, now)
+	}
+	return most
 }
 
 func (a *answers) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -33,29 +50,27 @@ func (a *answers) RoundTrip(r *http.Request) (*http.Response, error) {
 
 type answer struct {
 	io.Reader
-	all   *answers
-	done  int
-	large bool
+	all         *answers
+	done        int
+	first, last int64 // of the reads after the small part, among all reads of everybody
 }
 
 func (a *answer) Read(b []byte) (int, error) {
 	n, err := a.Reader.Read(b)
-	if a.done += n; !a.large && a.done > smallAnswer {
-		a.large = true
-		now := a.all.reading.Add(1)
-		for most := a.all.most.Load(); now > most && !a.all.most.CompareAndSwap(most, now); most = a.all.most.Load() {
+	if a.done += n; a.done > smallAnswer {
+		a.last = a.all.reads.Add(1)
+		if a.first == 0 {
+			a.first = a.last
+			a.all.mu.Lock()
+			a.all.large = append(a.all.large, a)
+			a.all.mu.Unlock()
+			time.Sleep(10 * time.Millisecond)
 		}
-		time.Sleep(10 * time.Millisecond)
 	}
 	return n, err
 }
 
-func (a *answer) Close() error {
-	if a.large {
-		a.all.reading.Add(-1)
-	}
-	return nil
-}
+func (a *answer) Close() error { return nil }
 
 // Many people can ask for long answers at the same time. giteond must not hold them all.
 func TestLargeAnswers(t *testing.T) {
@@ -78,7 +93,7 @@ func TestLargeAnswers(t *testing.T) {
 		for err := range errs {
 			failed = append(failed, err)
 		}
-		return failed, int(all.most.Load())
+		return failed, all.most()
 	}
 	list := func(c *Client) error {
 		_, skipped, _, err := c.Repositories(context.Background(), "", ByID, 1, 50)

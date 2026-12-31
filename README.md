@@ -10,7 +10,8 @@ builds on Hostile.
 repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and monitoring with alerts. The
 same setup [installs on a server](docs/runbooks/server.md). Giteon's own part is young: people sign in with their
 forge account and see their repositories, on a page and through [an API](api/openapi.yaml), which also tells what has
-changed in them. There is no command line, CI runner, agent access or federation yet.
+changed in them. [Agents](docs/agents.md) are members too: a person lets one into a repository for a while, and it
+pushes to branches of its own. There is no command line, CI runner or federation yet.
 [docs/status.md](docs/status.md) says what is done and how it was checked.
 
 ## Run the lab
@@ -41,14 +42,14 @@ rclone, Ansible and a curl with HTTP/3 (`brew install node shellcheck gitleaks g
 
 | Folder | Content |
 |---|---|
-| `cmd/giteond`, `internal/` | The control plane: signing in, the API, the pages, and the contract checks |
+| `cmd/giteond`, `internal/` | The control plane: signing in, the API, the pages, the way in for agents, and the contract checks |
 | `api/`, `db/` | The description of the API, and the schema of Giteon's own database |
 | `cmd/giteon-probe` | Checks an instance from another machine |
 | `infra/` | Compose files, edge, database and monitoring setup, lab, backup and restore scripts, server playbooks |
 | `infra/alert-mail/` | The Cloudflare Worker that turns alerts into email |
 | `protocol/ghic/` | The wire contract with Hostile. `APPROVED` holds the digest the owner approved |
 | `tests/` | Acceptance tests and tests of the alert rules |
-| `docs/` | [Plan](docs/docket.md), [status](docs/status.md), [decisions](docs/adr), [runbooks](docs/runbooks) |
+| `docs/` | [Plan](docs/docket.md), [status](docs/status.md), [using agents](docs/agents.md), [decisions](docs/adr), [runbooks](docs/runbooks) |
 
 [AGPL-3.0-or-later](LICENSE), except `protocol/`, which is [Apache-2.0](protocol/LICENSE). See
 [ADR 0004](docs/adr/0004-license.md).

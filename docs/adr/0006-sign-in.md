@@ -37,8 +37,9 @@ We tried each of these with the real one:
 | makes a new client secret whenever a registration changes | writes the new one and restarts giteond |
 | spends about 60 ms on comparing a client's secret, also for nonsense from anybody | the edge limits those requests ([ADR 0002](0002-edge-transport.md)) |
 
-Asking for all of it at once has a cost: giteond could already write to the repositories of everybody who is signed in, although it
-only reads so far. So whoever takes over a running giteond can do that too, until people withdraw their consent.
+Asking for all of it at once has a cost: giteond can write to all repositories of everybody who is signed in, although it
+does so only for their agents ([ADR 0008](0008-agents.md)) and for following a repository. So whoever takes over a running
+giteond can do that too, until people withdraw their consent.
 
 ## Limits
 
@@ -47,7 +48,7 @@ only reads so far. So whoever takes over a running giteond can do that too, unti
   working within an hour, until they sign in again. The same can happen to one request that needs new tokens while
   the person signs in elsewhere; the next one works.
 - One giteond at a time. A second one would sometimes use a refresh token that the first has used already.
-- Programs and agents can't use the API yet. That is GIT-040.
+- Programs can't use the API for a person. Agents have a way of their own ([ADR 0008](0008-agents.md)).
 - From this version on, giteond refuses to start on a database that a newer one has changed. Going back needs the
   backup.
 

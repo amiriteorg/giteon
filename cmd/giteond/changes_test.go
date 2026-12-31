@@ -146,6 +146,15 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		f.members[id] = slices.DeleteFunc(f.members[id], func(user int64) bool { return user == reader })
 		w.WriteHeader(204)
 	})
+	in("GET assignees", false, func(w http.ResponseWriter, _ *http.Request, id int64, _ *content) {
+		list := []any{}
+		for _, user := range f.members[id] {
+			if f.writes(id, user) {
+				list = append(list, map[string]any{"id": user, "login": f.users[user]})
+			}
+		}
+		answer(w, 200, list)
+	})
 	in("GET hooks", true, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		page, _ := strconv.Atoi(r.FormValue("page"))
 		limit, _ := strconv.Atoi(r.FormValue("limit"))
@@ -1109,8 +1118,20 @@ func TestFollowAgain(t *testing.T) {
 	leave()
 	<-gone
 	close(end)
-	waitFor(t, "the end of the change", func() bool { return hooks() == 1 && newest() != old })
+	waitFor(t, "the new hook alone", func() bool { // both at the same moment, because for a while there are two
+		return s.forge.get(func() int {
+			ours := s.forge.content[1].ours()
+			if len(ours) == 1 {
+				return ours[0]["id"].(int)
+			}
+			return old
+		}) != old
+	})
 	s.tell(t, 1, "")
+	waitFor(t, "the end of the change", func() bool { // then the next one can begin
+		res, _ := s.request(t, c, "PUT", path)
+		return res.StatusCode == 200
+	})
 
 	// The forge refuses the new hook. The old one stays.
 	s.forge.set(func() { s.forge.refuse = func(call string) bool { return call == makeHook } })

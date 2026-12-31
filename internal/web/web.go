@@ -14,6 +14,7 @@ import (
 	"net/url"
 
 	"github.com/amiriteorg/giteon/assets"
+	"github.com/amiriteorg/giteon/internal/agents"
 	"github.com/amiriteorg/giteon/internal/api"
 	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/forge"
@@ -45,6 +46,7 @@ type content struct {
 	Repositories []forge.Repository
 	Skipped      int // repositories about which the forge's answer is too long
 	More         bool
+	Agents       *agentsPage // instead of the repositories
 
 	// Not signed in, or something is wrong.
 	Text, Link, Action, RequestID string
@@ -53,14 +55,17 @@ type content struct {
 type site struct {
 	auth      *auth.Service
 	forge     *forge.Client
+	agents    *agents.Service
+	url       *url.URL
 	publicURL string
 	log       *slog.Logger
 }
 
-// Register adds the pages to mux. Browsers reach the forge at forgeURL.
-func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{service, client, forgeURL.JoinPath("/").String(), log}
+// Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
+func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, self, forgeURL *url.URL, log *slog.Logger) {
+	s := &site{service, client, working, self, forgeURL.JoinPath("/").String(), log}
 	mux.HandleFunc("GET /{$}", s.home)
+	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, s.auth.Begin(w), http.StatusSeeOther)
 	})

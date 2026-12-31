@@ -1,0 +1,167 @@
+package gateway
+
+import (
+	"bufio"
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/amiriteorg/giteon/internal/agents"
+	"github.com/amiriteorg/giteon/internal/forge"
+)
+
+const (
+	none = "0000000000000000000000000000000000000000"
+	one  = "1111111111111111111111111111111111111111"
+)
+
+func line(text string) string { return fmt.Sprintf("%04x%s", len(text)+4, text) }
+
+func TestReadPush(t *testing.T) {
+	first := none + " " + one + " refs/heads/agents/a/x\x00 report-status-v2 side-band-64k agent=git/2.52"
+	second := one + " " + none + " refs/heads/main"
+	for name, tc := range map[string]struct {
+		sent string
+		refs []string // nil: refused
+	}{
+		"one":                              {line(first) + "0000PACK", []string{"refs/heads/agents/a/x"}},
+		"two":                              {line(first) + line(second) + "0000PACK", []string{"refs/heads/agents/a/x", "refs/heads/main"}},
+		"with a line end":                  {line(second+"\n") + "0000", []string{"refs/heads/main"}},
+		"from a shallow clone":             {line("shallow "+one) + line(first) + "0000PACK", []string{"refs/heads/agents/a/x"}},
+		"SHA-256":                          {line(strings.Repeat("0", 64)+" "+strings.Repeat("1", 64)+" refs/heads/x") + "0000", []string{"refs/heads/x"}},
+		"nothing":                          {"0000", []string{}},
+		"no end":                           {line(first), nil},
+		"cut off":                          {line(first)[:50], nil},
+		"no length":                        {"zzzz" + first, nil},
+		"a sign in the length":             {"+0f0" + first, nil},
+		"a special length":                 {"0001" + line(first) + "0000", nil},
+		"an empty line":                    {"0004" + line(first) + "0000", nil},
+		"capabilities later":               {line(second) + line(first) + "0000", nil},
+		"capabilities twice":               {line(first+"\x00push-options") + "0000", nil},
+		"a name after the capabilities":    {line(none+" "+one+" refs/heads/agents/a/x\x00refs/heads/main") + "0000", []string{"refs/heads/agents/a/x"}},
+		"shallow after a command":          {line(first) + line("shallow "+one) + "0000", nil},
+		"shallow with something else":      {line("shallow "+one+" "+one) + line(first) + "0000", nil},
+		"no ref":                           {line(none+" "+one+" HEAD") + "0000", nil},
+		"a short object":                   {line("0 1 refs/heads/x") + "0000", nil},
+		"capital letters":                  {line(strings.Repeat("A", 40)+" "+one+" refs/heads/x") + "0000", nil},
+		"two lengths":                      {line(none+" "+strings.Repeat("1", 64)+" refs/heads/x") + "0000", nil},
+		"a space in the name":              {line(none+" "+one+" refs/heads/agents/a/x refs/heads/main") + "0000", nil},
+		"a line end in the name":           {line(none+" "+one+" refs/heads/agents/a/x\nrefs/heads/main") + "0000", nil},
+		"a signed push":                    {line("push-cert\x00push-options") + line("certificate version 0.1\n") + "0000", nil},
+		"500 refs":                         {strings.Repeat(line(second), 500) + "0000PACK", slices.Repeat([]string{"refs/heads/main"}, 500)},
+		"more than 64 KiB of refs":         {strings.Repeat(line(second), 700) + "0000", nil},
+		"a line that says it is very long": {"ffff" + first, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			body := bufio.NewReader(strings.NewReader(tc.sent))
+			p, err := readPush(body)
+			if tc.refs == nil {
+				if !errors.Is(err, errPush) {
+					t.Fatalf("read %q, %v; want a refusal", p.refs, err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(p.refs, tc.refs) {
+				t.Fatalf("read %q, %v; want %q", p.refs, err, tc.refs)
+			}
+			if rest, _ := io.ReadAll(body); string(p.raw)+string(rest) != tc.sent {
+				t.Error("what goes on to the forge isn't what came")
+			}
+		})
+	}
+}
+
+func TestRefusal(t *testing.T) {
+	lease := agents.Lease{Agent: agents.Agent{Name: "a"}, Repository: forge.Repository{DefaultBranch: "agents/a/main"}}
+	for ref, allowed := range map[string]bool{
+		"refs/heads/agents/a/x": true, "refs/heads/agents/a/x/y": true, "refs/heads/agents/a/héé": true, "refs/heads/agents/a/main/x": true, "refs/heads/agents/a/main": false,
+		"refs/heads/agents/a": false, "refs/heads/agents/a/": false, "refs/heads/agents/ab/x": false, "refs/heads/agents/A/x": false,
+		"refs/heads/agents/a/../../main": false, "refs/heads/main": false, "refs/heads//agents/a/x": false, "refs/tags/agents/a/x": false,
+		"refs/for/main/agents/a/x": false, "refs/agents/a/x": false, "refs/pull/1/head": false,
+	} {
+		if why := (push{refs: []string{ref}}).refusal(lease); (why == nil) != allowed {
+			t.Errorf("%s: %v", ref, why)
+		}
+	}
+	mixed := push{refs: []string{"refs/heads/agents/a/x", "refs/heads/main"}}.refusal(lease)
+	if len(mixed) != 2 || !strings.Contains(mixed["refs/heads/agents/a/x"], "another ref") || !strings.Contains(mixed["refs/heads/main"], "begin with agents/a/") {
+		t.Errorf("two refs, and one of them is wrong: %v", mixed)
+	}
+	for _, capability := range []string{"push-options", "push-options=x"} {
+		if why := (push{refs: []string{"refs/heads/agents/a/x"}, capabilities: []string{capability}}).refusal(lease); why == nil {
+			t.Errorf("%s was not refused", capability)
+		}
+	}
+	lease.Repository.Empty = true
+	if why := (push{refs: []string{"refs/heads/agents/a/x"}}).refusal(lease)["refs/heads/agents/a/x"]; !strings.Contains(why, "is empty") {
+		t.Errorf("the first branch of a repository: %q", why)
+	}
+}
+
+// FuzzReadPush compares with Git's own server: it must never change a ref that Giteon hasn't seen.
+func FuzzReadPush(f *testing.F) {
+	path, err := exec.LookPath("git")
+	if err != nil {
+		f.Skip("no git")
+	}
+	run := func(t testing.TB, dir string, in []byte, args ...string) string {
+		cmd := exec.Command(path, args...)
+		cmd.Dir, cmd.Stdin = dir, bytes.NewReader(in)
+		cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null",
+			"GIT_AUTHOR_NAME=a", "GIT_AUTHOR_EMAIL=a@example.invalid", "GIT_AUTHOR_DATE=1700000000 +0000",
+			"GIT_COMMITTER_NAME=a", "GIT_COMMITTER_EMAIL=a@example.invalid", "GIT_COMMITTER_DATE=1700000000 +0000"}
+		out, _ := cmd.Output()
+		return strings.TrimSpace(string(out))
+	}
+	dir := f.TempDir()
+	run(f, dir, nil, "init", "-q", "--bare", ".")
+	tree := run(f, dir, nil, "hash-object", "-t", "tree", "-w", "/dev/null")
+	commit := run(f, dir, nil, "commit-tree", "-m", "x", tree)
+	pack := []byte(run(f, dir, nil, "pack-objects", "--stdout", "-q")) // an empty one
+	if len(commit) != 40 {
+		f.Fatalf("no commit: %q", commit)
+	}
+	create := func(ref string) string { return none + " " + commit + " " + ref }
+	for _, seed := range []string{
+		line(create("refs/heads/agents/a/x")+"\x00report-status") + "0000",
+		line(create("refs/heads/agents/a/x")+"\x00report-status") + line(create("refs/heads/main")) + "0000",
+		line(create("refs/heads/agents/a/x")+"\n") + "0000",
+		line("shallow "+commit) + line(create("refs/heads/x")) + "0000",
+		line(create("refs/heads/agents/a/x")+"\x00report-status\x00"+create("refs/heads/main")) + "0000",
+		line(create("refs/heads/agents/a/x")+"\x00report-status") + "0001" + line(create("refs/heads/main")) + "0000",
+		"0004" + line(create("refs/heads/main")) + "0000",
+		line(create("refs/heads/agents/a/x")+"\nrefs/heads/main") + "0000",
+		line("push-cert\x00report-status") + line("certificate version 0.1\n") + line("\n") + line(create("refs/heads/main")+"\n") + line("push-cert-end\n") + "0000",
+	} {
+		f.Add([]byte(seed))
+	}
+	// What Git's own server makes of it.
+	receive := func(t testing.TB, sent []byte) []string {
+		where := filepath.Join(t.TempDir(), "r.git")
+		run(t, dir, nil, "clone", "-q", "--bare", "--shared", ".", where)
+		run(t, where, append(slices.Clone(sent), pack...), "receive-pack", "--stateless-rpc", ".")
+		return strings.Fields(run(t, where, nil, "for-each-ref", "--format=%(refname)"))
+	}
+	two := line(create("refs/heads/agents/a/x")+"\x00report-status") + line(create("refs/heads/main")) + "0000"
+	if got := receive(f, []byte(two)); !slices.Equal(got, []string{"refs/heads/agents/a/x", "refs/heads/main"}) {
+		f.Fatalf("control: Git has made %q", got)
+	}
+	f.Fuzz(func(t *testing.T, sent []byte) {
+		p, err := readPush(bufio.NewReader(bytes.NewReader(sent)))
+		if err != nil {
+			return // Forgejo never sees it
+		}
+		for _, ref := range receive(t, sent) {
+			if !slices.Contains(p.refs, ref) {
+				t.Errorf("Git has made %q, but Giteon has read %q", ref, p.refs)
+			}
+		}
+	})
+}

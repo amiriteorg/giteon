@@ -131,7 +131,7 @@ func (s *Service) Finish(w http.ResponseWriter, r *http.Request) error {
 	return s.end(ctx, r) // the browser's previous session, which may be somebody else's
 }
 
-// End signs this browser out. With a person's last session, their tokens go too.
+// End signs this browser out. With a person's last session, their tokens go too, unless they have agents that need them.
 func (s *Service) End(w http.ResponseWriter, r *http.Request) error {
 	if err := s.end(r.Context(), r); err != nil {
 		return err
@@ -155,6 +155,13 @@ func (s *Service) end(ctx context.Context, r *http.Request) error {
 			return err
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM grants WHERE forge_user_id = $1
+			AND NOT EXISTS (SELECT FROM sessions WHERE forge_user_id = $1 AND expires_at > now())
+			AND forge_user_id NOT IN (SELECT owner_id FROM agent_owners)`, user)
+		if err != nil {
+			return err
+		}
+		// Then they go with the last agent.
+		_, err = tx.Exec(ctx, `UPDATE grants SET expires_at = now() WHERE forge_user_id = $1
 			AND NOT EXISTS (SELECT FROM sessions WHERE forge_user_id = $1 AND expires_at > now())`, user)
 		return err
 	})
@@ -162,7 +169,7 @@ func (s *Service) end(ctx context.Context, r *http.Request) error {
 
 // Sweep deletes what has run out.
 func (s *Service) Sweep(ctx context.Context) error {
-	if _, err := s.db.Exec(ctx, "DELETE FROM grants WHERE expires_at < now()"); err != nil {
+	if _, err := s.db.Exec(ctx, "DELETE FROM grants WHERE expires_at < now() AND forge_user_id NOT IN (SELECT owner_id FROM agent_owners)"); err != nil {
 		return err
 	}
 	_, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at < now()")
@@ -189,6 +196,26 @@ func (s *Service) Do(r *http.Request, ask func(ctx context.Context, access strin
 	} else if err != nil {
 		return err
 	}
+	return s.with(ctx, user, sealed, expires, ask)
+}
+
+// As calls ask with an access token of a person who hasn't asked for anything at the moment. It is for what they have
+// let an agent do. It returns forge.ErrSignedOut if Giteon has no tokens, or if Forgejo refuses them.
+func (s *Service) As(ctx context.Context, user int64, ask func(ctx context.Context, access string) error) error {
+	var (
+		sealed  []byte
+		expires time.Time
+	)
+	err := s.db.QueryRow(ctx, "SELECT tokens, access_expires_at FROM grants WHERE forge_user_id = $1", user).Scan(&sealed, &expires)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return forge.ErrSignedOut
+	} else if err != nil {
+		return err
+	}
+	return s.with(ctx, user, sealed, expires, ask)
+}
+
+func (s *Service) with(ctx context.Context, user int64, sealed []byte, expires time.Time, ask func(ctx context.Context, access string) error) (err error) {
 	if time.Until(expires) < margin {
 		sealed, err = s.refresh(ctx, user)
 		if err != nil {
