@@ -72,33 +72,45 @@ type work struct {
 	unsure     bool // it may be merged
 }
 
-// looks counts the pages about repositories that are in the making, for all people and for each.
+// looks counts the pages about repositories that are in the making, for all people and for each. A free place goes to whoever
+// has the fewest of them, and then to whoever came first. Otherwise, some would wait for so long that they get no page, only
+// because others were luckier or have opened many.
 type looks struct {
-	mu    sync.Mutex
-	all   int
-	of    map[int64]int
-	ended chan struct{} // closed when one of them ends
+	mu      sync.Mutex
+	all     int
+	of      map[int64]int
+	waiting []*look
 }
 
-func newLooks() *looks { return &looks{of: map[int64]int{}, ended: make(chan struct{})} }
+type look struct {
+	person int64
+	begins chan struct{} // closed when it does
+}
+
+func newLooks() *looks { return &looks{of: map[int64]int{}} }
 
 // begin waits for a place, until ctx ends.
 func (l *looks) begin(ctx context.Context, person int64) (end func(), ok bool) {
-	for {
-		l.mu.Lock()
-		if l.all < pagesAtOnce && l.of[person] < pagesOne {
-			l.all, l.of[person] = l.all+1, l.of[person]+1
-			l.mu.Unlock()
-			return func() { l.end(person) }, true
-		}
-		ended := l.ended
-		l.mu.Unlock()
-		select {
-		case <-ended:
-		case <-ctx.Done():
-			return nil, false
-		}
+	one := &look{person, make(chan struct{})}
+	l.mu.Lock()
+	l.waiting = append(l.waiting, one)
+	l.next()
+	l.mu.Unlock()
+	select {
+	case <-one.begins:
+		return func() { l.end(person) }, true
+	case <-ctx.Done():
 	}
+	l.mu.Lock()
+	i := slices.Index(l.waiting, one)
+	if i >= 0 {
+		l.waiting = slices.Delete(l.waiting, i, i+1)
+	}
+	l.mu.Unlock()
+	if i < 0 { // it came at the same moment
+		l.end(person)
+	}
+	return nil, false
 }
 
 func (l *looks) end(person int64) {
@@ -107,8 +119,26 @@ func (l *looks) end(person int64) {
 	if l.all, l.of[person] = l.all-1, l.of[person]-1; l.of[person] == 0 {
 		delete(l.of, person)
 	}
-	close(l.ended)
-	l.ended = make(chan struct{})
+	l.next()
+}
+
+// next lets all begin that can.
+func (l *looks) next() {
+	for l.all < pagesAtOnce && len(l.waiting) > 0 {
+		first := 0
+		for i, one := range l.waiting {
+			if l.of[one.person] < l.of[l.waiting[first].person] {
+				first = i
+			}
+		}
+		one := l.waiting[first]
+		if l.of[one.person] >= pagesOne {
+			return
+		}
+		l.waiting = slices.Delete(l.waiting, first, first+1)
+		l.all, l.of[one.person] = l.all+1, l.of[one.person]+1
+		close(one.begins)
+	}
 }
 
 var errBusy = errors.New("too many pages about repositories at once")
