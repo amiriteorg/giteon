@@ -1,0 +1,40 @@
+{{/* What Git printed in the lab on 31 December 2026, with another address and other names. */}}
+{{define "answers"}}
+      <div class="own">
+        <pre><i>$ git push origin agents/fixer/slack-water</i>
+remote:
+remote: Create a new pull request for 'agents/fixer/slack-water':
+remote:   https://git.example/maria/tide-tables/compare/main...agents/fixer/slack-water
+remote:
+To https://giteon.example/git/12.git
+ <b>* [new branch]      agents/fixer/slack-water -> agents/fixer/slack-water</b></pre>
+        <p><strong>It gets in</strong> The branch begins with agents/ and the agent's name. Git also prints an address where a person can open the pull request.</p>
+      </div>
+      <div class="main-branch">
+        <pre><i>$ git push origin HEAD:main</i>
+To https://giteon.example/git/12.git
+ <b>! [remote rejected] HEAD -> main (this agent may only change branches that begin with agents/fixer/)</b>
+error: failed to push some refs to 'https://giteon.example/git/12.git'</pre>
+        <p><strong>It stays out</strong> No setting lets an agent change the main branch, whatever its owner may do there.</p>
+      </div>
+      <div class="other">
+        <pre><i>$ git push origin HEAD:agents/translator/german</i>
+To https://giteon.example/git/12.git
+ <b>! [remote rejected] HEAD -> agents/translator/german (this agent may only change branches that begin with agents/fixer/)</b>
+error: failed to push some refs to 'https://giteon.example/git/12.git'</pre>
+        <p><strong>It stays out</strong> Agents can't touch each other's work, also when both belong to you.</p>
+      </div>
+      <div class="tag">
+        <pre><i>$ git push origin v2</i>
+To https://giteon.example/git/12.git
+ <b>! [remote rejected] v2 -> v2 (this agent may only change branches that begin with agents/fixer/)</b>
+error: failed to push some refs to 'https://giteon.example/git/12.git'</pre>
+        <p><strong>It stays out</strong> A tag often starts a release, so only people can make one.</p>
+      </div>
+      <div class="ended">
+        <pre><i>$ git push origin agents/fixer/slack-water</i>
+<b>remote: This lease is not valid, or not any more. Get a new one with the agent's key.</b>
+fatal: Authentication failed for 'https://giteon.example/git/12.git/'</pre>
+        <p><strong>It stays out at once</strong> You ended its access a moment ago. The hour it had left is gone too, and it can't ask for another.</p>
+      </div>
+{{end}}

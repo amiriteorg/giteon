@@ -10,7 +10,7 @@ had to change in them. One of the limit on signing in found 5. Signing in to Git
 left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10, 7, 6, 5 and 3, and in the sixth
 round nothing that had to change. For agents, four rounds found 12, 4, 3 and 2. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
 repeated in a rare case. The last fixes to the other parts have tests but no further review.
-No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
+A review of the look found 14 things, and all are fixed. No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
 | Package | State | What proves it |
 |---|---|---|
@@ -25,7 +25,8 @@ No person has reviewed anything yet, and the [docket](docket.md) requires that f
 | GIT-020 Signing in, API | Done in the lab | `TestSignInToGiteon`, `TestSignOutEverybody`, `TestGiteonsAccountIsOrdinary`, `TestRegistration`, and `cmd/giteond`: `TestAPIContract`, `TestAccessFollowsTheForge`, `TestSignInRefuses`, `TestTokensStayInside`, `TestDatabaseIsNotEnough`, `TestRefresh`, `TestSlowForge`, `TestWithdrawnConsent`, `TestNarrowConsent`, `TestSignOut`. [ADR 0006](adr/0006-sign-in.md) |
 | GIT-021 Noticing changes | Done in the lab | `TestChanges`, `TestRegistration`, `TestSignOutEverybody`, `cmd/giteond/changes_test.go`, above all `TestMessages`, `TestForgeOutage`, `TestFollowAgain`, `TestLostCursor`, `TestWhoMayFollow`, `TestLookThatNeverEnds` and `TestLongTexts`, and `internal/forge`: `TestLargeAnswers`, `TestShortened`. [ADR 0007](adr/0007-changes.md) |
 | GIT-040 Agents | Done in the lab | `TestAgents`, `cmd/giteond/agents_test.go` and `transfers_test.go`, above all `TestAgentPushes`, `TestLeaseEnds`, `TestNewKeyDuringALease`, `TestSignInOfAnAgentsOwner`, `TestDocumentedCommands`, `TestHeldPush`, `TestTransferEndsWithAccess` and `TestTransfersAtOnce`, and `internal/gateway`: `TestReadPush`, `TestRefusal`, `FuzzReadPush`. [ADR 0008](adr/0008-agents.md) |
-| GIT-015, 022 and later | Not started | |
+| GIT-022 Website | **Begun**: the look of both sites, the front page. Code, changes and pull requests are still Forgejo's pages | `TestLook`, and `internal/web`: `TestPagesKeepToThePolicy`, `TestFiles`, `TestForgeHasTheSameColours`. [ADR 0009](adr/0009-look.md) |
+| GIT-015, 023 and later | Not started | |
 
 The contract's own README still says "proposed", because changing it would change the approved digest.
 
@@ -33,7 +34,7 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 32 tests passed in 1328 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Lab suite, `make lab-test` | All 33 tests passed in 1424 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
 | Backup of a nearly empty lab | Writes blocked for 14 s |
 | Restore of it | 19 s. All 135 tables, every ref and every file identical |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |

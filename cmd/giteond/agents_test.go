@@ -557,7 +557,7 @@ func TestDocumentedCommands(t *testing.T) {
 		r.Body = io.NopCloser(strings.NewReader("name=other"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	})
-	blocks := regexp.MustCompile(`(?s)<pre>(.*?)</pre>`).FindAllStringSubmatch(page, -1)
+	blocks := regexp.MustCompile(`(?s)<pre[^>]*>(.*?)</pre>`).FindAllStringSubmatch(page, -1)
 	if res.StatusCode != 200 || len(blocks) != 2 {
 		t.Fatalf("the page with a key = %d: %s", res.StatusCode, page)
 	}

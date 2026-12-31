@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -389,5 +390,73 @@ func TestDataSurvivesRecreation(t *testing.T) {
 	env.api(t, alice, "GET", "/repos/"+repo+"/issues", nil, http.StatusOK, &issues)
 	if len(issues) != 1 || issues[0].Title != "still here" {
 		t.Errorf("issues = %+v", issues)
+	}
+}
+
+// GIT-022: the forge looks like Giteon, and people find their way between the two.
+func TestLook(t *testing.T) {
+	forge, giteon := env.url(env.gitHost), env.url(env.giteonHost)
+	get := func(c *http.Client, address string) (int, string, string) {
+		t.Helper()
+		return (&browser{Client: c}).visit(t, "GET", address, nil)
+	}
+	nobody := env.client()
+	if status, to, _ := get(nobody, forge+"/"); status != http.StatusSeeOther || to != giteon+"/" {
+		t.Errorf("the forge sends somebody who isn't signed in to %q (%d), not to Giteon", to, status)
+	}
+	if _, _, page := get(nobody, giteon+"/"); !strings.Contains(page, "Git hosting for people and agents") || !strings.Contains(page, `href="/auth/login"`) {
+		t.Errorf("Giteon's front page: %.500s", page)
+	} else if style := regexp.MustCompile(`/static/[0-9a-f]+/style\.css`).FindString(page); style == "" {
+		t.Error("Giteon's front page has no style")
+	} else if res, err := nobody.Get(giteon + style); err != nil || res.StatusCode != http.StatusOK || !strings.Contains(res.Header.Get("Cache-Control"), "immutable") {
+		t.Errorf("Giteon's style: %v %v", res, err)
+	} else {
+		res.Body.Close()
+	}
+
+	// What the forge serves is what is in the repository, for everybody.
+	_, _, login := get(nobody, forge+"/user/login")
+	if !strings.Contains(login, "/assets/css/theme-forgejo-auto.css") {
+		t.Error("the sign-in page has another theme")
+	}
+	served := 0
+	for from, to := range map[string]string{"infra/config/forgejo/public/assets/css": "css", "infra/config/forgejo/public/assets/img": "img", "assets/fonts": "fonts"} {
+		list, err := os.ReadDir(filepath.Join(env.root, from))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, file := range list {
+			want, err := os.ReadFile(filepath.Join(env.root, from, file.Name()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			address := "/assets/" + to + "/" + file.Name()
+			if status, _, got := get(nobody, forge+address); status != http.StatusOK || got != string(want) {
+				t.Errorf("%s = %d with %d bytes, want %d", address, status, len(got), len(want))
+			}
+			served++
+		}
+	}
+	if served < 9 {
+		t.Errorf("only %d files", served)
+	}
+	// Giteon's pages lead here, and must not lead back.
+	if status, _, _ := get(nobody, forge+"/user/login"); status != http.StatusOK {
+		t.Errorf("the sign-in page = %d", status)
+	}
+	// The theme builds on these two, which come with the forge.
+	for _, name := range []string{"light", "dark"} {
+		if status, _, css := get(nobody, forge+"/assets/css/theme-forgejo-"+name+".css"); status != http.StatusOK || !strings.Contains(css, "--color-primary:") {
+			t.Errorf("Forgejo's own %s theme = %d", name, status)
+		}
+	}
+
+	alice := env.newUser(t, "alice")
+	c := env.webClient(t, alice)
+	if status, to, _ := get(c, forge+"/user/login"); status != http.StatusSeeOther || to != "/" {
+		t.Errorf("the sign-in page for somebody who is signed in = %d to %q", status, to)
+	}
+	if status, _, page := get(c, forge+"/"); status != http.StatusOK || !strings.Contains(page, `href="`+giteon+`/agents"`) || !strings.Contains(page, "theme-forgejo-auto.css") {
+		t.Errorf("after signing in, the forge's first page = %d %.500s", status, page)
 	}
 }

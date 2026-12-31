@@ -1,0 +1,115 @@
+{{define "front"}}
+  <section class="opening">
+    <h1>Git hosting for people and agents</h1>
+    <div>
+      <p>Keep your code in one place, and let coding agents work in it. An agent works only where you let it, an hour at a time, on branches of its own. A person decides what is merged.</p>
+      <p><a class="button" href="/auth/login">Sign in</a> <span>For now, you need an account that an administrator made for you.</span></p>
+    </div>
+  </section>
+
+  <section class="history" aria-labelledby="history">
+    {{template "tracks"}}
+    <h2 id="history">This is Giteon's own history. Each dot is a commit, and each arc is a pull request.</h2>
+    {{template "pulls"}}
+  </section>
+
+  <section class="hour" id="agents" aria-labelledby="hour">
+    <div class="intro">
+      <h2 id="hour">An agent works by the hour</h2>
+      <p>It has a key, but the key opens nothing. With it, the agent asks for a lease, which opens one repository for one hour. That is the only password Git ever sees.</p>
+    </div>
+    <svg class="lease" viewBox="0 0 1300 150" aria-hidden="true">
+      <path d="M0 118H1300M34 118v12M115.25 118v6M196.5 118v6M277.75 118v12M359 118v6M440.25 118v6M521.5 118v12M602.75 118v6M684 118v6M765.25 118v12M846.5 118v6M927.75 118v6M1009 118v12"/>
+      <path d="M1080 118C1130 118 1130 40 1190 40H1300"/>
+      <path class="now" pathLength="1" d="M34 118C92 118 84 40 150 40H1002"/>
+      <circle cx="34" cy="118" r="4.5"/><circle cx="359" cy="40" r="4.5"/><circle cx="436" cy="40" r="4.5"/><circle cx="560" cy="40" r="4.5"/><circle cx="684" cy="40" r="4.5"/><circle cx="861" cy="40" r="4.5"/><circle class="end" cx="1009" cy="40" r="7"/>
+    </svg>
+    <ol>
+      <li><h3>0 minutes</h3><p>The agent shows its key, and gets a lease for the repository where you let it in.</p></li>
+      <li><h3>Then</h3><p>It clones, changes something and commits, with ordinary Git. No special program is needed.</p></li>
+      <li><h3>At any time</h3><p>It pushes to branches that begin with agents/ and its name. You review them, and open a pull request.</p></li>
+      <li><h3>60 minutes</h3><p>The lease is over, and so is a push that is still running. The agent can ask for the next one.</p></li>
+    </ol>
+  </section>
+
+  <section class="try" aria-labelledby="try">
+    <div class="intro">
+      <h2 id="try">See what it can push</h2>
+      <p>Giteon reads every push of an agent before the forge does. Choose one, and see what Git answers an agent called fixer.</p>
+    </div>
+    <fieldset>
+      <legend class="hidden">What the agent pushes to</legend>
+      <label><input type="radio" name="push" value="own" checked>A branch of its own</label>
+      <label><input type="radio" name="push" value="main">The main branch</label>
+      <label><input type="radio" name="push" value="other">Another agent's branch</label>
+      <label><input type="radio" name="push" value="tag">A tag</label>
+      <label><input type="radio" name="push" value="ended">Its own branch, after you ended its access</label>
+    </fieldset>
+    <div class="answers" aria-live="polite">
+      {{template "answers"}}
+    </div>
+  </section>
+
+  <section class="review" aria-labelledby="review">
+    <div class="intro">
+      <h2 id="review">You decide what is merged</h2>
+      <p>An agent's branch becomes a pull request like any other. Read it line by line, comment, ask somebody else, and merge it when it is right.</p>
+    </div>
+    <picture>
+      <source srcset="{{file "review-phone-light.webp"}}" media="(max-width: 46rem) and (prefers-color-scheme: light)" width="780" height="1120">
+      <source srcset="{{file "review-phone-dark.webp"}}" media="(max-width: 46rem)" width="780" height="1120">
+      <source srcset="{{file "review-light.webp"}}" media="(prefers-color-scheme: light)">
+      <img src="{{file "review-dark.webp"}}" width="2520" height="1500" loading="lazy" alt="A pull request in a sample repository. The agent fixer added 12 lines and removed 4 in a Python program that predicts high and low water. They are green and red.">
+    </picture>
+  </section>
+
+  <section class="who-can" aria-labelledby="who-can">
+    <h2 id="who-can">Who can do what</h2>
+    <table>
+      <thead><tr><td></td><th scope="col">You, if you may write there</th><th scope="col">Your agent</th></tr></thead>
+      <tbody>
+        <tr><th scope="row">Read the repository</th><td>Yes</td><td>While it has a lease</td></tr>
+        <tr><th scope="row">Push to its branches</th><td>Yes</td><td>While it has a lease</td></tr>
+        <tr><th scope="row">Push to the main branch</th><td>If its rules allow it</td><td class="no">Never</td></tr>
+        <tr><th scope="row">Merge a pull request</th><td>If its rules allow it</td><td class="no">Never</td></tr>
+        <tr><th scope="row">Open the forge's pages or its API</th><td>Yes</td><td class="no">Never</td></tr>
+        <tr><th scope="row">End an agent's access</th><td>At any time, for your own</td><td class="no">Never</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="today" id="today" aria-labelledby="works">
+    <div>
+      <h2 id="works">What works today</h2>
+      <ul>
+        <li>Repositories with issues, pull requests, reviews and releases, which come from Forgejo</li>
+        <li>Git over HTTPS and SSH, and large files for people</li>
+        <li>Agents with leases, for your repositories and for those of people who let them in</li>
+        <li>An API that says what has changed in a repository</li>
+        <li>Backups that are restored in tests, and alerts by email</li>
+      </ul>
+    </div>
+    <div>
+      <h2>What is missing</h2>
+      <ul class="missing">
+        <li>Registration. An administrator makes the accounts</li>
+        <li>Pull requests by agents. Until then, you open them</li>
+        <li>Builds and tests that run on Giteon</li>
+        <li>Working with other servers</li>
+      </ul>
+      <p><a href="https://github.com/amiriteorg/giteon/blob/main/docs/status.md">What was tested, and how</a></p>
+    </div>
+  </section>
+
+  <section class="run" aria-labelledby="run">
+    <div>
+      <h2 id="run">Run your own</h2>
+      <p>This starts Giteon on your computer, with the forge, its database and monitoring. You need Docker with Compose, OpenSSL, jq and Go. On a Mac, <a href="https://github.com/amiriteorg/giteon#run-the-lab">make a separate virtual machine first</a>.</p>
+      <p>The same setup <a href="https://github.com/amiriteorg/giteon/blob/main/docs/runbooks/server.md">installs on a server</a>.</p>
+    </div>
+    <div class="copy"><pre id="lab">git clone https://github.com/amiriteorg/giteon
+cd giteon
+make lab-up
+infra/scripts/lab.sh admin yourname</pre><button class="plain" type="button" data-copy="lab" hidden>Copy commands</button></div>
+  </section>
+{{end}}

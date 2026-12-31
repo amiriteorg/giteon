@@ -1,0 +1,151 @@
+/* The forge in Giteon's look. It has the name of Forgejo's default theme, so it reaches every account without a change in
+   the database. It builds on Forgejo's own two themes, so whatever this file doesn't name stays right after an update.
+   The colours are those of internal/web/static/style.css. */
+@import url("theme-forgejo-light.css") (prefers-color-scheme: light);
+@import url("theme-forgejo-dark.css") (prefers-color-scheme: dark);
+
+@font-face { font-family: "Host Grotesk"; src: url("../fonts/host-grotesk.woff2") format("woff2"); font-weight: 300 800; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("../fonts/geist-mono.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+:root {
+  --fonts-proportional: "Host Grotesk", system-ui, sans-serif;
+  --fonts-monospace: "Geist Mono", ui-monospace, "SF Mono", Menlo, monospace, var(--fonts-emoji);
+  --border-radius: 8px;
+  --border-radius-medium: 10px;
+}
+
+@media (prefers-color-scheme: light) {
+  :root {
+    --page: #f6f7f8; --raised: #fff; --line: #dfe3e7; --edge: #bcc3ca; --ink: #121417; --quiet: #535b64; --track: #858e97; --light: #0a6cae;
+    --zinc-50: #fbfbfc; --zinc-100: #f6f7f8; --zinc-150: #eef0f2; --zinc-200: #dfe3e7; --zinc-250: #d5dadf; --zinc-300: #c9cfd5;
+    --zinc-350: #bcc3ca; --zinc-400: #98a0a9; --zinc-450: #7f8891; --zinc-500: #68717a; --zinc-550: #5d666f; --zinc-600: #535b64;
+    --zinc-650: #454c54; --zinc-700: #383e45; --zinc-750: #2b3036; --zinc-800: #1f2327; --zinc-850: #181b1f; --zinc-900: #121417;
+    --color-primary: #0a6cae; --color-primary-contrast: #fff;
+    --color-primary-dark-1: #0a6cae; --color-primary-dark-2: #085a92; --color-primary-dark-3: #085a92; --color-primary-dark-4: #064a78;
+    --color-primary-dark-5: #064a78; --color-primary-dark-6: #053b61; --color-primary-dark-7: #053b61;
+    --color-primary-light-1: #1b7dbf; --color-primary-light-2: #3a93cf; --color-primary-light-3: #62add9; --color-primary-light-4: #93c8e7;
+    --color-primary-light-5: #bfdff1; --color-primary-light-6: #e0f0f9; --color-primary-light-7: #f1f8fc;
+    --color-primary-alpha-10: #0a6cae19; --color-primary-alpha-20: #0a6cae33; --color-primary-alpha-30: #0a6cae4b; --color-primary-alpha-40: #0a6cae66;
+    --color-primary-alpha-50: #0a6cae80; --color-primary-alpha-60: #0a6cae99; --color-primary-alpha-70: #0a6caeb3; --color-primary-alpha-80: #0a6caecc;
+    --color-primary-alpha-90: #0a6caee1;
+    --color-diff-added-word-bg: #b6f0c6; --color-diff-removed-word-bg: #ffd2ce;
+  }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #0b0c0e; --raised: #131518; --line: #22252a; --edge: #3a4048; --ink: #eef0f2; --quiet: #a3a9b1; --track: #5e656f; --light: #7cd0ff;
+    --steel-900: #0b0c0e; --steel-850: #0f1114; --steel-800: #0b0c0e; --steel-750: #131518; --steel-700: #1c1f23; --steel-650: #22252a;
+    --steel-600: #2b2f35; --steel-550: #3a4048; --steel-500: #4b525b; --steel-450: #5f6770; --steel-400: #747c86; --steel-350: #8a929b;
+    --steel-300: #a3a9b1; --steel-250: #b5bac1; --steel-200: #c7cbd0; --steel-150: #dadde1; --steel-100: #eef0f2;
+    --color-primary: #7cd0ff; --color-primary-contrast: #0b0c0e;
+    --color-primary-dark-1: #9adbff; --color-primary-dark-2: #9adbff; --color-primary-dark-3: #bce7ff; --color-primary-dark-4: #bce7ff;
+    --color-primary-dark-5: #dcf3ff; --color-primary-dark-6: #dcf3ff; --color-primary-dark-7: #f0faff;
+    --color-primary-light-1: #57b6ea; --color-primary-light-2: #3a9ad0; --color-primary-light-3: #217cb0; --color-primary-light-4: #17608a;
+    --color-primary-light-5: #124c6e; --color-primary-light-6: #0f3b55; --color-primary-light-7: #0c2c3f;
+    --color-primary-alpha-10: #7cd0ff19; --color-primary-alpha-20: #7cd0ff2b; --color-primary-alpha-30: #7cd0ff3d; --color-primary-alpha-40: #7cd0ff52;
+    --color-primary-alpha-50: #7cd0ff70; --color-primary-alpha-60: #7cd0ff8c; --color-primary-alpha-70: #7cd0ffa8; --color-primary-alpha-80: #7cd0ffc4;
+    --color-primary-alpha-90: #7cd0ffe0;
+    --color-expand-button: #2b2f35;
+    --color-diff-added-row-bg: #0f2419; --color-diff-added-row-border: #1c4630; --color-diff-added-word-bg: #1c4a32;
+    --color-diff-removed-row-bg: #2b1518; --color-diff-removed-row-border: #55262b; --color-diff-removed-word-bg: #5a272d;
+  }
+}
+:root {
+  --color-body: var(--page);
+  --color-text: var(--ink);
+  --color-text-dark: var(--ink);
+  --color-text-light: var(--quiet);
+  --color-text-light-1: var(--quiet);
+  --color-text-light-2: var(--quiet);
+  --color-nav-bg: var(--page);
+  --color-secondary-nav-bg: var(--page);
+  --color-box-header: var(--raised);
+  --color-box-body: var(--page);
+  --color-box-body-highlight: var(--raised);
+  --color-card: var(--page);
+  --color-code-bg: var(--page);
+  --color-input-background: var(--raised);
+  --color-input-border: var(--track);
+  --color-input-border-hover: var(--quiet);
+  --color-secondary: var(--line);
+  --color-footer: var(--page);
+  --color-menu: var(--page);
+  --color-selection-bg: var(--light);
+  --color-selection-fg: var(--page);
+  --color-accent: var(--light);
+  --color-button: transparent;
+  --color-secondary-alpha-10: color-mix(in srgb, var(--edge) 10%, transparent);
+  --color-secondary-alpha-20: color-mix(in srgb, var(--edge) 20%, transparent);
+  --color-secondary-alpha-30: color-mix(in srgb, var(--edge) 30%, transparent);
+  --color-secondary-alpha-40: color-mix(in srgb, var(--edge) 40%, transparent);
+  --color-secondary-alpha-50: color-mix(in srgb, var(--edge) 50%, transparent);
+  --color-secondary-alpha-60: color-mix(in srgb, var(--edge) 60%, transparent);
+  --color-secondary-alpha-70: color-mix(in srgb, var(--edge) 70%, transparent);
+  --color-secondary-alpha-80: color-mix(in srgb, var(--edge) 80%, transparent);
+  --color-secondary-alpha-90: color-mix(in srgb, var(--edge) 90%, transparent);
+  --color-light-border: var(--edge);
+  --color-hover: color-mix(in srgb, var(--ink) 7%, transparent);
+  --color-active: color-mix(in srgb, var(--ink) 11%, transparent);
+  --color-label-bg: color-mix(in srgb, var(--ink) 11%, transparent);
+  --color-label-text: var(--ink);
+}
+body { letter-spacing: -.005em; }
+h1, h2, h3, h4, .ui.header, .issue-title-header h1 { letter-spacing: -.025em; }
+h1, .issue-title-header h1 { letter-spacing: -.035em; }
+
+/* Links are ink, as on Giteon's own pages. The light is for what somebody points at. */
+a, .ui.breadcrumb a, .muted-links a { color: var(--ink); }
+.flex-item-title .text.primary { color: var(--ink) !important; }
+a:hover, a.muted:hover { color: var(--light); }
+.markup a { text-decoration: underline 1px var(--edge); text-underline-offset: .2em; }
+.markup a:hover { text-decoration-color: var(--light); }
+
+/* The bar on top */
+#navbar { min-height: 60px; padding: 0 clamp(16px, 2.4vw, 32px); }
+#navbar-logo { gap: .5rem; padding-inline: 0 14px !important; background: none !important; color: var(--ink); font-size: 1.3rem; font-weight: 600; letter-spacing: -.04em; }
+#navbar-logo::after { content: "Giteon"; }
+#navbar .navbar-left > a.item:not(#navbar-logo) { color: var(--quiet); font-weight: 500; }
+#navbar .navbar-left > a.item:not(#navbar-logo):hover, #navbar .navbar-left > a.item.active { background: none; color: var(--ink); }
+#navbar .navbar-right > a.item[href$="/user/login"] { border: 1px solid var(--edge); border-radius: 99px; background: none; }
+#navbar .navbar-left > a.item.active { box-shadow: 0 2px 0 -.5px var(--light); border-radius: 0; }
+
+/* Buttons are pills with an edge. The main one is ink. */
+.ui.button, .ui.basic.button, .button, .ui.labeled.button > .button, .ui.labeled.button > .label { border-radius: 99px; }
+.ui.labeled.button > .button, .ui.buttons .button:first-child { border-radius: 99px 0 0 99px; }
+.ui.labeled.button > .label, .ui.buttons .button:last-child { border-radius: 0 99px 99px 0; }
+.ui.buttons .button:not(:first-child, :last-child), .ui.action.input > .button:not(:last-child) { border-radius: 0; }
+.ui.buttons .button:only-child { border-radius: 99px; }
+.ui.action.input > .button:last-child { border-radius: 0 var(--border-radius) var(--border-radius) 0; }
+.ui.primary.button, .button.primary, .ui.primary.buttons .button, .ui.green.button:not(.basic) { background: var(--ink); color: var(--page); }
+.ui.primary.button:is(:hover, :focus), .button.primary:is(:hover, :focus), .ui.primary.buttons .button:is(:hover, :focus),
+.ui.green.button:not(.basic):is(:hover, :focus) { background: var(--light); color: var(--page); }
+
+/* The light marks what is chosen, so folders and other symbols don't get it. */
+.svg.svg:is([class*="octicon-file-directory"], .octicon-file-submodule, .octicon-file-symlink-file, .octicon-copy) { color: var(--quiet) !important; }
+.ui.secondary.pointing.menu .active.item { border-color: var(--light); }
+
+/* A sentence is quiet, and the names in it are ink. */
+.feeds .flex-item-main, #activity-feed .flex-item-main, .issue-title-meta, .pull-desc, .timeline-item .text:not(.comment-content) { color: var(--quiet); }
+.pull-desc a, .pull-desc code a, .feeds .flex-item-main .markup { color: var(--ink); }
+
+/* On a phone, a file's name has a line of its own. */
+@media (max-width: 767.98px) { .diff-file-header .diff-file-name { flex: 1 0 100% !important; } }
+
+/* Signing in, a new password, a second factor */
+.user.signin .page.grid, .user.forgot.password .grid { padding-block-start: clamp(1rem, 7vh, 5rem); }
+.user:is(.signin, .forgot.password) h4.top.attached.header { padding: 0 0 1.2rem; border: 0; background: none; font-size: 2rem; letter-spacing: -.04em; text-align: start; }
+.user:is(.signin, .forgot.password) .ui.attached.segment { width: 100%; max-width: none; margin: 0; padding: 0; border: 0; background: none; }
+.user.signin .ui.container.fluid:last-child .segment { align-items: start; font-size: 1rem; font-weight: 400; letter-spacing: 0; }
+.user.signin .ui.container.fluid:last-child a { color: var(--quiet); text-decoration: underline 1px var(--edge); text-underline-offset: .2em; }
+
+/* Code: cool and few colours, so that green and red in a change stay clear. */
+:root { --code-word: #0a5c96; --code-text: #2d6a3e; --code-number: #8a5100; --code-name: #5b4bb0; --code-quiet: #545d66; }
+@media (prefers-color-scheme: dark) {
+  :root { --code-word: #8fc9ee; --code-text: #a9d6b4; --code-number: #e6bf8f; --code-name: #c3bbf5; --code-quiet: #aab1b9; }
+}
+.chroma :is(.n, .nx, .nn, .nv, .p, .o, .w, .ow, .vc, .vg, .vi, .na, .bp) { color: var(--ink); }
+.chroma :is(.k, .kc, .kd, .kn, .kp, .kr, .nt, .ow) { color: var(--code-word); }
+.chroma :is(.s, .s1, .s2, .sa, .sb, .sc, .sd, .se, .sh, .si, .sr, .ss, .sx, .dl, .cpf) { color: var(--code-text); }
+.chroma :is(.m, .mb, .mf, .mh, .mi, .mo, .il, .no) { color: var(--code-number); }
+.chroma :is(.nf, .fm, .nc, .nd, .ne, .nb, .ni, .nl, .kt) { color: var(--code-name); }
+.chroma :is(.c, .c1, .ch, .cm, .cs, .cp, .go, .gp) { color: var(--code-quiet); }
