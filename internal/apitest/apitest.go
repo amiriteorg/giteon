@@ -23,6 +23,12 @@ const (
 	Following  = "/components/schemas/Following"
 	Changes    = "/paths/~1api~1v1~1repos~1{id}~1changes/get/responses/200/content/application~1json/schema"
 	Error      = "/components/schemas/Error"
+	Agent      = "/components/schemas/Agent"
+	Agents     = "/paths/~1api~1v1~1agents/get/responses/200/content/application~1json/schema"
+	AgentsIn   = "/paths/~1api~1v1~1repos~1{id}~1agents/get/responses/200/content/application~1json/schema"
+	Access     = "/components/schemas/AgentAccess"
+	Key        = "/components/schemas/Key"
+	Lease      = "/components/schemas/Lease"
 	List       = "/paths/~1api~1v1~1repos/get/responses/200/content/application~1json/schema"
 )
 

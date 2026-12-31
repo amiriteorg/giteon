@@ -153,8 +153,9 @@ services:
       GITEON_OAUTH_CLIENT_FILE: /run/secrets/giteon_oauth_client
       GITEON_TOKEN_KEY_FILE: /run/secrets/giteon_token_key
       GITEON_READER_FILE: /run/secrets/giteon_reader
+      GITEON_WRITER_FILE: /run/secrets/giteon_writer
       GITEON_WEBHOOK_URL: http://giteond:8000/internal/webhooks/forge
-    secrets: [giteon_db_password, giteon_oauth_client, giteon_token_key, giteon_reader]
+    secrets: [giteon_db_password, giteon_oauth_client, giteon_token_key, giteon_reader, giteon_writer]
     labels:
       giteon.files: ${GITEOND_FILES_SHA256:-} # giteond reads them only at the start
     networks: [data, edge]
@@ -189,6 +190,7 @@ secrets:
   giteon_token_key: { file: "${GITEON_SECRETS_DIR:?}/giteon_token_key" }
   giteon_oauth_client: { file: "${GITEON_SECRETS_DIR:?}/giteon_oauth_client" }
   giteon_reader: { file: "${GITEON_SECRETS_DIR:?}/giteon_reader" }
+  giteon_writer: { file: "${GITEON_SECRETS_DIR:?}/giteon_writer" }
   forgejo_secret_key: { file: "${GITEON_SECRETS_DIR:?}/forgejo_secret_key" }
   forgejo_internal_token: { file: "${GITEON_SECRETS_DIR:?}/forgejo_internal_token" }
   forgejo_lfs_jwt_secret: { file: "${GITEON_SECRETS_DIR:?}/forgejo_lfs_jwt_secret" }

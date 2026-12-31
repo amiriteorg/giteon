@@ -47,7 +47,7 @@ only reads so far. So whoever takes over a running giteond can do that too, unti
   working within an hour, until they sign in again. The same can happen to one request that needs new tokens while
   the person signs in elsewhere; the next one works.
 - One giteond at a time. A second one would sometimes use a refresh token that the first has used already.
-- Programs and agents can't use the API yet. That is GIT-040.
+- Programs can't use the API for a person. Agents have a way of their own ([ADR 0008](0008-agents.md)).
 - From this version on, giteond refuses to start on a database that a newer one has changed. Going back needs the
   backup.
 

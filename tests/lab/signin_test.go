@@ -498,9 +498,27 @@ func TestRegistration(t *testing.T) {
 		}
 	}
 
+	// writer returns the account that passes on what agents do, after asking the forge whether the token is its own.
+	writer := func(want string) (token string) {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(state, "secrets/giteon_writer"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, token, _ := strings.Cut(string(raw), ":")
+		cmd := exec.Command("docker", "--context", env.dockerContext, "exec", "-i", project+"-forgejo-1", "curl", "-s", "--config", "-", "http://127.0.0.1:3000/api/v1/user")
+		cmd.Stdin = strings.NewReader("header = \"Authorization: token " + token + "\"\n")
+		out, err := cmd.CombinedOutput()
+		if err != nil || name != want || !strings.Contains(string(out), `"login":"`+want+`"`) || !strings.Contains(string(out), `"restricted":true`) {
+			t.Errorf("the account for agents is %q, want %s; the forge says %s (%v)", name, want, out, err)
+		}
+		return token
+	}
+
 	up()
 	id, secret := client()
 	reader("giteon")
+	forAgents := writer("giteon-agents")
 	before := container()
 	up()
 	if sameID, same := client(); sameID != id || same != secret || container() != before {
@@ -525,6 +543,33 @@ func TestRegistration(t *testing.T) {
 		t.Error("giteond has not learned the reader's new token")
 	}
 
+	users := func(args ...string) string {
+		t.Helper()
+		out, err := env.docker(t, append([]string{"exec", project + "-forgejo-1", "forgejo", "-c", "/run/forgejo/app.ini", "admin", "user"}, args...)...)
+		return must(t, out, err)
+	}
+
+	// One from before GIT-040 has no account for agents either.
+	before = container()
+	users("delete", "--username", "giteon-agents")
+	lose := func() {
+		t.Helper()
+		if err := os.Remove(filepath.Join(state, "secrets/giteon_writer")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	lose()
+	up()
+	if writer("giteon-agents") == forAgents || container() == before {
+		t.Error("giteond has not learned the new token for agents")
+	}
+	lose()
+	if out, err := script("lab.sh", nil, "up"); err == nil || !strings.Contains(out, "no valid token for Giteon's account giteon-agents ") || !strings.Contains(out, "sign-out-everybody") {
+		t.Errorf("without the token for agents: %v: %s", err, out)
+	}
+	users("delete", "--username", "giteon-agents")
+	up()
+
 	// The token is lost, or the name is taken: Giteon must use neither account, and must leave everything as it runs.
 	before = container()
 	token := filepath.Join(state, "secrets/giteon_forge_token")
@@ -533,11 +578,6 @@ func TestRegistration(t *testing.T) {
 	}
 	if out, err := script("lab.sh", nil, "up"); err == nil || !strings.Contains(out, "no valid token for Giteon's account giteon ") || !strings.Contains(out, "sign-out-everybody") {
 		t.Errorf("without the token: %v: %s", err, out)
-	}
-	users := func(args ...string) string {
-		t.Helper()
-		out, err := env.docker(t, append([]string{"exec", project + "-forgejo-1", "forgejo", "-c", "/run/forgejo/app.ini", "admin", "user"}, args...)...)
-		return must(t, out, err)
 	}
 	users("create", "--admin", "--username", "eve", "--email", "eve@example.invalid", "--random-password", "--must-change-password=false")
 	eve := strings.TrimSpace(users("generate-access-token", "--raw", "--username", "eve", "--token-name", "all", "--scopes", "all"))
@@ -555,6 +595,7 @@ func TestRegistration(t *testing.T) {
 	up("GITEON_FORGE_ACCOUNT=giteon-app")
 	id, secret = client()
 	reader("giteon-app")
+	writer("giteon-agents") // it still works
 
 	// The forge refuses the change halfway. giteond must still be able to start, and the next try has to finish.
 	good, err := os.ReadFile(token)
@@ -603,8 +644,9 @@ func TestRegistration(t *testing.T) {
 	member := fmt.Sprintf("/teams/%d/members/giteon", team.ID)
 	api("PUT", member, "")
 	api("PATCH", "/admin/users/giteon-app", `{"source_id":0,"login_name":"","email":"moved@example.invalid"}`)
-	if list := users("list"); strings.Count(list, "@giteond.invalid") != 1 || !strings.Contains(list, "moved@example.invalid") {
-		t.Fatalf("control: giteon-app has another address, and giteon has not:\n%s", list)
+	api("PATCH", "/admin/users/giteon-agents", `{"source_id":0,"login_name":"","email":"moved-too@example.invalid"}`)
+	if list := users("list"); strings.Count(list, "@giteond.invalid") != 1 || strings.Count(list, "@example.invalid") != 3 {
+		t.Fatalf("control: giteon-app and giteon-agents have other addresses, and giteon has not:\n%s", list)
 	}
 	out, err = env.docker(t, "stop", project+"-forgejo-1")
 	must(t, out, err)
@@ -618,9 +660,10 @@ func TestRegistration(t *testing.T) {
 	api("DELETE", member, "")
 	out, err = script("lab.sh", account, "sign-out-everybody", "--yes")
 	must(t, out, err)
-	if list := users("list"); strings.Contains(list, " giteon ") || strings.Count(list, "@giteond.invalid") != 1 || !strings.Contains(list, " eve ") {
-		t.Errorf("the forge has these accounts, want a new giteon-app and Eve:\n%s", list)
+	if list := users("list"); strings.Contains(list, " giteon ") || strings.Contains(list, " giteon-agents ") || strings.Count(list, "@giteond.invalid") != 2 || !strings.Contains(list, " eve ") {
+		t.Errorf("the forge has these accounts, want a new giteon-app, a new giteon-app-agents and Eve:\n%s", list)
 	}
+	writer("giteon-app-agents")
 	if other, _ := client(); other == id {
 		t.Error("the old registration is still in use")
 	}

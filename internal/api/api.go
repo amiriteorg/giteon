@@ -8,9 +8,11 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strconv"
 	"time"
 
+	"github.com/amiriteorg/giteon/internal/agents"
 	"github.com/amiriteorg/giteon/internal/auth"
 	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/forge"
@@ -26,12 +28,15 @@ type api struct {
 	auth    *auth.Service
 	forge   *forge.Client
 	changes *changes.Service
+	agents  *agents.Service
+	url     *url.URL // where people and agents reach Giteon
 	log     *slog.Logger
 }
 
 // Register adds the API's routes to mux.
-func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, followed *changes.Service, log *slog.Logger) {
-	a := &api{service, client, followed, log}
+func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, followed *changes.Service, working *agents.Service, url *url.URL, log *slog.Logger) {
+	a := &api{service, client, followed, working, url, log}
+	a.registerAgents(mux)
 	mux.HandleFunc("GET /api/v1/me", a.me)
 	mux.HandleFunc("GET /api/v1/repos", a.repositories)
 	mux.HandleFunc("GET /api/v1/repos/{id}", a.with(func(forge.Repository) bool { return true },
@@ -169,6 +174,10 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 		status, code, message = http.StatusNotFound, "not_found", "There is nothing here that you may see."
 	case errors.Is(err, forge.ErrUnavailable):
 		status, code, message = http.StatusServiceUnavailable, "unavailable", "The forge does not answer. Try again later."
+	default:
+		if s, c, m := failAgent(err); s != 0 {
+			status, code, message = s, c, m
+		}
 	}
 	id := w.Header().Get(RequestID)
 	if status >= 500 {

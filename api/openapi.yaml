@@ -133,8 +133,162 @@ paths:
                 required: [changes, cursor]
                 additionalProperties: false
         default: { $ref: "#/components/responses/Error" }
+  /api/v1/agents:
+    get:
+      operationId: listAgents
+      summary: Your agents, and where each may work
+      responses:
+        "200":
+          description: All of them
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agents: { type: array, items: { $ref: "#/components/schemas/Agent" } }
+                required: [agents]
+                additionalProperties: false
+        default: { $ref: "#/components/responses/Error" }
+    post:
+      operationId: createAgent
+      summary: Add an agent
+      description: >-
+        An agent is a program that works in repositories for you. It may not work anywhere at first. Nobody can use the
+        name again, also not after you remove the agent, because its branches are called after it.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string, minLength: 2, maxLength: 40, pattern: "^[a-z0-9](-?[a-z0-9])+$" }
+              required: [name]
+              additionalProperties: false
+      responses:
+        "201":
+          description: The agent and its key. Giteon can't show the key again.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Key" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/agents/{agent}:
+    parameters: [{ $ref: "#/components/parameters/Agent" }]
+    delete:
+      operationId: removeAgent
+      summary: Remove one of your agents
+      description: Everything that it may do ends at once. Its branches stay.
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/agents/{agent}/key:
+    parameters: [{ $ref: "#/components/parameters/Agent" }]
+    post:
+      operationId: newKey
+      summary: Replace an agent's key
+      description: The old key and all leases end at once.
+      responses:
+        "200":
+          description: The new key. Giteon can't show it again.
+          content: { application/json: { schema: { $ref: "#/components/schemas/Key" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos/{id}/agents:
+    get:
+      operationId: listAgentsInRepository
+      summary: The agents that may work in the repository
+      description: For everybody who may read the code.
+      parameters: [{ $ref: "#/components/parameters/Repository" }]
+      responses:
+        "200":
+          description: All of them
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  agents:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: { $ref: "#/components/schemas/Id" }
+                        name: { type: string }
+                        owner: { type: string, description: The person's name. Empty if they may not write here any more; then the agent can't work either. }
+                        until: { type: string, format: date-time }
+                      required: [id, name, owner, until]
+                      additionalProperties: false
+                required: [agents]
+                additionalProperties: false
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos/{id}/agents/{agent}:
+    parameters: [{ $ref: "#/components/parameters/Repository" }, { $ref: "#/components/parameters/Agent" }]
+    put:
+      operationId: allowAgent
+      summary: Let an agent work in the repository
+      description: >-
+        For administrators of the repository. The agent can be somebody else's, but its owner has to be able to write to the
+        repository, now and every time that the agent does something. The agent can read all of the repository, and change
+        branches whose names begin with agents/ and its own name. This also lets Giteon's account for agents write to the
+        repository, which is visible in its settings.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                until: { type: string, format: date-time, description: In the next 90 days }
+              required: [until]
+              additionalProperties: false
+      responses:
+        "200":
+          description: Done
+          content: { application/json: { schema: { $ref: "#/components/schemas/AgentAccess" } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: disallowAgent
+      summary: End it
+      description: For administrators of the repository, and for the agent's owner. It works at once, also for leases.
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/agent:
+    get:
+      operationId: getThisAgent
+      summary: Who the agent is, and where it may work
+      security: [{ key: [] }]
+      responses:
+        "200":
+          description: The agent
+          content: { application/json: { schema: { $ref: "#/components/schemas/Agent" } } }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/leases:
+    post:
+      operationId: createLease
+      summary: Open one repository for an hour
+      description: >-
+        For agents. The token is the password for Git at the clone_url; the user name doesn't matter. It is good for nothing
+        else, and the forge doesn't know it.
+      security: [{ key: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                repository: { $ref: "#/components/schemas/Id" }
+              required: [repository]
+              additionalProperties: false
+      responses:
+        "201":
+          description: The lease
+          content: { application/json: { schema: { $ref: "#/components/schemas/Lease" } } }
+        default: { $ref: "#/components/responses/Error" }
 components:
+  parameters:
+    Repository: { name: id, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
+    Agent: { name: agent, in: path, required: true, schema: { $ref: "#/components/schemas/Id" } }
   securitySchemes:
+    key: { type: http, scheme: bearer, description: "An agent's key. It works only where this is named." }
     session:
       type: apiKey
       in: cookie
@@ -143,8 +297,8 @@ components:
   responses:
     Error:
       description: >-
-        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 409 not_followed or busy,
-        410 cursor_lost, 500 internal, 503 unavailable
+        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 409 not_followed, busy or name_taken,
+        410 cursor_lost, 429 too_many, 500 internal, 503 unavailable
       headers:
         X-Request-Id: { schema: { type: string, format: uuid } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -177,6 +331,42 @@ components:
         ssh_url: { type: string }
         updated_at: { type: string, format: date-time }
       required: [id, name, description, private, archived, empty, default_branch, object_format, permission, web_url, clone_url, ssh_url, updated_at]
+      additionalProperties: false
+    AgentAccess:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        until: { type: string, format: date-time }
+      required: [id, until]
+      additionalProperties: false
+    Agent:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        name: { type: string }
+        branches: { type: string, pattern: "^agents/.+/$", description: The names of the branches that it may change begin with this. }
+        created_at: { type: string, format: date-time }
+        used_at: { type: string, format: date-time, description: When it last got a lease }
+        repositories: { type: array, items: { $ref: "#/components/schemas/AgentAccess" } }
+      required: [id, name, branches, created_at, repositories]
+      additionalProperties: false
+    Key:
+      type: object
+      properties:
+        agent: { $ref: "#/components/schemas/Agent" }
+        key: { type: string, pattern: "^giteon_agent_[a-z2-7]{52}$" }
+      required: [key]
+      additionalProperties: false
+    Lease:
+      type: object
+      properties:
+        token: { type: string, pattern: "^giteon_lease_[a-z2-7]{52}$" }
+        expires_at: { type: string, format: date-time }
+        clone_url: { type: string, format: uri }
+        repository: { type: string, description: Its present name }
+        default_branch: { type: string }
+        branches: { type: string, description: The names of the branches that the agent may change begin with this. }
+      required: [token, expires_at, clone_url, repository, default_branch, branches]
       additionalProperties: false
     Following:
       type: object
@@ -219,7 +409,7 @@ components:
         error:
           type: object
           properties:
-            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, not_followed, busy, cursor_lost, internal, unavailable] }
+            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, not_followed, busy, name_taken, cursor_lost, too_many, internal, unavailable] }
             message: { type: string, maxLength: 500 }
             correlation_id: { type: string, format: uuid, description: The same as X-Request-Id }
           required: [code, message, correlation_id]

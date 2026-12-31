@@ -1,0 +1,277 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/agents"
+	"github.com/amiriteorg/giteon/internal/forge"
+)
+
+func (a *api) registerAgents(mux *http.ServeMux) {
+	anybody := func(forge.Repository) bool { return true } // who can see the repository; the rest follows
+	mux.HandleFunc("GET /api/v1/agents", a.as(a.listAgents))
+	mux.HandleFunc("POST /api/v1/agents", a.as(a.createAgent))
+	mux.HandleFunc("DELETE /api/v1/agents/{agent}", a.as(a.removeAgent))
+	mux.HandleFunc("POST /api/v1/agents/{agent}/key", a.as(a.newKey))
+	mux.HandleFunc("GET /api/v1/repos/{id}/agents", a.with(reads, a.agentsIn))
+	mux.HandleFunc("PUT /api/v1/repos/{id}/agents/{agent}", a.with(administrates, a.allow))
+	mux.HandleFunc("DELETE /api/v1/repos/{id}/agents/{agent}", a.with(anybody, a.disallow))
+	// For agents, with their key.
+	mux.HandleFunc("GET /api/v1/agent", a.thisAgent)
+	mux.HandleFunc("POST /api/v1/leases", a.lease)
+}
+
+// as calls next with the number of the person who asks, which Forgejo has just confirmed.
+func (a *api) as(next func(w http.ResponseWriter, r *http.Request, person int64) error) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var user forge.User
+		err := a.auth.Do(r, func(ctx context.Context, access string) (err error) {
+			user, err = a.forge.User(ctx, access)
+			return err
+		})
+		if err == nil {
+			err = next(w, r, user.ID)
+		}
+		if err != nil {
+			a.fail(w, r, err)
+		}
+	}
+}
+
+func read(r *http.Request, into any) error {
+	d := json.NewDecoder(r.Body)
+	d.DisallowUnknownFields()
+	if err := d.Decode(into); err != nil || d.More() {
+		return errInvalid
+	}
+	return nil
+}
+
+func id(raw string) (int64, error) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, forge.ErrNotFound
+	}
+	return n, nil
+}
+
+type accessTo struct {
+	ID    string    `json:"id"`
+	Until time.Time `json:"until"`
+}
+
+type agent struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	Branches     string     `json:"branches"`
+	CreatedAt    time.Time  `json:"created_at"`
+	UsedAt       *time.Time `json:"used_at,omitempty"`
+	Repositories []accessTo `json:"repositories"`
+}
+
+func describeAgent(from agents.Agent, list []agents.Access) agent {
+	a := agent{ID: strconv.FormatInt(from.ID, 10), Name: from.Name, Branches: from.Branches(), CreatedAt: from.CreatedAt, UsedAt: from.UsedAt, Repositories: []accessTo{}}
+	for _, x := range list {
+		if x.Agent.ID == from.ID {
+			a.Repositories = append(a.Repositories, accessTo{strconv.FormatInt(x.Repository, 10), x.Until})
+		}
+	}
+	return a
+}
+
+func (a *api) listAgents(w http.ResponseWriter, r *http.Request, person int64) error {
+	mine, err := a.agents.Of(r.Context(), person)
+	if err != nil {
+		return err
+	}
+	access, err := a.agents.AccessOf(r.Context(), person)
+	if err != nil {
+		return err
+	}
+	answer := struct {
+		Agents []agent `json:"agents"`
+	}{make([]agent, len(mine))}
+	for i, one := range mine {
+		answer.Agents[i] = describeAgent(one, access)
+	}
+	write(w, http.StatusOK, answer)
+	return nil
+}
+
+type keyAnswer struct {
+	Agent *agent `json:"agent,omitempty"`
+	Key   string `json:"key"`
+}
+
+func (a *api) createAgent(w http.ResponseWriter, r *http.Request, person int64) error {
+	var body struct{ Name string }
+	if err := read(r, &body); err != nil {
+		return err
+	}
+	made, key, err := a.agents.Create(r.Context(), person, body.Name)
+	if err != nil {
+		return err
+	}
+	shown := describeAgent(made, nil)
+	write(w, http.StatusCreated, keyAnswer{&shown, key})
+	return nil
+}
+
+func (a *api) newKey(w http.ResponseWriter, r *http.Request, person int64) error {
+	n, err := id(r.PathValue("agent"))
+	if err != nil {
+		return err
+	}
+	key, err := a.agents.NewKey(r.Context(), person, n)
+	if err != nil {
+		return err
+	}
+	write(w, http.StatusOK, keyAnswer{Key: key})
+	return nil
+}
+
+func (a *api) removeAgent(w http.ResponseWriter, r *http.Request, person int64) error {
+	n, err := id(r.PathValue("agent"))
+	if err == nil {
+		err = a.agents.Remove(r.Context(), person, n)
+	}
+	if err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+type agentIn struct {
+	ID    string    `json:"id"`
+	Name  string    `json:"name"`
+	Owner string    `json:"owner"`
+	Until time.Time `json:"until"`
+}
+
+func (a *api) agentsIn(ctx context.Context, w http.ResponseWriter, _ *http.Request, access string, repository forge.Repository) error {
+	list, err := a.agents.In(ctx, repository.ID)
+	if err != nil {
+		return err
+	}
+	writers, err := a.forge.Writers(ctx, access, repository)
+	if err != nil {
+		return err
+	}
+	answer := struct {
+		Agents []agentIn `json:"agents"`
+	}{make([]agentIn, len(list))}
+	for i, x := range list {
+		answer.Agents[i] = agentIn{strconv.FormatInt(x.Agent.ID, 10), x.Agent.Name, writers[x.Agent.Owner], x.Until}
+	}
+	write(w, http.StatusOK, answer)
+	return nil
+}
+
+func (a *api) allow(ctx context.Context, w http.ResponseWriter, r *http.Request, access string, repository forge.Repository) error {
+	n, err := id(r.PathValue("agent"))
+	if err != nil {
+		return err
+	}
+	var body struct{ Until time.Time }
+	if err := read(r, &body); err != nil {
+		return err
+	}
+	person, err := a.forge.User(ctx, access)
+	if err != nil {
+		return err
+	}
+	x, err := a.agents.Allow(ctx, access, person.ID, repository, n, body.Until)
+	if err != nil {
+		return err
+	}
+	write(w, http.StatusOK, accessTo{strconv.FormatInt(x.Repository, 10), x.Until})
+	return nil
+}
+
+func (a *api) disallow(ctx context.Context, w http.ResponseWriter, r *http.Request, access string, repository forge.Repository) error {
+	n, err := id(r.PathValue("agent"))
+	if err != nil {
+		return err
+	}
+	person, err := a.forge.User(ctx, access)
+	if err != nil {
+		return err
+	}
+	if err := a.agents.Disallow(ctx, access, person.ID, repository, n); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
+func bearer(r *http.Request) string {
+	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return token
+}
+
+func (a *api) thisAgent(w http.ResponseWriter, r *http.Request) {
+	who, list, err := a.agents.Who(r.Context(), bearer(r))
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	write(w, http.StatusOK, describeAgent(who, list))
+}
+
+func (a *api) lease(w http.ResponseWriter, r *http.Request) {
+	var body struct{ Repository string }
+	if err := read(r, &body); err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	n, err := id(body.Repository)
+	if err != nil {
+		a.fail(w, r, errInvalid)
+		return
+	}
+	l, err := a.agents.Lease(r.Context(), bearer(r), n)
+	if err != nil {
+		a.fail(w, r, err)
+		return
+	}
+	write(w, http.StatusCreated, struct {
+		Token         string    `json:"token"`
+		ExpiresAt     time.Time `json:"expires_at"`
+		CloneURL      string    `json:"clone_url"`
+		Repository    string    `json:"repository"`
+		DefaultBranch string    `json:"default_branch"`
+		Branches      string    `json:"branches"`
+	}{l.Token, l.Until, a.url.JoinPath("git", body.Repository+".git").String(), l.Repository.FullName, l.Repository.DefaultBranch, l.Agent.Branches()})
+}
+
+// failAgent returns what to answer to an error about agents.
+func failAgent(err error) (status int, code, message string) {
+	for _, known := range []struct {
+		err           error
+		status        int
+		code, message string
+	}{
+		{agents.ErrName, http.StatusBadRequest, "invalid_request", "A name has 2 to 40 characters: small letters, digits, and single hyphens between them."},
+		{agents.ErrUntil, http.StatusBadRequest, "invalid_request", "The end has to be in the next 90 days."},
+		{agents.ErrTaken, http.StatusConflict, "name_taken", "An agent has this name, or had it."},
+		{agents.ErrTooMany, http.StatusTooManyRequests, "too_many", "There are too many already. Remove some, or wait until some have ended."},
+		{agents.ErrNoAgent, http.StatusNotFound, "not_found", "There is no such agent, or it is somebody else's."},
+		{agents.ErrToken, http.StatusUnauthorized, "unauthenticated", "This needs the key of an agent."},
+		{agents.ErrNotAllowed, http.StatusForbidden, "forbidden", "The agent may not work in this repository."},
+		{agents.ErrOwner, http.StatusForbidden, "forbidden", "The agent's owner may not write to this repository."},
+		{agents.ErrOwnerAway, http.StatusForbidden, "forbidden", "The agent's owner has to sign in to Giteon first."},
+		{agents.ErrNotShared, http.StatusForbidden, "forbidden", "Agents have no access to this repository any more. An administrator of it can let them in again."},
+	} {
+		if errors.Is(err, known.err) {
+			return known.status, known.code, known.message
+		}
+	}
+	return 0, "", ""
+}

@@ -12,6 +12,10 @@
 <header>
   <a class="brand" href="/"><img src="/icon.svg" width="28" height="28" alt="">Giteon</a>
   {{- with .Person}}
+  <nav>
+    <a href="/"{{if not $.Agents}} aria-current="page"{{end}}>Repositories</a>
+    <a href="/agents"{{if $.Agents}} aria-current="page"{{end}}>Agents</a>
+  </nav>
   <form method="post" action="/auth/logout">
     <span class="person">{{.}}</span>
     <button class="quiet">Sign out</button>
@@ -19,7 +23,9 @@
   {{- end}}
 </header>
 <main>
-{{- if .Person}}
+{{- if .Agents}}
+{{- template "agents" .Agents}}
+{{- else if .Person}}
   <div class="heading">
     <h1>Repositories</h1>
     <a class="button" href="{{.Forge}}repo/create">New repository</a>
@@ -58,3 +64,103 @@
 </main>
 </body>
 </html>
+{{define "agents"}}
+  <h1>Agents</h1>
+  <p class="intro">An agent is a program that works in repositories for you. You decide where, and for how long. It can read a
+    repository and push to branches of its own. It can't change any other branch, and it never gets your password. It goes on when you sign out.</p>
+  {{- with .Problem}}
+  <p class="problem" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Key}}
+  <section class="key">
+    <h2>The key of {{.KeyOf}}</h2>
+    <p>Copy it now, because Giteon doesn't show it again. Whoever has it can do what this agent may do.</p>
+    <pre>{{.Key}}</pre>
+    <p>Give it to the agent as <code>GITEON_KEY</code>. With it, the agent asks for one hour in one repository, here number 12:</p>
+    <pre>export LEASE=$(curl -s {{.URL}}api/v1/leases \
+  -H "Authorization: Bearer $GITEON_KEY" -d '{"repository": "12"}' | jq -r .token)
+git -c credential.helper='!f() { echo username=agent; echo "password=$LEASE"; }; f' \
+  clone {{.URL}}git/12.git</pre>
+  </section>
+  {{- end}}
+  {{- $all := .}}
+  {{- if .List}}
+  <ul>
+    {{- range $agent := .List}}
+    <li>
+      <h2>{{.Name}}</h2>
+      <p class="facts">Its branches begin with <code>{{.Branches}}</code> · {{with .UsedAt}}Last worked <time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.Format "2 January 2006"}}</time>{{else}}Has not worked yet{{end}}</p>
+      {{- range .Places}}
+      <form class="row" method="post" action="/agents/{{$agent.ID}}/disallow">
+        <input type="hidden" name="repository" value="{{.ID}}">
+        <span>{{if .Name}}<a href="{{.URL}}">{{.Name}}</a> (number {{.ID}}){{else}}A repository that Giteon can't show you (number {{.ID}}){{end}} until <time datetime="{{.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Until.Format "2 January 2006"}}</time></span>
+        {{- if .Name}}
+        <button class="quiet">Stop it there<span class="hidden">: {{$agent.Name}} in {{.Name}}</span></button>
+        {{- end}}
+      </form>
+      {{- else}}
+      <p>It may not work anywhere yet.</p>
+      {{- end}}
+      {{- if $all.Repositories}}
+      <form class="row" method="post" action="/agents/{{.ID}}/allow">
+        {{- template "where" $all}}
+      </form>
+      {{- end}}
+      <details>
+        <summary>New key, or remove<span class="hidden"> {{.Name}}</span></summary>
+        <form class="row" method="post" action="/agents/{{.ID}}/key">
+          <span>With a new key, the old one ends at once, and so does what the agent is doing.</span>
+          <button class="quiet">Make a new key</button>
+        </form>
+        <form class="row" method="post" action="/agents/{{.ID}}/remove">
+          <span>Without the agent, its branches stay. Nobody can use its name again.</span>
+          <button class="quiet">Remove {{.Name}}</button>
+        </form>
+      </details>
+    </li>
+    {{- end}}
+  </ul>
+  {{- end}}
+  <form class="new" method="post" action="/agents">
+    <h2>{{if .List}}Add another agent{{else}}Add your first agent{{end}}</h2>
+    <label for="name">Name</label>
+    <input id="name" name="name" value="{{.Name}}" required minlength="2" maxlength="40" pattern="[a-z0-9](-?[a-z0-9])+" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="name-help">
+    <p class="facts" id="name-help">Small letters, digits and single hyphens. Everybody who can see the repository sees it in the names of its branches.</p>
+    <button>Add agent</button>
+  </form>
+  {{- if or .Repositories .Others}}
+  <h2 class="part">Agents of other people</h2>
+  <p>Somebody else's agent can work in a repository of yours too, if its owner may write there. Ask them for its name.</p>
+  {{- range .Others}}
+  <form class="row" method="post" action="/agents/{{.Agent.ID}}/disallow">
+    <input type="hidden" name="repository" value="{{.Place.ID}}">
+    <span>{{.Agent.Name}}{{with .Owner}} of {{.}}{{end}} in <a href="{{.Place.URL}}">{{.Place.Name}}</a> until <time datetime="{{.Place.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Place.Until.Format "2 January 2006"}}</time></span>
+    <button class="quiet">Stop it there<span class="hidden">: {{.Agent.Name}} in {{.Place.Name}}</span></button>
+  </form>
+  {{- end}}
+  <form class="row" method="post" action="/agents/allow">
+    <label>Name
+      <input name="name" value="{{.Guest}}" required minlength="2" maxlength="40" pattern="[a-z0-9](-?[a-z0-9])+" autocomplete="off" autocapitalize="none" spellcheck="false">
+    </label>
+    {{- template "where" .}}
+  </form>
+  {{- end}}
+{{end}}
+{{define "where"}}
+        <label>Let it work in
+          <select name="repository" required>
+            <option value="">Choose a repository</option>
+            {{- range .Repositories}}
+            <option value="{{.ID}}">{{.FullName}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <label>for
+          <select name="days">
+            {{- range .Days}}
+            <option value="{{.}}"{{if eq . 7}} selected{{end}}>{{.}} day{{if ne . 1}}s{{end}}</option>
+            {{- end}}
+          </select>
+        </label>
+        <button>Let it in</button>
+{{- end}}
