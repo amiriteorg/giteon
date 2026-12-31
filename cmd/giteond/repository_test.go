@@ -1167,3 +1167,41 @@ func TestSlowBranchesDontHideOthers(t *testing.T) {
 		t.Errorf("with four slow ones: %q", got)
 	}
 }
+
+// Whether a branch was merged is remembered for those who may see pull requests. If the forge doesn't say in time whether
+// somebody may, Giteon neither shows them what it knows nor believes what the forge says to them.
+func TestMergesAreForThoseWhoSeePullRequests(t *testing.T) {
+	for _, first := range []string{"Alice", "Bob"} {
+		t.Run(first+" comes first", func(t *testing.T) {
+			s := newServer(t)
+			a, b := s.signIn(t, alice), s.signIn(t, bob)
+			refs, commits := withIDs(map[string]string{"main": "m2", "squashed": "s1"}, []string{"m1 - Begin", "s1 m1 One", "m2 m1 One (#1)"})
+			s.history(1, refs, commits...)
+			s.forge.set(func() {
+				s.forge.members[1] = []int64{alice, bob}
+				c := s.forge.content[1]
+				c.blind, c.pulls = bob, []pull{{number: 1, state: "closed", merged: true, from: "squashed", source: 1, base: oid("m1")}}
+				c.refs["refs/pull/1/head"] = oid("s1")
+			})
+			seen := func() {
+				t.Helper()
+				if body := s.want(t, a, "/repositories/1", 200); !strings.Contains(body, "Everything is merged") {
+					t.Errorf("Alice sees %q", rows(body))
+				}
+			}
+			if first == "Alice" {
+				seen()
+			}
+			s.forge.set(func() {
+				s.forge.refuse = func(call string) bool {
+					return strings.HasSuffix(call, "/repo-1/pulls") || strings.HasSuffix(call, "/repo-1/issues")
+				}
+			})
+			if body := s.want(t, b, "/repositories/1", 200); len(rows(body)) != 1 || !strings.Contains(body, "read the pull requests, so there may be more") {
+				t.Errorf("Bob learns that the branch was merged: %s", body)
+			}
+			s.forge.set(func() { s.forge.refuse = nil })
+			seen()
+		})
+	}
+}

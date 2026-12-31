@@ -91,7 +91,8 @@ func (c *Client) Commits(ctx context.Context, access string, r Repository, from,
 		if one.ID == "" {
 			return nil, 0, fmt.Errorf("%w: a commit without a name", ErrUnavailable)
 		}
-		one.Content.Message, one.Content.Author.Name = one.Subject(), cut(one.Content.Author.Name)
+		// Giteon may remember this for long, so there must not be the whole message behind it.
+		one.Content.Message, one.Content.Author.Name = strings.Clone(one.Subject()), strings.Clone(cut(one.Content.Author.Name))
 	}
 	return list, total, nil
 }

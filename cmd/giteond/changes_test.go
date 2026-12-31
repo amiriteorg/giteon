@@ -82,6 +82,9 @@ func (p pull) answer() map[string]any {
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/repos/issues/search", f.as(f.search))
+	blind := func(r *http.Request, c *content) bool {
+		return c.blind != 0 && f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] == c.blind
+	}
 	in := func(pattern string, write bool, next func(w http.ResponseWriter, r *http.Request, id int64, c *content)) {
 		method, path, _ := strings.Cut(pattern, " ")
 		mux.HandleFunc(method+" /api/v1/repos/owner/{name}/"+path, f.as(func(w http.ResponseWriter, r *http.Request, user int64) {
@@ -112,7 +115,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		answer(w, 200, list)
 	})
 	in("GET pulls", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
-		if c.noPulls || c.empty() || c.blind != 0 && f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")] == c.blind {
+		if c.noPulls || c.empty() || blind(r, c) {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
@@ -148,7 +151,13 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	in("GET branches", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.branches(w, r) })
 	in("GET commits", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.history(w, r) })
-	in("GET pulls/{base}/{head}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { c.between(w, r) })
+	in("GET pulls/{base}/{head}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		if blind(r, c) {
+			answer(w, 404, map[string]any{"message": "secret detail"})
+			return
+		}
+		c.between(w, r)
+	})
 	in("GET git/refs/pull/{number}/head", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		name := "refs/pull/" + r.PathValue("number") + "/head"
 		answer(w, 200, []any{map[string]any{"ref": name, "object": map[string]string{"sha": c.refs[name]}}})

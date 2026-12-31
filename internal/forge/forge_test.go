@@ -3,9 +3,12 @@ package forge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -164,4 +167,35 @@ func TestSubject(t *testing.T) {
 			t.Errorf("%q is called %q, want %q", message, got, want)
 		}
 	}
+}
+
+// Giteon remembers the first lines of commits, and there must be no whole messages behind them.
+func TestCommitsWithoutTheirMessages(t *testing.T) {
+	const long, lists = 30_000, 100
+	forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Total-Count", "1")
+		_, _ = fmt.Fprintf(w, `[{"sha": "%s", "commit": {"message": "Short\n%s", "author": {"name": "carol"}}}]`, r.FormValue("sha"), strings.Repeat("x", long))
+	}))
+	defer forge.Close()
+	base, _ := url.Parse(forge.URL)
+	c := New(base, base, "", "", "")
+	used := func() uint64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc
+	}
+	before, kept := used(), [][]Commit{}
+	for n := range lists {
+		list, _, err := c.Commits(t.Context(), "token", Repository{FullName: "a/b"}, fmt.Sprint(n), "", 1)
+		if err != nil || len(list) != 1 || list[0].Content.Message != "Short" {
+			t.Fatalf("= %+v, %v", list, err)
+		}
+		kept = append(kept, list)
+	}
+	if after := used(); after > before+lists*5000 {
+		t.Errorf("%d lists of one commit keep %d bytes", len(kept), after-before)
+	}
+	runtime.KeepAlive(kept)
 }

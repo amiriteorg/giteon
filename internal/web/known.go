@@ -72,11 +72,13 @@ func (s *site) commits(ctx context.Context, access string, r forge.Repository, f
 // merged says whether a pull request has merged a branch as it is, as one commit or as copies of its commits.
 func (s *site) merged(ctx context.Context, access string, p *repositoryPage, one *work) (bool, error) {
 	key := merge{p.ID, p.DefaultBranch, one.Branch, one.base, one.head}
-	if m, found := s.known.merges.get(key); found && (m.yes || time.Now().Before(m.until)) {
+	// Without the list of pull requests, nobody knows whether this person may see them, or how to understand the answer.
+	fixed := !p.NoPulls && objectID.MatchString(one.base)
+	if m, found := s.known.merges.get(key); fixed && found && (m.yes || time.Now().Before(m.until)) {
 		return m.yes, nil
 	}
 	yes, err := s.forge.Merged(ctx, access, p.Repository, p.DefaultBranch, one.Branch, one.head)
-	if err == nil && objectID.MatchString(one.base) {
+	if err == nil && fixed {
 		s.known.merges.put(key, merged{yes, time.Now().Add(MergeAgain)}, 300+len(one.Branch)+len(p.DefaultBranch))
 	}
 	return yes, err
