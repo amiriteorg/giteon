@@ -3,12 +3,14 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -29,11 +31,31 @@ var (
 	ErrNotFound = errors.New("the forge has no such thing, or does not say")
 	// ErrUnavailable covers everything else, from a timeout to an answer that makes no sense.
 	ErrUnavailable = errors.New("the forge did not answer as expected")
+	// ErrTooLarge means that the answer is longer than Giteon wants to read.
+	ErrTooLarge = fmt.Errorf("%w: its answer is too large", ErrUnavailable)
 )
 
 // Scopes is what a person consents to. Forgejo asks once and keeps the first answer until the person withdraws
 // it, so this has to cover what Giteon will do for them and not only what it does today.
 var scopes = []string{"openid", "read:user", "read:organization", "write:repository", "write:issue"}
+
+// Users decide how long many answers are, and giteond has little memory. An answer can need several times its length.
+const (
+	// So many people can ask for a small answer that it isn't worth counting them.
+	smallAnswer = 64 << 10
+	// For anything longer, somebody has to wait until fewer than largeAtOnce others read one.
+	maxAnswer, largeAtOnce, largeWait = 2 << 20, 4, 5 * time.Second
+	// These count what is left after long texts were shortened. Before that, a page of a list can have maxPage, because
+	// Giteon can read it in smaller parts. For everything else, there is no other way. The time ends that too.
+	maxPage, maxSent = 64 << 20, 1 << 30
+)
+
+// MaxList is for those that look at repositories, who are few. All refs come in one answer, about 300 bytes for each, so
+// this is enough for some 28,000. It is a variable for tests, because eight megabytes take the race detector seconds.
+var MaxList int64 = 8 << 20
+
+// size limits an answer: as it was sent, and what is left of it.
+type size struct{ sent, kept int64 }
 
 // Tokens act for one person.
 type Tokens struct {
@@ -50,6 +72,7 @@ type Client struct {
 	api   *url.URL
 	oauth oauth2.Config
 	http  *http.Client
+	large chan struct{} // has one for everybody who reads a large answer
 }
 
 // New returns a client. Browsers reach the forge at public, giteond at internal. Sign-ins return to callback.
@@ -68,6 +91,7 @@ func New(internal, public *url.URL, clientID, clientSecret, callback string) *Cl
 			Timeout:       10 * time.Second,
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
+		large: make(chan struct{}, largeAtOnce),
 	}
 }
 
@@ -167,6 +191,7 @@ type Repository struct {
 	Private       bool      `json:"private"`
 	Archived      bool      `json:"archived"`
 	Empty         bool      `json:"empty"`
+	PullRequests  bool      `json:"has_pull_requests"` // mirrors have none, and an administrator can switch them off
 	DefaultBranch string    `json:"default_branch"`
 	ObjectFormat  string    `json:"object_format_name"`
 	HTMLURL       string    `json:"html_url"`
@@ -197,18 +222,45 @@ const (
 )
 
 // Repositories lists what the person owns, was invited to, or reaches through a team. More says whether another
-// page follows.
-func (c *Client) Repositories(ctx context.Context, access string, order Order, page, limit int) (list []Repository, more bool, err error) {
-	header, err := c.get(ctx, access, "user/repos", url.Values{
-		"order_by": {string(order)}, "page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(limit)}}, &list)
-	if err != nil {
-		return nil, false, err
+// page follows, and skipped how many are missing on this one because the forge's answer about them is too long.
+func (c *Client) Repositories(ctx context.Context, access string, order Order, page, limit int) (list []Repository, skipped int, more bool, err error) {
+	list, skipped, total, err := readPage[Repository](ctx, c, access, "user/repos", url.Values{"order_by": {string(order)}}, page, limit, maxAnswer)
+	return list, skipped, page*limit < total, err
+}
+
+// readPage reads one page of a list. If it is too long, it reads one thing at a time and skips only what is too long by
+// itself. Otherwise somebody could make a list useless for others by adding one thing to it.
+func readPage[T any](ctx context.Context, c *Client, access, path string, query url.Values, page, limit int, most int64) (list []T, skipped, total int, err error) {
+	read := func(page, limit int) (some []T, err error) {
+		q := maps.Clone(query)
+		q.Set("page", strconv.Itoa(page))
+		q.Set("limit", strconv.Itoa(limit))
+		header, err := c.do(ctx, access, http.MethodGet, path, q, nil, &some, size{maxPage, most})
+		if err != nil && !errors.Is(err, ErrTooLarge) {
+			return nil, err
+		}
+		var wrong error
+		if total, wrong = strconv.Atoi(header.Get("X-Total-Count")); wrong != nil {
+			return nil, fmt.Errorf("%w: a list without its total", ErrUnavailable)
+		}
+		return some, err
 	}
-	total, err := strconv.Atoi(header.Get("X-Total-Count"))
-	if err != nil {
-		return nil, false, fmt.Errorf("%w: a list without its total", ErrUnavailable)
+	if list, err = read(page, limit); !errors.Is(err, ErrTooLarge) {
+		return list, 0, total, err
 	}
-	return list, page*limit < total, nil
+	list = nil
+	for n := (page - 1) * limit; n < min(page*limit, total); n++ {
+		one, err := read(n+1, 1)
+		if errors.Is(err, ErrTooLarge) {
+			skipped++
+		} else if err != nil {
+			return nil, 0, 0, err
+		}
+		if err == nil {
+			list = append(list, one...)
+		}
+	}
+	return list, skipped, total, nil
 }
 
 // Repository returns one repository, or ErrNotFound if the person may not know that it exists.
@@ -222,20 +274,46 @@ func (c *Client) Repository(ctx context.Context, access string, id int64) (Repos
 }
 
 func (c *Client) get(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
+	return c.do(ctx, access, http.MethodGet, path, query, nil, into, size{maxSent, maxAnswer})
+}
+
+// getLong is for answers that can be long, and only for those that look at repositories.
+func (c *Client) getLong(ctx context.Context, access, path string, query url.Values, into any) (http.Header, error) {
+	return c.do(ctx, access, http.MethodGet, path, query, nil, into, size{maxSent, MaxList})
+}
+
+// send changes something. Forgejo's answer doesn't matter as long as it is a yes.
+func (c *Client) send(ctx context.Context, access, method, path string, body any) error {
+	_, err := c.do(ctx, access, method, path, nil, body, nil, size{})
+	return err
+}
+
+func (c *Client) do(ctx context.Context, access, method, path string, query url.Values, body, into any, limit size) (http.Header, error) {
 	target := c.api.JoinPath(path)
 	target.RawQuery = query.Encode()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
+	var content io.Reader
+	if body != nil {
+		b, err := json.Marshal(body)
+		if err != nil {
+			return nil, err
+		}
+		content = bytes.NewReader(b)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target.String(), content)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+access)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrUnavailable, cause(err))
 	}
 	defer res.Body.Close()
 	switch res.StatusCode {
-	case http.StatusOK:
+	case http.StatusOK, http.StatusCreated, http.StatusNoContent:
 	case http.StatusUnauthorized:
 		return nil, ErrSignedOut
 	case http.StatusForbidden:
@@ -250,8 +328,34 @@ func (c *Client) get(ctx context.Context, access, path string, query url.Values,
 	default:
 		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
 	}
-	if err := json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(into); err != nil {
-		return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	if into == nil {
+		return res.Header, nil
 	}
-	return res.Header, nil
+	return res.Header, c.read(ctx, res.Body, limit, into)
+}
+
+func (c *Client) read(ctx context.Context, sent io.Reader, limit size, into any) error {
+	all := &io.LimitedReader{R: sent, N: limit.sent}
+	body := &shortened{from: all}
+	start, err := io.ReadAll(io.LimitReader(body, smallAnswer))
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	if len(start) == smallAnswer && limit.kept == maxAnswer {
+		select {
+		case c.large <- struct{}{}:
+			defer func() { <-c.large }()
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", ErrUnavailable, ctx.Err())
+		case <-time.After(largeWait):
+			return fmt.Errorf("%w: too many read large answers", ErrUnavailable)
+		}
+	}
+	rest := &io.LimitedReader{R: body, N: limit.kept - int64(len(start))}
+	if err := json.NewDecoder(io.MultiReader(bytes.NewReader(start), rest)).Decode(into); err != nil && (rest.N <= 0 || all.N <= 0) {
+		return ErrTooLarge
+	} else if err != nil {
+		return fmt.Errorf("%w: %w", ErrUnavailable, err)
+	}
+	return nil
 }

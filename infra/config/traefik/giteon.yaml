@@ -1,8 +1,8 @@
 {{ $resolver := env "EDGE_CERT_RESOLVER" }}
 http:
   routers:
-    giteon:
-      rule: Host(`{{ env "GITEON_HOST" }}`)
+    giteon: # Forgejo sends its messages to /internal directly, so nobody needs that from outside
+      rule: Host(`{{ env "GITEON_HOST" }}`) && !PathPrefix(`/internal`)
       entryPoints: [websecure]
       service: giteond
       middlewares: [per-client, baseline-headers]

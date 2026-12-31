@@ -188,6 +188,15 @@ func TestBackupAndRestore(t *testing.T) {
 			t.Errorf("a sound repository is reported:\n%s", warnings)
 		}
 
+		// Giteon tells from this that it runs on a restored database, and refuses cursors from before (ADR 0007).
+		identity := func(container string) string {
+			out, err := env.docker(t, "exec", "-u", "postgres", container, "psql", "-qAtc", "SELECT system_identifier FROM pg_control_system()")
+			return strings.TrimSpace(must(t, out, err))
+		}
+		if original, copied := identity(env.container("postgres")), identity(project+"-postgres-1"); original == copied || copied == "" {
+			t.Errorf("the original database is %q and the restored one %q", original, copied)
+		}
+
 		// There are no published ports, so ask from inside. The token goes in through the environment.
 		inside := func(u *user, script string) (string, error) {
 			return env.docker(t, "exec", "-e", "AUTH=Authorization: "+u.basicToken(), "-e", "GIT_CONFIG_GLOBAL=/dev/null",

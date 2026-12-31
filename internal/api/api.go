@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/auth"
+	"github.com/amiriteorg/giteon/internal/changes"
 	"github.com/amiriteorg/giteon/internal/forge"
 )
 
@@ -22,17 +23,27 @@ const (
 )
 
 type api struct {
-	auth  *auth.Service
-	forge *forge.Client
-	log   *slog.Logger
+	auth    *auth.Service
+	forge   *forge.Client
+	changes *changes.Service
+	log     *slog.Logger
 }
 
 // Register adds the API's routes to mux.
-func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, log *slog.Logger) {
-	a := &api{service, client, log}
+func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, followed *changes.Service, log *slog.Logger) {
+	a := &api{service, client, followed, log}
 	mux.HandleFunc("GET /api/v1/me", a.me)
 	mux.HandleFunc("GET /api/v1/repos", a.repositories)
-	mux.HandleFunc("GET /api/v1/repos/{id}", a.repository)
+	mux.HandleFunc("GET /api/v1/repos/{id}", a.with(func(forge.Repository) bool { return true },
+		func(_ context.Context, w http.ResponseWriter, _ *http.Request, _ string, found forge.Repository) error {
+			write(w, http.StatusOK, describe(found))
+			return nil
+		}))
+	mux.HandleFunc("GET /api/v1/repos/{id}/following", a.with(reads, a.following))
+	mux.HandleFunc("PUT /api/v1/repos/{id}/following", a.with(administrates, a.follow))
+	mux.HandleFunc("DELETE /api/v1/repos/{id}/following", a.with(administrates, a.unfollow))
+	mux.HandleFunc("GET /api/v1/repos/{id}/changes", a.with(reads, a.listChanges))
+	mux.HandleFunc("POST /internal/webhooks/forge/{id}", a.receive)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { a.fail(w, r, forge.ErrNotFound) })
 }
 
@@ -97,11 +108,12 @@ func (a *api) repositories(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var (
-		list []forge.Repository
-		more bool
+		list    []forge.Repository
+		skipped int
+		more    bool
 	)
 	err := a.auth.Do(r, func(ctx context.Context, access string) (err error) {
-		list, more, err = a.forge.Repositories(ctx, access, forge.ByID, page, limit)
+		list, skipped, more, err = a.forge.Repositories(ctx, access, forge.ByID, page, limit)
 		return err
 	})
 	if err != nil {
@@ -110,8 +122,9 @@ func (a *api) repositories(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := struct {
 		Repositories []repository `json:"repositories"`
+		Skipped      int          `json:"skipped,omitempty"`
 		NextCursor   string       `json:"next_cursor,omitempty"`
-	}{Repositories: make([]repository, len(list))}
+	}{Repositories: make([]repository, len(list)), Skipped: skipped}
 	for i, item := range list {
 		answer.Repositories[i] = describe(item)
 	}
@@ -119,24 +132,6 @@ func (a *api) repositories(w http.ResponseWriter, r *http.Request) {
 		answer.NextCursor = strconv.Itoa(page + 1)
 	}
 	write(w, http.StatusOK, answer)
-}
-
-func (a *api) repository(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || id <= 0 {
-		a.fail(w, r, forge.ErrNotFound)
-		return
-	}
-	var found forge.Repository
-	err = a.auth.Do(r, func(ctx context.Context, access string) (err error) {
-		found, err = a.forge.Repository(ctx, access, id)
-		return err
-	})
-	if err != nil {
-		a.fail(w, r, err)
-		return
-	}
-	write(w, http.StatusOK, describe(found))
 }
 
 // number reads a query parameter between 1 and most, or returns otherwise if it is absent.
@@ -156,8 +151,16 @@ var errInvalid = errors.New("invalid request")
 func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 	status, code, message := http.StatusInternalServerError, "internal", "Something went wrong here. Try again later."
 	switch {
-	case errors.Is(err, errInvalid):
+	case errors.Is(err, errInvalid), errors.Is(err, changes.ErrCursor):
 		status, code, message = http.StatusBadRequest, "invalid_request", "A parameter has a value that is not allowed."
+	case errors.Is(err, changes.ErrSignature):
+		status, code, message = http.StatusUnauthorized, "unauthenticated", "The signature is wrong."
+	case errors.Is(err, changes.ErrNotFollowed):
+		status, code, message = http.StatusConflict, "not_followed", "Giteon does not follow this repository."
+	case errors.Is(err, changes.ErrBusy):
+		status, code, message = http.StatusConflict, "busy", "Somebody else is changing this at the moment. Try again."
+	case errors.Is(err, changes.ErrLostCursor):
+		status, code, message = http.StatusGone, "cursor_lost", "Some changes may be missing after this cursor. Get a new one by asking without a cursor, and then read the current state."
 	case errors.Is(err, forge.ErrSignedOut):
 		status, code, message = http.StatusUnauthorized, "unauthenticated", "Sign in first."
 	case errors.Is(err, forge.ErrForbidden):

@@ -40,6 +40,10 @@ paths:
                 type: object
                 properties:
                   repositories: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Repository" } }
+                  skipped:
+                    type: integer
+                    minimum: 1
+                    description: So many are missing on this page, because the forge's answer about them is too long.
                   next_cursor: { type: string, description: Absent on the last page. }
                 required: [repositories]
                 additionalProperties: false
@@ -59,6 +63,76 @@ paths:
           description: The repository
           content: { application/json: { schema: { $ref: "#/components/schemas/Repository" } } }
         default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos/{id}/following:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { $ref: "#/components/schemas/Id" }
+    get:
+      operationId: getFollowing
+      summary: Whether Giteon notices changes in the repository
+      description: For everybody who may read the code.
+      responses:
+        "200":
+          description: How well it works
+          content: { application/json: { schema: { $ref: "#/components/schemas/Following" } } }
+        default: { $ref: "#/components/responses/Error" }
+    put:
+      operationId: follow
+      summary: Have Giteon notice changes in the repository
+      description: >-
+        For administrators of the repository. It lets Giteon's own account read the repository, and makes the forge send
+        messages to Giteon. Both are visible in the repository's settings. Doing it again repairs either.
+      responses:
+        "200":
+          description: Done; the first look follows
+          content: { application/json: { schema: { $ref: "#/components/schemas/Following" } } }
+        default: { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: unfollow
+      summary: Undo it, and forget the changes
+      description: For administrators of the repository.
+      responses:
+        "204": { description: Done }
+        default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos/{id}/changes:
+    get:
+      operationId: listChanges
+      summary: What has changed in the repository, in the order in which Giteon noticed it
+      description: |
+        For everybody who may read the code. Pass the cursor of the last answer as `after` to get what came since then.
+        Usually a change appears within seconds, and within minutes if the forge's message about it was lost.
+
+        Several changes of the same branch in a short time can appear as one. A change is kept for 90 days, so whoever
+        was away for longer has to read the current state from the forge. So does whoever gets the error `cursor_lost`:
+        after a restore from a backup, or after a time in which Giteon did not follow the repository, nobody knows what
+        is missing. Get a new cursor first, without `after`, and then read the current state.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/Id" }
+        - name: after
+          in: query
+          description: The cursor of an earlier answer, or 0 for the oldest changes. Without it, the newest ones come.
+          schema: { type: string, pattern: "^(0|[0-9a-f]{16}-(0|[1-9][0-9]{0,18}))$" }
+        - name: limit
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 50, default: 30 }
+      responses:
+        "200":
+          description: Some changes, or none
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  changes: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/Change" } }
+                  cursor: { type: string, pattern: "^[0-9a-f]{16}-(0|[1-9][0-9]{0,18})$" }
+                required: [changes, cursor]
+                additionalProperties: false
+        default: { $ref: "#/components/responses/Error" }
 components:
   securitySchemes:
     session:
@@ -69,7 +143,8 @@ components:
   responses:
     Error:
       description: >-
-        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 500 internal, 503 unavailable
+        400 invalid_request, 401 unauthenticated, 403 forbidden, 404 not_found, 409 not_followed or busy,
+        410 cursor_lost, 500 internal, 503 unavailable
       headers:
         X-Request-Id: { schema: { type: string, format: uuid } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
@@ -103,6 +178,40 @@ components:
         updated_at: { type: string, format: date-time }
       required: [id, name, description, private, archived, empty, default_branch, object_format, permission, web_url, clone_url, ssh_url, updated_at]
       additionalProperties: false
+    Following:
+      type: object
+      properties:
+        state:
+          enum: [waiting, following, late, stuck]
+          description: >-
+            Waiting: the first look has not ended yet. Late: something is wrong, so some changes appear later. Stuck:
+            five or more looks have failed in a row. Giteon goes on trying, once an hour.
+        problem:
+          enum: [not_shared, no_messages, pull_requests, too_large, interrupted, unavailable]
+          description: >-
+            Not_shared: Giteon's own account can't read the repository any more. An administrator of the repository can
+            follow it again. No_messages: Giteon can't check the forge's messages any more, so it only looks every ten
+            minutes. Following it again repairs that too. Pull_requests: Giteon notices branches and tags, but not all
+            pull requests. The forge may not answer in time, as with more than about 4,000 of them, or its answer about
+            one may be too long. An administrator of the repository can delete that one. Changes that Giteon has missed
+            appear within an hour after it can read them again. Too_large: the forge says more about the repository than
+            Giteon can read, as with more than about 28,000 branches, tags and pull requests. Interrupted: Giteon itself
+            ended during the last look.
+            Unavailable: the forge does not answer.
+        checked_at: { type: string, format: date-time, description: When Giteon last saw the repository }
+      required: [state]
+      additionalProperties: false
+    Change:
+      type: object
+      properties:
+        id: { $ref: "#/components/schemas/Id" }
+        kind: { enum: [ref, pull_request] }
+        name: { type: string, description: "A ref such as refs/heads/main or refs/pull/12/head, or the number of a pull request" }
+        before: { type: [string, "null"], description: "The commit or tag object, or open, closed or merged. Null: it is new." }
+        after: { type: [string, "null"], description: "The same. Null: it was deleted." }
+        seen_at: { type: string, format: date-time }
+      required: [id, kind, name, before, after, seen_at]
+      additionalProperties: false
     Error:
       description: The same form as in the contract with Hostile. The message is fixed text and names nothing private.
       type: object
@@ -110,7 +219,7 @@ components:
         error:
           type: object
           properties:
-            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, internal, unavailable] }
+            code: { enum: [invalid_request, unauthenticated, forbidden, not_found, not_followed, busy, cursor_lost, internal, unavailable] }
             message: { type: string, maxLength: 500 }
             correlation_id: { type: string, format: uuid, description: The same as X-Request-Id }
           required: [code, message, correlation_id]

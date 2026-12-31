@@ -23,6 +23,8 @@ func env(t *testing.T, override map[string]string) func(string) string {
 		"GITEON_DB_PASSWORD_FILE":   file(t, "s3cret\n"),
 		"GITEON_OAUTH_CLIENT_FILE":  file(t, "an-id:a-secret"),
 		"GITEON_TOKEN_KEY_FILE":     file(t, strings.Repeat("0a", 32)),
+		"GITEON_READER_FILE":        file(t, "giteon:a-token"),
+		"GITEON_WEBHOOK_URL":        "http://giteond:8000/internal/webhooks/forge",
 		"GITEON_URL":                "https://giteon.example",
 		"GITEON_FORGEJO_URL":        "http://forgejo:3000",
 		"GITEON_FORGEJO_PUBLIC_URL": "https://git.giteon.example",
@@ -44,6 +46,9 @@ func TestLoad(t *testing.T) {
 	if c.OAuthClientID != "an-id" || c.OAuthClientSecret != "a-secret" || len(c.TokenKey) != 32 {
 		t.Errorf("client %q, %q and a key of %d bytes", c.OAuthClientID, c.OAuthClientSecret, len(c.TokenKey))
 	}
+	if c.ReaderName != "giteon" || c.ReaderToken != "a-token" {
+		t.Errorf("reader %q, %q", c.ReaderName, c.ReaderToken)
+	}
 	if c.Listen != "127.0.0.1:8000" {
 		t.Errorf("default listen address = %q, want loopback", c.Listen)
 	}
@@ -55,6 +60,7 @@ func TestLoadRejects(t *testing.T) {
 		"missing secret file":  {"GITEON_DB_PASSWORD_FILE", "/nonexistent", "GITEON_DB_PASSWORD_FILE"},
 		"empty secret file":    {"GITEON_DB_PASSWORD_FILE", file(t, "\n"), "file is empty"},
 		"half a client":        {"GITEON_OAUTH_CLIENT_FILE", file(t, "hunter2"), "<client id>:<client secret>"},
+		"half a reader":        {"GITEON_READER_FILE", file(t, "hunter2"), "<account>:<token>"},
 		"short key":            {"GITEON_TOKEN_KEY_FILE", file(t, "0a0a"), "64 hexadecimal digits"},
 		"cookies without TLS":  {"GITEON_URL", "http://giteon.example", "a URL with https"},
 		"unsupported scheme":   {"GITEON_FORGEJO_URL", "ftp://forgejo", "http or https"},

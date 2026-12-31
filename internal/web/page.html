@@ -39,8 +39,11 @@
   {{- if .More}}
   <p class="facts">These are the {{len .Repositories}} that changed last. <a href="{{.Forge}}">See all of them</a></p>
   {{- end}}
-  {{- else}}
+  {{- else if not .Skipped}}
   <p>You have no repositories yet, and nobody has shared one with you.</p>
+  {{- end}}
+  {{- with .Skipped}}
+  <p class="facts">{{if eq . 1}}One repository is{{else}}{{.}} repositories are{{end}} missing here, because the forge says too much about {{if eq . 1}}it{{else}}them{{end}}. <a href="{{$.Forge}}">See all of them</a></p>
   {{- end}}
 {{- else}}
   <div class="message">

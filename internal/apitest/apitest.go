@@ -20,6 +20,8 @@ import (
 const (
 	Person     = "/components/schemas/Person"
 	Repository = "/components/schemas/Repository"
+	Following  = "/components/schemas/Following"
+	Changes    = "/paths/~1api~1v1~1repos~1{id}~1changes/get/responses/200/content/application~1json/schema"
 	Error      = "/components/schemas/Error"
 	List       = "/paths/~1api~1v1~1repos/get/responses/200/content/application~1json/schema"
 )

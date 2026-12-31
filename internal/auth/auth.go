@@ -4,9 +4,7 @@ package auth
 
 import (
 	"context"
-	"crypto/aes"
 	"crypto/cipher"
-	"crypto/hkdf"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
@@ -26,6 +24,7 @@ import (
 	"golang.org/x/sync/singleflight"
 
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/seal"
 )
 
 var (
@@ -60,22 +59,11 @@ type Service struct {
 // New returns a service. The key protects tokens and sessions in the database. With another key, everybody has to
 // sign in again.
 func New(db *pgxpool.Pool, forge *forge.Client, key []byte) (*Service, error) {
-	if len(key) < 32 {
-		return nil, fmt.Errorf("the token key has %d bytes, and needs 32", len(key))
-	}
-	tokenKey, err := hkdf.Key(sha256.New, key, nil, "giteon tokens", 32)
+	sessionKey, err := seal.Key(key, "giteon sessions")
 	if err != nil {
 		return nil, err
 	}
-	sessionKey, err := hkdf.Key(sha256.New, key, nil, "giteon sessions", 32)
-	if err != nil {
-		return nil, err
-	}
-	block, err := aes.NewCipher(tokenKey)
-	if err != nil {
-		return nil, err
-	}
-	box, err := cipher.NewGCMWithRandomNonce(block)
+	box, err := seal.New(key, "giteon tokens")
 	if err != nil {
 		return nil, err
 	}

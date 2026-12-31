@@ -28,6 +28,9 @@ type Config struct {
 	OAuthClientID     string // Giteon's registration with Forgejo
 	OAuthClientSecret string
 	TokenKey          []byte // encrypts people's Forgejo tokens in the database
+
+	ReaderName, ReaderToken string   // Giteon's own account in Forgejo, for reading repositories that it follows
+	WebhookURL              *url.URL // where Forgejo reaches giteond
 }
 
 // Load reads and validates the configuration. It reports every problem at once.
@@ -69,6 +72,12 @@ func Load(getenv func(string) string) (Config, error) {
 			errs = append(errs, errors.New("GITEON_OAUTH_CLIENT_FILE must hold <client id>:<client secret>"))
 		}
 	}
+	if raw := secret("GITEON_READER_FILE"); raw != "" {
+		var ok bool
+		if c.ReaderName, c.ReaderToken, ok = strings.Cut(raw, ":"); !ok {
+			errs = append(errs, errors.New("GITEON_READER_FILE must hold <account>:<token>"))
+		}
+	}
 	if raw := secret("GITEON_TOKEN_KEY_FILE"); raw != "" {
 		var err error
 		if c.TokenKey, err = hex.DecodeString(raw); err != nil || len(c.TokenKey) != 32 {
@@ -93,6 +102,7 @@ func Load(getenv func(string) string) (Config, error) {
 	c.URL = address("GITEON_URL", "https")
 	c.ForgejoPublicURL = address("GITEON_FORGEJO_PUBLIC_URL", "https")
 	c.ForgejoURL = address("GITEON_FORGEJO_URL", "http", "https")
+	c.WebhookURL = address("GITEON_WEBHOOK_URL", "http", "https")
 	return c, errors.Join(errs...)
 }
 
