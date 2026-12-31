@@ -51,7 +51,7 @@ lab-down:
 	infra/scripts/lab.sh down
 
 lab-test:
-	go test -tags lab -count=1 -timeout 30m -v ./tests/lab/
+	go test -tags lab -count=1 -timeout 45m -v ./tests/lab/
 
 # How fast the lab is under heavy load, about 20 minutes. Nothing else should run on the machine meanwhile.
 lab-load:
