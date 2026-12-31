@@ -683,6 +683,39 @@ func TestPagesAtOnce(t *testing.T) {
 	pages.Wait()
 }
 
+// When many open pages, each has to wait longer than one page takes. That is slow, but it is no reason to refuse one.
+func TestPagesWait(t *testing.T) {
+	s := newServer(t)
+	a := s.signIn(t, alice)
+	s.history(1, map[string]string{"main": "m1"}, "m1 - Begin")
+	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
+	web.LongestLook = 3 * time.Second
+	hold, held := make(chan struct{}), make(chan struct{}, 4)
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if call == "GET /api/v1/repositories/1" {
+				held <- struct{}{}
+				<-hold
+			}
+			return false
+		}
+	})
+	var pages sync.WaitGroup
+	defer pages.Wait()
+	for range 3 { // as many as one person can have at once
+		pages.Go(func() { s.want(t, a, "/repositories/1", 200) })
+	}
+	for range 3 {
+		<-held
+	}
+	pages.Go(func() { s.want(t, a, "/repositories/1", 200) })
+	time.Sleep(web.LongestLook / 2)
+	if len(held) != 0 {
+		t.Error("a fourth page of Alice didn't wait")
+	}
+	close(hold)
+}
+
 // The forge's page about a repository leads here, and not everybody who sees that is signed in to Giteon.
 func TestSignInForARepository(t *testing.T) {
 	s := newServer(t)

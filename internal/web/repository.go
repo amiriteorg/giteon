@@ -31,7 +31,8 @@ const (
 )
 
 // LongestLook is for everything about one page after the first answers. What comes later is missing. What others can make
-// slow for the forge gets only a part of it, so that something is left for the rest. It is a variable for tests.
+// slow for the forge gets only a part of it, so that something is left for the rest. A page waits in line for as long at
+// most. It is a variable for tests.
 var LongestLook = 6 * time.Second
 
 type repositoryPage struct {
@@ -156,7 +157,7 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		c.Person = user.Login
-		wait, cancel := context.WithTimeout(ctx, LongestLook/3) // people open several pages at once
+		wait, cancel := context.WithTimeout(ctx, LongestLook) // people open several pages at once
 		defer cancel()
 		end, ok := s.looks.begin(wait, user.ID)
 		if !ok {
