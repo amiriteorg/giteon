@@ -34,7 +34,7 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 33 tests passed in 1424 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Lab suite, `make lab-test` | All 34 tests passed in 1400 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
 | Backup of a nearly empty lab | Writes blocked for 14 s |
 | Restore of it | 19 s. All 135 tables, every ref and every file identical |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |
