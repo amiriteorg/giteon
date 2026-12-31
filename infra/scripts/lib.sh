@@ -186,8 +186,9 @@ Run lab.sh sign-out-everybody --yes, which makes both anew. Everybody then has t
   # With a second token, giteond reads the repositories that people share with this account. It never gets the first.
   account=$(forge_api GET /user | jq -er .login) || die "Forgejo does not tell the name of Giteon's account"
   reader=$(cat "$GITEON_SECRETS_DIR/giteon_reader" 2>/dev/null || true)
-  if [ "${reader%%:*}" != "$account" ] || ! forge_api_with "${reader#*:}" GET '/repos/search?limit=1' >/dev/null 2>&1; then
-    created=$(forge_users generate-access-token --raw --username "$account" --token-name "reader-$(random_hex 4)" --scopes read:repository) ||
+  # The forge counts the list of pull requests as issues. An older token doesn't reach them, and gets replaced.
+  if [ "${reader%%:*}" != "$account" ] || ! forge_api_with "${reader#*:}" GET '/repos/issues/search?limit=1' >/dev/null 2>&1; then
+    created=$(forge_users generate-access-token --raw --username "$account" --token-name "reader-$(random_hex 4)" --scopes read:repository,read:issue) ||
       die "Forgejo can't make a token for $account"
     printf '%s:%s' "$account" "$created" | store_secret giteon_reader
   fi

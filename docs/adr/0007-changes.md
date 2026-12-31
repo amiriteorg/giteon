@@ -14,7 +14,8 @@ comes with GIT-029, when Giteon has somebody to send messages to.
 
 - **An administrator of the repository switches it on**, for each repository. That gives Giteon's own account the right
   to read it, and makes Forgejo send messages. Both are visible in the repository's settings, and can be ended there.
-- **giteond has a token of its own for that**, which can only read, and only what was shared. It can't write anywhere.
+- **giteond has a token of its own for that**, which can only read repositories and their issues, and only what was shared. The forge counts the
+  list of pull requests as issues. It can't write anywhere.
 - **Whoever wants to see the changes needs the right to read the code**, and Forgejo is asked each time, as for
   everything else.
 - **Messages are signed**, with a secret for each repository. An unsigned or repeated one can't do more than make

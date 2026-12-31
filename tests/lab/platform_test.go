@@ -541,4 +541,42 @@ func TestRepositoryPage(t *testing.T) {
 	if _, _, page := a.visit(t, "GET", env.url(env.gitHost)+"/"+repo, nil); !strings.Contains(page, `href="`+env.url(env.giteonHost)+path+`"`) {
 		t.Error("the forge's page about the repository doesn't lead to Giteon's")
 	}
+
+	// Whoever deletes a branch also ends what it asks for. Giteon remembers pull requests, but not that they are open.
+	env.mustGit(t, alice, dir, "push", "-q", "origin", ":topic")
+	waitFor(t, "the end of the pull request", func() bool { return !strings.Contains(a.giteon(t, path, http.StatusOK), waits) })
+	if page := a.giteon(t, path, http.StatusOK); !strings.Contains(page, "side/quest") {
+		t.Error("control: the other branch is gone too")
+	}
+}
+
+// GIT-022: an organization can let somebody see the code without its pull requests.
+func TestCodeWithoutPullRequests(t *testing.T) {
+	alice, bob, carol := env.newUser(t, "alice"), env.newUser(t, "bob"), env.newUser(t, "carol")
+	alice.token = strings.TrimSpace(env.forgejo(t, "admin", "user", "generate-access-token", "--raw", "--username", alice.name, "--token-name", "organizations",
+		"--scopes", "write:organization,write:repository"))
+	org := "moon-" + randomHex(4)
+	env.api(t, alice, "POST", "/orgs", map[string]any{"username": org, "visibility": "private"}, http.StatusCreated, nil)
+	var made struct{ ID int64 }
+	env.api(t, alice, "POST", "/orgs/"+org+"/repos", map[string]any{"name": "tides", "private": true, "auto_init": true, "default_branch": "main"}, http.StatusCreated, &made)
+	repo := org + "/tides"
+	env.api(t, alice, "POST", "/repos/"+repo+"/contents/neap.txt", map[string]any{"content": "c2V2ZW4=", "message": "Add neap tides", "branch": "main", "new_branch": "topic"}, http.StatusCreated, nil)
+	waitFor(t, "a pull request", func() bool {
+		status, _ := env.do(t, alice, "POST", "/api/v1/repos/"+repo+"/pulls", map[string]any{"head": "topic", "base": "main", "title": "Seven days"})
+		return status == http.StatusCreated
+	})
+	for u, units := range map[*user]map[string]string{bob: {"repo.code": "read"}, carol: {"repo.code": "read", "repo.pulls": "read"}} {
+		var team struct{ ID int64 }
+		env.api(t, alice, "POST", "/orgs/"+org+"/teams", map[string]any{"name": "team-" + randomHex(4), "permission": "read", "units_map": units}, http.StatusCreated, &team)
+		env.api(t, alice, "PUT", fmt.Sprintf("/teams/%d/repos/%s", team.ID, repo), nil, http.StatusNoContent, nil)
+		env.api(t, alice, "PUT", fmt.Sprintf("/teams/%d/members/%s", team.ID, u.name), nil, http.StatusNoContent, nil)
+	}
+	path := fmt.Sprintf("/repositories/%d", made.ID)
+	// Carol goes first, so that Giteon remembers the pull request when Bob comes.
+	if page := env.giteonBrowser(t, carol).giteon(t, path, http.StatusOK); !strings.Contains(page, "Seven days") || !strings.Contains(page, "topic") {
+		t.Errorf("control: Carol may see the pull request: %s", page)
+	}
+	if page := env.giteonBrowser(t, bob).giteon(t, path, http.StatusOK); strings.Contains(page, "Seven days") || !strings.Contains(page, "topic") {
+		t.Errorf("Bob may see the branch, but not the pull request: %s", page)
+	}
 }

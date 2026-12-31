@@ -15,11 +15,12 @@ import (
 var MergeAgain = 30 * time.Second
 
 // known remembers what the forge said about commits, for all people. Their ids are made from what is in them, so an answer
-// about two ids stays right. But it says nothing about who may see it. So Giteon looks here only for ids that the forge has
+// about ids stays right. But it says nothing about who may see it. So Giteon looks here only for ids that the forge has
 // told this person a moment ago.
 type known struct {
 	commits *memory[between, commits]
 	merges  *memory[merge, merged]
+	pulls   *memory[pull, asked]
 }
 
 type (
@@ -42,17 +43,25 @@ type (
 		yes   bool
 		until time.Time // for a no
 	}
+	pull struct {
+		repository, number int64
+		updated            time.Time
+	}
+	asked struct {
+		forge.Work
+		until time.Time
+	}
 )
 
 func newKnown() *known {
-	return &known{newMemory[between, commits](32 << 20), newMemory[merge, merged](4 << 20)}
+	return &known{newMemory[between, commits](32 << 20), newMemory[merge, merged](4 << 20), newMemory[pull, asked](4 << 20)}
 }
 
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
 
 func (s *site) commits(ctx context.Context, access string, r forge.Repository, from, not string, most int) ([]forge.Commit, int, error) {
 	key := between{r.ID, r.FullName, from, not, most}
-	fixed := objectID.MatchString(from) && objectID.MatchString(not)
+	fixed := objectID.MatchString(from) && (not == "" || objectID.MatchString(not))
 	if fixed {
 		if c, found := s.known.commits.get(key); found {
 			return c.list, c.total, nil
@@ -82,6 +91,28 @@ func (s *site) merged(ctx context.Context, access string, p *repositoryPage, one
 		s.known.merges.put(key, merged{yes, time.Now().Add(MergeAgain)}, 300+len(one.Branch)+len(p.DefaultBranch))
 	}
 	return yes, err
+}
+
+// AskedAgain is for how long Giteon believes what it knows of a pull request that has just changed. The forge counts in
+// seconds, so a second change can look like the first. It is a variable for tests.
+var AskedAgain = 5 * time.Second
+
+// asked returns what a pull request asks for. The forge has told this person a moment ago when it changed. How many lines a
+// change has also depends on the branch that it is for, so nothing is remembered for longer than ten minutes.
+func (s *site) asked(ctx context.Context, access string, r forge.Repository, one forge.OpenPull) (forge.Work, error) {
+	key := pull{r.ID, one.Number, one.UpdatedAt.UTC()}
+	if a, found := s.known.pulls.get(key); found && time.Now().Before(a.until) {
+		return a.Work, nil
+	}
+	work, err := s.forge.OpenPull(ctx, access, r, one.Number)
+	if err == nil {
+		again := 10 * time.Minute
+		if time.Since(one.UpdatedAt) < time.Minute {
+			again = AskedAgain
+		}
+		s.known.pulls.put(key, asked{work, time.Now().Add(again)}, 300+len(work.Head.Ref)+len(work.Base.Ref))
+	}
+	return work, err
 }
 
 // memory keeps what was used last, up to a size in bytes.
