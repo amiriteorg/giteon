@@ -11,7 +11,7 @@ left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10
 round nothing that had to change. For agents, three rounds found 12, 4 and 3; the last 3 can wait and are still open: a limit in
 [ADR 0008](adr/0008-agents.md) and two gaps in its tests. All others are fixed, except for what the ADRs list as limits and one sign-in that has to be
 repeated in a rare case. The last fixes to the other parts have tests but no further review.
-No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
+A review of the look found 14 things, and all are fixed. No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
 | Package | State | What proves it |
 |---|---|---|
@@ -35,7 +35,7 @@ The contract's own README still says "proposed", because changing it would chang
 
 | What | Result |
 |---|---|
-| Lab suite, `make lab-test` | All 32 tests passed in 1328 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
+| Lab suite, `make lab-test` | All 33 tests passed in 1424 s, none skipped. The alerts take 8 minutes of that, because they use their real delays |
 | Backup of a nearly empty lab | Writes blocked for 14 s |
 | Restore of it | 19 s. All 135 tables, every ref and every file identical |
 | Upload lasting 70 s | Passes. With Traefik's default limit it ended at 61 s |
