@@ -63,6 +63,7 @@ type pull struct {
 	updated time.Time
 	text    string
 	long    bool // the answer about it is too long, however short each text in it is
+	draft   bool
 
 	title, from, head, base string // the last two are commits
 	source                  int64  // the repository of the branch from
@@ -75,6 +76,7 @@ func (p pull) answer() map[string]any {
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/repos/issues/search", f.as(f.search))
 	in := func(pattern string, write bool, next func(w http.ResponseWriter, r *http.Request, id int64, c *content)) {
 		method, path, _ := strings.Cut(pattern, " ")
 		mux.HandleFunc(method+" /api/v1/repos/owner/{name}/"+path, f.as(func(w http.ResponseWriter, r *http.Request, user int64) {

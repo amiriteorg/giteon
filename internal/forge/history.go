@@ -115,3 +115,30 @@ func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, mos
 	}
 	return list, total, err
 }
+
+// Waiting is an open pull request in any repository.
+type Waiting struct {
+	Number      int64     `json:"number"`
+	Title       string    `json:"title"`
+	HTMLURL     string    `json:"html_url"`
+	User        User      `json:"user"`
+	UpdatedAt   time.Time `json:"updated_at"`
+	PullRequest struct {
+		Draft bool `json:"draft"`
+	} `json:"pull_request"`
+	Repository struct {
+		ID       int64  `json:"id"`
+		FullName string `json:"full_name"`
+	} `json:"repository"`
+}
+
+// Waiting returns the open pull requests that changed last, in all repositories that the person may see.
+func (c *Client) Waiting(ctx context.Context, access string, most int) (list []Waiting, err error) {
+	list, _, _, err = readPage[Waiting](ctx, c, access, "repos/issues/search", url.Values{"type": {"pulls"}, "state": {"open"}, "sort": {"recentupdate"}}, 1, most, maxAnswer)
+	for _, one := range list {
+		if one.Number <= 0 || one.Repository.ID <= 0 {
+			return nil, fmt.Errorf("%w: a pull request without a number or a repository", ErrUnavailable)
+		}
+	}
+	return list, err
+}

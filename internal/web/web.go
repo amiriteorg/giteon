@@ -8,8 +8,10 @@ import (
 	"errors"
 	"html/template"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/amiriteorg/giteon/internal/agents"
@@ -46,6 +48,7 @@ type content struct {
 	Person       string
 	Repositories []forge.Repository
 	Working      map[int64][]string // names of the person's agents in a repository
+	Waiting      []forge.Waiting    // pull requests in them that the person may decide about
 	Skipped      int                // repositories about which the forge's answer is too long
 	More         bool
 	Agents       *agentsPage     // instead of the repositories
@@ -93,6 +96,9 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		if c.Repositories, c.Skipped, c.More, err = s.forge.Repositories(ctx, access, forge.ByLastUpdate, 1, 50); err != nil {
 			return err
 		}
+		if c.Waiting, err = s.waiting(ctx, access, c.Repositories); err != nil {
+			return err
+		}
 		places, err := s.agents.AccessOf(ctx, user.ID)
 		c.Working = map[int64][]string{}
 		for _, p := range places {
@@ -108,6 +114,23 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.show(w, http.StatusOK, c)
+}
+
+// waiting returns the pull requests that this person may decide about, the last changed first. The forge also tells about
+// public repositories of others, so only those count in which the person may write.
+func (s *site) waiting(ctx context.Context, access string, repositories []forge.Repository) (list []forge.Waiting, err error) {
+	writes := map[int64]bool{}
+	for _, r := range repositories {
+		writes[r.ID] = r.Permissions.Push && !r.Archived
+	}
+	if !slices.Contains(slices.Collect(maps.Values(writes)), true) {
+		return nil, nil
+	}
+	if list, err = s.forge.Waiting(ctx, access, 50); err != nil {
+		return nil, err
+	}
+	list = slices.DeleteFunc(list, func(w forge.Waiting) bool { return !writes[w.Repository.ID] || w.PullRequest.Draft })
+	return list[:min(len(list), 5)], nil
 }
 
 // notFound doesn't say whether something is there that the person may not see.

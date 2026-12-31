@@ -127,6 +127,8 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .legend i { display: inline-block; inline-size: .5rem; block-size: .5rem; margin-inline-end: .55rem; border-radius: 50%; background: var(--quiet); vertical-align: .05em; }
 .legend .ring { inline-size: .8rem; block-size: .8rem; background: none; border: 1.5px solid var(--ink); vertical-align: -.08em; }
 .rows + .sides { border-block-start: 0; }
+.decisions .legend { padding-block: 2.6rem 1.4rem; }
+.decisions h2 { font-size: clamp(1.7rem, 2.8vw, 2.2rem); letter-spacing: -.035em; }
 .work li { grid-template-columns: minmax(0, 7fr) minmax(0, 4fr) 9.5rem; }
 .work h3 { font-size: 1.125rem; letter-spacing: -.02em; line-height: 1.4; text-wrap: wrap; }
 .work h3 a { text-decoration-color: transparent; }

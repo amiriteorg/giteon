@@ -16,7 +16,7 @@ for (const button of all("[data-copy]")) {
 }
 
 for (const input of all("[data-find]")) {
-  const rows = all(".rows li"), none = document.querySelector("[data-none]");
+  const rows = all(".repositories li"), none = document.querySelector("[data-none]");
   input.parentElement.hidden = false;
   const find = () => {
     const words = input.value.toLowerCase().split(/\s+/);

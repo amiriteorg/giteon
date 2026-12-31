@@ -526,6 +526,11 @@ func TestRepositoryPage(t *testing.T) {
 	}
 	env.api(t, alice, "PUT", "/repos/"+repo+"/collaborators/"+bob.name, map[string]any{"permission": "read"}, http.StatusNoContent, nil)
 	b.giteon(t, path, http.StatusOK)
+	// Alice can decide about the pull request. Bob may only read.
+	const waits = "Neap &amp; spring tides"
+	if !strings.Contains(a.giteon(t, "/", http.StatusOK), waits) || strings.Contains(b.giteon(t, "/", http.StatusOK), waits) {
+		t.Error("the pull request doesn't wait for Alice, or it waits for Bob")
+	}
 	env.api(t, alice, "DELETE", "/repos/"+repo+"/collaborators/"+bob.name, nil, http.StatusNoContent, nil)
 	b.giteon(t, path, http.StatusNotFound)
 

@@ -1,4 +1,22 @@
 {{define "repositories"}}
+  {{- if .Waiting}}
+  <section class="decisions" aria-labelledby="waiting">
+    <div class="legend">
+      <h2 id="waiting">Waiting for a decision</h2>
+      <p><a href="{{.Forge}}pulls">See all pull requests</a></p>
+    </div>
+    <ul class="rows work">
+      {{- range .Waiting}}
+      <li>
+        <h3><a href="{{.HTMLURL}}">{{.Title}}</a></h3>
+        <p class="about"><a href="/repositories/{{.Repository.ID}}">{{.Repository.FullName}}</a>, by {{.User.Login}}</p>
+        <p class="facts">Changed <time datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.UpdatedAt.Format "2 January 2006"}}</time></p>
+        <p class="when"><a class="button plain" href="{{.HTMLURL}}">Review #{{.Number}}</a></p>
+      </li>
+      {{- end}}
+    </ul>
+  </section>
+  {{- end}}
   <div class="heading">
     <h1>Repositories</h1>
     {{- if gt (len .Repositories) 7}}
@@ -7,7 +25,7 @@
     <a class="button" href="{{.Forge}}repo/create">New repository</a>
   </div>
   {{- if .Repositories}}
-  <ul class="rows">
+  <ul class="rows repositories">
     {{- range .Repositories}}
     <li>
       <h2><a href="/repositories/{{.ID}}">{{.FullName}}</a></h2>

@@ -34,7 +34,7 @@ func pages(t *testing.T) map[string]string {
 		"empty repository": {Title: "maria/one", Person: "maria", Repository: &empty},
 		"hidden code":      {Title: "maria/one", Person: "maria", Repository: &repositoryPage{Repository: repositories[0]}},
 		"front":            {Front: "https://giteon.example"},
-		"repositories":     {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true},
+		"repositories":     {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true, Waiting: []forge.Waiting{{Number: 1, Title: "x"}}},
 		"none":             {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
 		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
 			List: []agentView{{fixer, []place{in}}}, Others: []guest{{fixer, "jonas", in}}}},

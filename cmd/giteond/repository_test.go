@@ -90,6 +90,33 @@ func (c *content) history(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// search answers with the open pull requests of all repositories that somebody may see.
+func (f *fakeForge) search(w http.ResponseWriter, r *http.Request, user int64) {
+	if r.FormValue("type") != "pulls" || r.FormValue("state") != "open" || r.FormValue("sort") != "recentupdate" {
+		answer(w, 422, nil)
+		return
+	}
+	type found struct {
+		pull
+		repository int64
+	}
+	var list []found
+	for id, c := range f.content {
+		for _, p := range c.pulls {
+			if p.state == "open" && slices.Contains(f.members[id], user) {
+				list = append(list, found{p, id})
+			}
+		}
+	}
+	slices.SortFunc(list, func(a, b found) int { return b.updated.Compare(a.updated) })
+	page(w, r, list, func(p found) any {
+		all := p.answer()
+		all["pull_request"] = map[string]any{"draft": p.draft}
+		all["repository"] = map[string]any{"id": p.repository, "full_name": "owner/" + f.name(p.repository)}
+		return all
+	})
+}
+
 // history puts commits into a repository, one a minute. Each is "id parent[,parent] message".
 func (s *server) history(repository int64, refs map[string]string, commits ...string) {
 	at := time.Now().Add(-24 * time.Hour)
@@ -269,5 +296,43 @@ func TestRepositoryPageWithManyBranches(t *testing.T) {
 	s.history(1, map[string]string{"main": "m1", "long": "c99"}, commits...)
 	if got := rows(s.want(t, a, "/repositories/1", 200)); len(got) != 1 || !strings.Contains(got[0], "100 commits Up to date with main") {
 		t.Errorf("a long branch: %q", got)
+	}
+}
+
+// The first page names the pull requests that a person may decide about, not all that they may see.
+func TestWaitingForADecision(t *testing.T) {
+	s := newServer(t)
+	a, b := s.signIn(t, alice), s.signIn(t, bob)
+	if body := s.want(t, a, "/", 200); strings.Contains(body, "Waiting for a decision") {
+		t.Errorf("nothing waits: %s", body)
+	}
+	at := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	s.forge.set(func() {
+		s.forge.members[1], s.forge.members[4] = []int64{alice, bob}, []int64{alice, bob} // Bob may read 1, and write in 4
+		for id, title := range map[int64]string{1: "In <b>one</b>", 2: "In two", 4: "In four"} {
+			s.forge.content[id] = &content{refs: map[string]string{"refs/heads/main": "m1"}, pulls: []pull{
+				{number: 10 + id, state: "open", updated: at.Add(-time.Duration(id) * time.Minute), title: title},
+				{number: 20 + id, state: "open", updated: at, title: "A draft", draft: true},
+				{number: 30 + id, state: "closed", updated: at, title: "Closed"}}}
+		}
+	})
+	waiting := func(c *http.Client) string { return strings.Join(rows(s.want(t, c, "/", 200)), "\n") }
+	date := " Changed " + at.Format("2 January 2006")
+	in := func(title string, id int) string {
+		return fmt.Sprintf("%s owner/repo-%d , by carol%s Review #%d", title, id, date, 10+id)
+	}
+	if got, want := waiting(a), in("In &lt;b&gt;one&lt;/b&gt;", 1)+"\n"+in("In two", 2)+"\n"+in("In four", 4); got != want {
+		t.Errorf("Alice sees\n%s\nwant\n%s", got, want)
+	}
+	if got, want := waiting(b), in("In four", 4); got != want {
+		t.Errorf("Bob sees\n%s\nwant\n%s", got, want)
+	}
+	s.forge.set(func() {
+		for n := range int64(9) {
+			s.forge.content[4].pulls = append(s.forge.content[4].pulls, pull{number: 50 + n, state: "open", updated: at.Add(time.Duration(n) * time.Minute), title: "Another"})
+		}
+	})
+	if got := rows(s.want(t, b, "/", 200)); len(got) != 5 || !strings.HasSuffix(got[0], "#58") {
+		t.Errorf("of ten, Bob sees %q", got)
 	}
 }
