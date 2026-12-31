@@ -126,7 +126,7 @@
       ansible.builtin.meta: flush_handlers
 
     - name: Get Giteon
-      ansible.builtin.git: { repo: "{{ giteon_repo }}", dest: /opt/giteon, version: "{{ giteon_version }}" }
+      ansible.builtin.git: { repo: "{{ giteon_repo }}", dest: /opt/giteon, version: "{{ giteon_version }}", umask: "0022" } # the containers read it
     - name: Create folders
       ansible.builtin.file: { path: "{{ item.path }}", state: directory, mode: "{{ item.mode }}" }
       loop:

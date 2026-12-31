@@ -2,7 +2,7 @@ SHELL := /bin/bash
 GITLEAKS ?= gitleaks
 SCRIPTS := $(wildcard infra/scripts/*.sh infra/config/postgres/*.sh protocol/ghic/*.sh)
 
-.PHONY: check fmt vet test worker scripts compose monitoring secrets audit lab-up lab-down lab-test ghic-lock
+.PHONY: check fmt vet test worker scripts compose monitoring secrets audit lab-up lab-down lab-test lab-load ghic-lock
 
 check: fmt vet test worker scripts compose monitoring secrets
 
@@ -14,6 +14,7 @@ vet:
 	go mod tidy -diff
 	go vet ./...
 	go vet -tags lab ./...
+	go vet -tags lab,load ./tests/lab
 
 test:
 	go test -race -count=1 ./...
@@ -50,7 +51,11 @@ lab-down:
 	infra/scripts/lab.sh down
 
 lab-test:
-	go test -tags lab -count=1 -timeout 30m -v ./tests/lab/
+	go test -tags lab -count=1 -timeout 45m -v ./tests/lab/
+
+# How fast the lab is under heavy load, about 20 minutes. Nothing else should run on the machine meanwhile.
+lab-load:
+	go test -tags lab,load -count=1 -timeout 60m -run '^TestLoad' -v ./tests/lab/
 
 ghic-lock:
 	protocol/ghic/lock.sh

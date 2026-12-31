@@ -114,36 +114,19 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		}
 		answer(w, 200, list)
 	})
-	in("GET pulls", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+	// There is also a list of pulls, for which Forgejo compares the branches of each. So Giteon must not ask for it.
+	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
 		if c.noPulls || c.empty() || blind(r, c) {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
-		pulls := c.pulls
-		if state := r.FormValue("state"); state != "all" {
-			pulls = slices.DeleteFunc(slices.Clone(pulls), func(p pull) bool { return p.state != state })
-		}
-		w.Header().Set("X-Total-Count", strconv.Itoa(len(pulls)))
 		if c.failPage != "" && r.FormValue("page") == c.failPage {
 			c.failed++
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(c.pulls)))
 			answer(w, 502, nil)
 			return
 		}
-		if r.FormValue("sort") != "recentupdate" {
-			answer(w, 422, nil)
-			return
-		}
-		sorted := slices.SortedStableFunc(slices.Values(pulls), func(a, b pull) int { return b.updated.Compare(a.updated) })
-		page, _ := strconv.Atoi(r.FormValue("page"))
-		limit, _ := strconv.Atoi(r.FormValue("limit"))
-		list := []any{}
-		for _, p := range sorted[min(len(sorted), (page-1)*limit):min(len(sorted), page*limit)] {
-			list = append(list, p.answer())
-		}
-		answer(w, 200, list)
-	})
-	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
-		if c.noPulls || r.FormValue("type") != "pulls" || r.FormValue("state") != "open" || r.FormValue("sort") != "recentupdate" {
+		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || r.FormValue("sort") != "recentupdate" {
 			answer(w, 422, nil)
 			return
 		}
@@ -164,7 +147,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		for _, p := range c.pulls {
-			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+			if !blind(r, c) && strconv.FormatInt(p.number, 10) == r.PathValue("number") {
 				answer(w, 200, p.answer())
 				return
 			}
@@ -284,6 +267,7 @@ func (s *server) follow(t *testing.T, c *http.Client, repository int64) {
 		t.Fatalf("follow = %d %s", res.StatusCode, body)
 	}
 	s.waitForState(t, c, repository, "following")
+	s.quiet(t) // a second look can follow at once, and would see only a part of what the test changes now
 }
 
 func (s *server) waitForState(t *testing.T, c *http.Client, repository int64, state string) string {
@@ -637,7 +621,7 @@ func TestPullRequestDeletedDuringALook(t *testing.T) {
 	var pages atomic.Int32
 	s.forge.set(func() {
 		s.forge.slow = func(path string) {
-			if strings.HasSuffix(path, "/pulls") && pages.Add(1) == 3 { // the second page of all
+			if strings.HasSuffix(path, "/issues") && pages.Add(1) == 3 { // the second page of all
 				s.forge.set(func() { s.forge.content[1].pulls = slices.Delete(s.forge.content[1].pulls, 59, 60) })
 			}
 		}
@@ -733,7 +717,7 @@ func TestSlowPullRequests(t *testing.T) {
 	defer close(release)
 	s.forge.set(func() {
 		s.forge.slow = func(path string) {
-			if strings.HasSuffix(path, "/pulls") {
+			if strings.HasSuffix(path, "/issues") {
 				select {
 				case <-release:
 				case <-time.After(5 * time.Second):
@@ -822,7 +806,7 @@ func TestPullRequestChangesBetweenTwoReads(t *testing.T) {
 	s.forge.set(func() {
 		s.forge.content[1].pulls = append(s.forge.content[1].pulls[1:], pull{number: 41, state: "open", updated: at.Add(time.Hour)})
 		s.forge.slow = func(path string) {
-			if strings.HasSuffix(path, "/pulls") && reads.Add(1) == 2 {
+			if strings.HasSuffix(path, "/issues") && reads.Add(1) == 2 {
 				s.forge.set(func() {
 					s.forge.content[1].pulls = s.forge.content[1].pulls[:39] // the new one is deleted
 					for n := range s.forge.content[1].pulls {
@@ -1027,7 +1011,7 @@ func TestPullRequestMovesDuringALook(t *testing.T) {
 	var pages atomic.Int32
 	s.forge.set(func() {
 		s.forge.slow = func(path string) {
-			if strings.HasSuffix(path, "/pulls") && pages.Add(1) == 2 {
+			if strings.HasSuffix(path, "/issues") && pages.Add(1) == 2 {
 				s.forge.set(func() {
 					s.forge.content[1].pulls[0].state, s.forge.content[1].pulls[0].updated = "closed", at.Add(100*time.Hour)
 				})

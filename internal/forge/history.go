@@ -113,48 +113,54 @@ func (c *Client) Branches(ctx context.Context, access string, r Repository, most
 
 // OpenPull is a pull request that waits for a decision.
 type OpenPull struct {
-	Number  int64  `json:"number"`
-	Title   string `json:"title"`
-	Draft   bool   `json:"draft"`
-	HTMLURL string `json:"html_url"`
-	User    User   `json:"user"`
-	Head    struct {
+	Number    int64     `json:"number"`
+	Title     string    `json:"title"`
+	Draft     bool      `json:"draft"`
+	HTMLURL   string    `json:"html_url"`
+	User      User      `json:"user"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Work      Work      `json:"-"` // only from OpenPull
+}
+
+// Work is what a pull request asks for. If somebody has deleted a branch, its Ref is empty in Head, and its ID in Base.
+type Work struct {
+	Head struct {
 		Ref        string `json:"ref"`
 		ID         string `json:"sha"`
 		Repository int64  `json:"repo_id"`
-	} `json:"head"` // a branch that is gone has no ID, here and in Base
+	} `json:"head"`
 	Base struct {
 		Ref string `json:"ref"`
 		ID  string `json:"sha"`
 	} `json:"base"`
-	UpdatedAt time.Time `json:"updated_at"`
-	Additions int       `json:"additions"`
-	Deletions int       `json:"deletions"`
+	Additions int `json:"additions"`
+	Deletions int `json:"deletions"`
 }
 
-// OpenPulls returns the ones that changed last, and how many of them are missing because the forge says too much about
-// them. It returns ErrNotFound to whoever may not see them, even if they may see the code. For each, the forge compares
-// two branches first, and one large change can take it seconds.
-func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, most int) (list []OpenPull, skipped int, err error) {
+// OpenPulls returns the ones that changed last, how many of them are missing because the forge says too much about them,
+// and how many there are. It returns ErrNotFound to whoever may not see them, even if they may see the code. The forge also
+// has a list with the branches. But it compares them for each pull request then, and one large change can take it seconds.
+func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, most int) (list []OpenPull, skipped, total int, err error) {
 	if !r.PullRequests {
-		return nil, 0, nil
+		return nil, 0, 0, nil
 	}
-	list, skipped, _, err = readPage[OpenPull](ctx, c, access, "repos/"+r.FullName+"/pulls", url.Values{"state": {"open"}, "sort": {"recentupdate"}}, 1, most, maxAnswer)
-	for _, one := range list {
-		if one.Number <= 0 {
-			return nil, 0, fmt.Errorf("%w: a pull request without a number", ErrUnavailable)
-		}
-	}
-	return list, skipped, err
-}
-
-// OpenPullTitles returns the same without the branches and the size of the change, so the forge has nothing to compare.
-func (c *Client) OpenPullTitles(ctx context.Context, access string, r Repository, most int) (list []OpenPull, skipped int, err error) {
-	some, skipped, _, err := c.waiting(ctx, access, "repos/"+r.FullName+"/issues", most)
+	some, skipped, total, err := c.waiting(ctx, access, "repos/"+r.FullName+"/issues", most)
 	for _, one := range some {
 		list = append(list, OpenPull{Number: one.Number, Title: one.Title, Draft: one.PullRequest.Draft, HTMLURL: one.HTMLURL, User: one.User, UpdatedAt: one.UpdatedAt})
 	}
-	return list, skipped, err
+	return list, skipped, total, err
+}
+
+// OpenPull returns what one of them asks for.
+func (c *Client) OpenPull(ctx context.Context, access string, r Repository, number int64) (w Work, err error) {
+	_, err = c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &w)
+	if err == nil && w.Base.Ref == "" {
+		err = fmt.Errorf("%w: a pull request into nothing", ErrUnavailable)
+	}
+	if strings.HasPrefix(w.Head.Ref, "refs/pull/") { // the forge's own name for it, because the branch is gone
+		w.Head.Ref = ""
+	}
+	return w, err
 }
 
 // Merged says whether everything on a branch, up to its last commit id, was merged by a pull request into base. After a

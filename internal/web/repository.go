@@ -20,18 +20,19 @@ import (
 
 // One page takes many questions to the forge, and others decide how long the answers take. So there are limits.
 const (
-	mostBranches, mostPulls = 50, 20 // that Giteon hears of, those that changed last
-	mostWork                = 10     // that it shows
-	commitsOfMain           = 40
-	commitsOfWork           = 20
-	latest                  = 8 // commits of the main line in the list
+	mostBranches  = 50 // that Giteon hears of, those that changed last
+	mostWork      = 10 // that it shows
+	commitsOfMain = 40
+	commitsOfWork = 20
+	latest        = 8 // commits of the main line in the list
 
 	atOnce                = 4 // questions for one page
 	pagesAtOnce, pagesOne = 16, 3
 )
 
 // LongestLook is for everything about one page after the first answers. What comes later is missing. What others can make
-// slow for the forge gets only a part of it, so that something is left for the rest. It is a variable for tests.
+// slow for the forge gets only a part of it, so that something is left for the rest. A page waits in line for as long at
+// most. It is a variable for tests.
 var LongestLook = 6 * time.Second
 
 type repositoryPage struct {
@@ -72,33 +73,45 @@ type work struct {
 	unsure     bool // it may be merged
 }
 
-// looks counts the pages about repositories that are in the making, for all people and for each.
+// looks counts the pages about repositories that are in the making, for all people and for each. A free place goes to whoever
+// has the fewest of them, and then to whoever came first. Otherwise, some would wait for so long that they get no page, only
+// because others were luckier or have opened many.
 type looks struct {
-	mu    sync.Mutex
-	all   int
-	of    map[int64]int
-	ended chan struct{} // closed when one of them ends
+	mu      sync.Mutex
+	all     int
+	of      map[int64]int
+	waiting []*look
 }
 
-func newLooks() *looks { return &looks{of: map[int64]int{}, ended: make(chan struct{})} }
+type look struct {
+	person int64
+	begins chan struct{} // closed when it does
+}
+
+func newLooks() *looks { return &looks{of: map[int64]int{}} }
 
 // begin waits for a place, until ctx ends.
 func (l *looks) begin(ctx context.Context, person int64) (end func(), ok bool) {
-	for {
-		l.mu.Lock()
-		if l.all < pagesAtOnce && l.of[person] < pagesOne {
-			l.all, l.of[person] = l.all+1, l.of[person]+1
-			l.mu.Unlock()
-			return func() { l.end(person) }, true
-		}
-		ended := l.ended
-		l.mu.Unlock()
-		select {
-		case <-ended:
-		case <-ctx.Done():
-			return nil, false
-		}
+	one := &look{person, make(chan struct{})}
+	l.mu.Lock()
+	l.waiting = append(l.waiting, one)
+	l.next()
+	l.mu.Unlock()
+	select {
+	case <-one.begins:
+		return func() { l.end(person) }, true
+	case <-ctx.Done():
 	}
+	l.mu.Lock()
+	i := slices.Index(l.waiting, one)
+	if i >= 0 {
+		l.waiting = slices.Delete(l.waiting, i, i+1)
+	}
+	l.mu.Unlock()
+	if i < 0 { // it came at the same moment
+		l.end(person)
+	}
+	return nil, false
 }
 
 func (l *looks) end(person int64) {
@@ -107,8 +120,26 @@ func (l *looks) end(person int64) {
 	if l.all, l.of[person] = l.all-1, l.of[person]-1; l.of[person] == 0 {
 		delete(l.of, person)
 	}
-	close(l.ended)
-	l.ended = make(chan struct{})
+	l.next()
+}
+
+// next lets all begin that can.
+func (l *looks) next() {
+	for l.all < pagesAtOnce && len(l.waiting) > 0 {
+		first := 0
+		for i, one := range l.waiting {
+			if l.of[one.person] < l.of[l.waiting[first].person] {
+				first = i
+			}
+		}
+		one := l.waiting[first]
+		if l.of[one.person] >= pagesOne {
+			return
+		}
+		l.waiting = slices.Delete(l.waiting, first, first+1)
+		l.all, l.of[one.person] = l.all+1, l.of[one.person]+1
+		close(one.begins)
+	}
 }
 
 var errBusy = errors.New("too many pages about repositories at once")
@@ -126,7 +157,7 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		c.Person = user.Login
-		wait, cancel := context.WithTimeout(ctx, LongestLook/3) // people open several pages at once
+		wait, cancel := context.WithTimeout(ctx, LongestLook) // people open several pages at once
 		defer cancel()
 		end, ok := s.looks.begin(wait, user.ID)
 		if !ok {
@@ -198,17 +229,22 @@ func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) e
 		pulls    []forge.OpenPull
 		main     []forge.Commit
 		all      int // branches
+		asked    int // pull requests
 		errs     [3]error
 	)
-	each(3, func(i int) {
-		switch i {
-		case 0:
-			main, p.Commits, errs[i] = s.forge.Commits(ctx, access, p.Repository, "refs/heads/"+p.DefaultBranch, "", commitsOfMain)
-		case 1:
-			branches, all, errs[i] = s.forge.Branches(ctx, access, p.Repository, mostBranches)
-		case 2:
-			pulls, p.Missing, errs[i] = s.pulls(ctx, access, p)
+	each(2, func(i int) {
+		if i > 0 {
+			pulls, p.Missing, asked, errs[2] = s.pulls(ctx, access, p)
+			return
 		}
+		quick, cancel := context.WithTimeout(ctx, LongestLook/3)
+		defer cancel()
+		branches, all, errs[1] = s.forge.Branches(quick, access, p.Repository, mostBranches)
+		tip := "refs/heads/" + p.DefaultBranch
+		if i := slices.IndexFunc(branches, func(b forge.Branch) bool { return b.Name == p.DefaultBranch }); i >= 0 {
+			tip = branches[i].Commit.ID // then Giteon may know the rest already
+		}
+		main, p.Commits, errs[0] = s.commits(ctx, access, p.Repository, tip, "", commitsOfMain)
 	})
 	if errors.Is(errs[2], forge.ErrNotFound) {
 		p.Blind, p.PullRequests, errs[2] = true, false, nil
@@ -218,7 +254,7 @@ func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) e
 			return err
 		}
 	}
-	p.More, p.NoBranches, p.NoPulls = all > len(branches), errs[1] != nil, errs[2] != nil
+	p.More, p.NoBranches, p.NoPulls = all > len(branches) || asked > len(pulls)+p.Missing, errs[1] != nil, errs[2] != nil
 
 	base := "refs/heads/" + p.DefaultBranch
 	if len(main) > 0 {
@@ -244,16 +280,21 @@ func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) e
 	return nil
 }
 
-// pulls reads the open pull requests. If one of them keeps the forge busy, the titles have to do.
-func (s *site) pulls(ctx context.Context, access string, p *repositoryPage) (list []forge.OpenPull, skipped int, err error) {
-	quick, cancel := context.WithTimeout(ctx, LongestLook/3)
+// pulls reads the open pull requests: first their titles, and then what each asks for. If one of them keeps the forge busy,
+// its title has to do.
+func (s *site) pulls(ctx context.Context, access string, p *repositoryPage) (list []forge.OpenPull, skipped, total int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, LongestLook/3)
 	defer cancel()
-	list, skipped, err = s.forge.OpenPulls(quick, access, p.Repository, mostPulls)
-	if !errors.Is(err, forge.ErrUnavailable) {
-		return list, skipped, err
-	}
-	p.TitlesOnly = true
-	return s.forge.OpenPullTitles(ctx, access, p.Repository, mostPulls)
+	list, skipped, total, err = s.forge.OpenPulls(ctx, access, p.Repository, mostWork)
+	unread := make([]bool, len(list))
+	each(len(list), func(i int) {
+		work, err := s.asked(ctx, access, p.Repository, list[i])
+		if list[i].Work = work; err != nil {
+			unread[i] = true
+		}
+	})
+	p.TitlesOnly = slices.Contains(unread, true)
+	return list, skipped, total, err
 }
 
 // drop leaves out the branches without anything new, and counts those that couldn't be read.
@@ -269,8 +310,9 @@ func (p *repositoryPage) drop(list []*work) []*work {
 // gather puts branches and pull requests together, in the order in which the page shows them. A pull request can come from
 // a branch here or in a copy.
 func gather(p *repositoryPage, branches []forge.Branch, pulls []forge.OpenPull, main string) (list []*work) {
-	from := map[string]*work{}
+	from, tips := map[string]*work{}, map[string]string{p.DefaultBranch: main}
 	for _, b := range branches {
+		tips[b.Name] = b.Commit.ID
 		if b.Name == p.DefaultBranch {
 			continue
 		}
@@ -280,13 +322,14 @@ func gather(p *repositoryPage, branches []forge.Branch, pulls []forge.OpenPull, 
 		list = append(list, one)
 	}
 	for _, pull := range pulls {
-		one := from[pull.Head.Ref]
-		if pull.Head.Repository != p.ID || one == nil || one.Pull != nil {
-			one = &work{Branch: pull.Head.Ref, Copy: pull.Head.Ref != "" && pull.Head.Repository != p.ID}
+		head, base := pull.Work.Head, pull.Work.Base
+		one := from[head.Ref]
+		if head.Repository != p.ID || one == nil || one.Pull != nil {
+			one = &work{Branch: head.Ref, Copy: head.Ref != "" && head.Repository != p.ID, head: head.ID}
 			list = append(list, one)
 		}
-		one.Pull, one.Into, one.head, one.base = &pull, pull.Base.Ref, pull.Head.ID, cmp.Or(pull.Base.ID, main)
-		one.Gone = pull.Base.ID == ""
+		// What the list of branches says is newer than what Giteon remembers of the pull request.
+		one.Pull, one.Into, one.base, one.Gone = &pull, base.Ref, cmp.Or(tips[base.Ref], base.ID, main), base.ID == ""
 	}
 	// The forge knows when a pull request changed. The date of a commit is what somebody wrote there, so it can't be what
 	// hides them. The branches stay as the forge sorts them, the last commit first.

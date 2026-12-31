@@ -18,6 +18,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -541,4 +542,135 @@ func TestRepositoryPage(t *testing.T) {
 	if _, _, page := a.visit(t, "GET", env.url(env.gitHost)+"/"+repo, nil); !strings.Contains(page, `href="`+env.url(env.giteonHost)+path+`"`) {
 		t.Error("the forge's page about the repository doesn't lead to Giteon's")
 	}
+
+	// Whoever deletes a branch also ends what it asks for. Giteon remembers pull requests, but not that they are open.
+	env.mustGit(t, alice, dir, "push", "-q", "origin", ":topic")
+	waitFor(t, "the end of the pull request", func() bool { return !strings.Contains(a.giteon(t, path, http.StatusOK), waits) })
+	if page := a.giteon(t, path, http.StatusOK); !strings.Contains(page, "side/quest") {
+		t.Error("control: the other branch is gone too")
+	}
+}
+
+// GIT-022: an organization can let somebody see the code without its pull requests.
+func TestCodeWithoutPullRequests(t *testing.T) {
+	alice, bob, carol := env.newUser(t, "alice"), env.newUser(t, "bob"), env.newUser(t, "carol")
+	alice.token = strings.TrimSpace(env.forgejo(t, "admin", "user", "generate-access-token", "--raw", "--username", alice.name, "--token-name", "organizations",
+		"--scopes", "write:organization,write:repository"))
+	org := "moon-" + randomHex(4)
+	env.api(t, alice, "POST", "/orgs", map[string]any{"username": org, "visibility": "private"}, http.StatusCreated, nil)
+	var made struct{ ID int64 }
+	env.api(t, alice, "POST", "/orgs/"+org+"/repos", map[string]any{"name": "tides", "private": true, "auto_init": true, "default_branch": "main"}, http.StatusCreated, &made)
+	repo := org + "/tides"
+	env.api(t, alice, "POST", "/repos/"+repo+"/contents/neap.txt", map[string]any{"content": "c2V2ZW4=", "message": "Add neap tides", "branch": "main", "new_branch": "topic"}, http.StatusCreated, nil)
+	waitFor(t, "a pull request", func() bool {
+		status, _ := env.do(t, alice, "POST", "/api/v1/repos/"+repo+"/pulls", map[string]any{"head": "topic", "base": "main", "title": "Seven days"})
+		return status == http.StatusCreated
+	})
+	for u, units := range map[*user]map[string]string{bob: {"repo.code": "read"}, carol: {"repo.code": "read", "repo.pulls": "read"}} {
+		var team struct{ ID int64 }
+		env.api(t, alice, "POST", "/orgs/"+org+"/teams", map[string]any{"name": "team-" + randomHex(4), "permission": "read", "units_map": units}, http.StatusCreated, &team)
+		env.api(t, alice, "PUT", fmt.Sprintf("/teams/%d/repos/%s", team.ID, repo), nil, http.StatusNoContent, nil)
+		env.api(t, alice, "PUT", fmt.Sprintf("/teams/%d/members/%s", team.ID, u.name), nil, http.StatusNoContent, nil)
+	}
+	path := fmt.Sprintf("/repositories/%d", made.ID)
+	// Carol goes first, so that Giteon remembers the pull request when Bob comes.
+	if page := env.giteonBrowser(t, carol).giteon(t, path, http.StatusOK); !strings.Contains(page, "Seven days") || !strings.Contains(page, "topic") {
+		t.Errorf("control: Carol may see the pull request: %s", page)
+	}
+	if page := env.giteonBrowser(t, bob).giteon(t, path, http.StatusOK); strings.Contains(page, "Seven days") || !strings.Contains(page, "topic") {
+		t.Errorf("Bob may see the branch, but not the pull request: %s", page)
+	}
+}
+
+// GIT-044: pushes that go straight to the forge don't wait for each other, and each needs memory. When there are too many,
+// some may fail. But if Linux ends the forge itself for lack of memory, everybody loses their work.
+func TestForgeOutlivesManyPushes(t *testing.T) {
+	const many = 100
+	alice := env.newUser(t, "alice")
+	env.allowSSH(t, alice)
+	repo, dir := env.newRepo(t, alice, "crowd")
+	inside := func(command string) string {
+		t.Helper()
+		out, err := env.docker(t, "exec", env.container("forgejo"), "sh", "-c", command)
+		if err != nil {
+			t.Fatalf("the forge isn't there any more: %s", out)
+		}
+		return strings.TrimSpace(out)
+	}
+
+	// Whoever has the higher number goes first. The pushes below come over SSH, and this one over HTTPS.
+	conn, err := tls.Dial("tcp", "127.0.0.1:"+env.httpsPort, &tls.Config{ServerName: env.gitHost, RootCAs: env.roots})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := fmt.Fprintf(conn, "POST /%s.git/git-receive-pack HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: 100\r\n\r\n0", repo, env.gitHost, alice.basicToken()); err != nil {
+		t.Fatal(err)
+	}
+	numbers := func(program string) []string {
+		return strings.Fields(inside(`for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null | grep -qE '` + program + `' && cat $p/oom_score_adj; done; true`))
+	}
+	waitFor(t, "Git", func() bool { return len(numbers("^[^ ]*git .*receive-pack")) > 0 })
+	for program, want := range map[string]string{"^[^ ]*git .*receive-pack": "1000", "^[^ ]*gitea .*web": "0"} {
+		if got := numbers(program); len(got) != 1 || got[0] != want {
+			t.Errorf("%s has %v, want %s", program, got, want)
+		}
+	}
+	_ = conn.Close()
+
+	began := func() string {
+		out, err := env.docker(t, "inspect", "--format", "{{.State.StartedAt}}", env.container("forgejo"))
+		return must(t, out, err)
+	}
+	ended := func() (n int) {
+		if _, err := fmt.Sscanf(inside("grep 'oom_kill ' /sys/fs/cgroup/memory.events"), "oom_kill %d", &n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	start, before, vars := began(), ended(), env.gitEnv(t, alice)
+	var (
+		wait    sync.WaitGroup
+		mu      sync.Mutex
+		arrived []string
+	)
+	for n := range many {
+		wait.Go(func() {
+			branch := "crowd-" + itoa(n)
+			if _, err := run(t, dir, vars, "git", "push", "-q", env.sshRemote(repo), "HEAD:refs/heads/"+branch); err == nil {
+				mu.Lock()
+				defer mu.Unlock()
+				arrived = append(arrived, branch)
+			}
+		})
+	}
+	wait.Wait()
+	after := ended()
+	if now := began(); now != start {
+		t.Fatalf("the forge has begun anew: %s, before %s", now, start)
+	}
+	if after == before {
+		t.Error("control: there was enough memory for all, so this shows nothing")
+	}
+	if len(arrived) == 0 {
+		t.Error("none has arrived")
+	}
+	there := env.mustGit(t, alice, dir, "ls-remote", "--heads", "origin")
+	for _, branch := range arrived {
+		if !strings.Contains(there, "refs/heads/"+branch+"\n") {
+			t.Errorf("%s was accepted, and isn't there", branch)
+		}
+	}
+	// A push can be ended when Git has the branch, and Forgejo doesn't know it yet.
+	var known []struct{ Name string }
+	for page := 1; ; page++ {
+		var more []struct{ Name string }
+		if env.api(t, alice, "GET", "/repos/"+repo+"/branches?limit=50&page="+itoa(page), nil, http.StatusOK, &more); len(more) == 0 {
+			break
+		}
+		known = append(known, more...)
+	}
+	t.Logf("%d of %d pushes were accepted, and %d processes ended. Git has %d branches, and Forgejo shows %d", len(arrived), many, after-before, strings.Count(there, "refs/heads/"), len(known))
+	env.commit(t, alice, dir, "after.txt", "after")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "HEAD:refs/heads/after")
 }

@@ -11,6 +11,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -162,6 +164,16 @@ func (f *fakeForge) repository(id, user int64) map[string]any {
 	}
 }
 
+// readerScopes are what lab.sh lets the token of Giteon's own account do. Forgejo refuses the rest.
+var readerScopes = sync.OnceValue(func() string {
+	script, err := os.ReadFile("../../infra/scripts/lib.sh")
+	found := regexp.MustCompile(`--token-name "reader-.*--scopes (\S+)\)`).FindSubmatch(script)
+	if err != nil || found == nil {
+		panic(fmt.Sprintf("lib.sh doesn't say what the reader's token may do: %v", err))
+	}
+	return string(found[1])
+})
+
 func (f *fakeForge) as(next func(http.ResponseWriter, *http.Request, int64)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		f.mu.Lock()
@@ -173,6 +185,10 @@ func (f *fakeForge) as(next func(http.ResponseWriter, *http.Request, int64)) htt
 		}
 		if user == f.locked {
 			answer(w, 403, map[string]any{"message": "secret detail"})
+			return
+		}
+		if user == reader && strings.Contains(r.URL.Path, "/issues") && !strings.Contains(readerScopes(), "read:issue") {
+			answer(w, 403, map[string]any{"message": "token does not have at least one of required scope(s): [read:issue]"})
 			return
 		}
 		if f.narrow[user] != nil && strings.Contains(r.URL.Path, "/repo") {

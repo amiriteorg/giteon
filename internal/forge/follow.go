@@ -67,24 +67,34 @@ func (c *Client) PullRequest(ctx context.Context, access string, r Repository, n
 
 // PullRequests returns those that changed at this time or later, how many it had to skip because the forge's answer about
 // them is too long, and how many there are in all. The last changed ones come first, so one that changes while we read
-// moves to a page that we have read already, and is missing.
+// moves to a page that we have read already, and is missing. The forge also has a list of pull requests only. But for
+// each that is open, it compares two branches then, and Giteon reads this after every push.
 func (c *Client) PullRequests(ctx context.Context, access string, r Repository, since time.Time) (all []PullRequest, skipped, total int, err error) {
 	const limit = 50
-	query := url.Values{"state": {"all"}, "sort": {"recentupdate"}}
+	type issue struct {
+		PullRequest
+		Of *struct {
+			Merged bool `json:"merged"`
+		} `json:"pull_request"`
+	}
+	query := url.Values{"type": {"pulls"}, "state": {"all"}, "sort": {"recentupdate"}}
 	for page := 1; ; page++ {
-		list, more, count, err := readPage[PullRequest](ctx, c, access, "repos/"+r.FullName+"/pulls", query, page, limit, MaxList)
+		list, more, count, err := readPage[issue](ctx, c, access, "repos/"+r.FullName+"/issues", query, page, limit, MaxList)
 		if err != nil {
 			return nil, 0, 0, err
 		}
 		skipped, total = skipped+more, count
 		for _, p := range list {
-			if err := p.check(); err != nil {
+			if p.Of == nil {
+				return nil, 0, 0, fmt.Errorf("%w: an issue among the pull requests", ErrUnavailable)
+			} else if err := p.check(); err != nil {
 				return nil, 0, 0, err
 			}
 			if p.UpdatedAt.Before(since) {
 				return all, skipped, total, nil
 			}
-			all = append(all, p)
+			p.Merged = p.Of.Merged
+			all = append(all, p.PullRequest)
 		}
 		if len(list)+more < limit {
 			return all, skipped, total, nil

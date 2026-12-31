@@ -65,6 +65,13 @@ services:
       - /var/lib/gitea/custom:uid=1000,gid=1000,mode=0700,size=1m
     environment:
       GITEA_APP_INI: /run/forgejo/app.ini
+      # Both decide who goes first when there is no memory left.
+      BASH_ENV: /usr/local/libexec/giteon/bashenv
+      FORGEJO__git__PATH: /usr/local/libexec/giteon/git
+      # Each push starts Forgejo's program three times for its hooks, and cleaning up memory was a third of that. This
+      # cleans up later. Close to the second limit it is thorough again.
+      GOGC: "400"
+      GOMEMLIMIT: ${FORGEJO_GO_MEMORY:?}
       FORGEJO____APP_NAME: Giteon
       FORGEJO__server__PROTOCOL: http
       FORGEJO__server__DOMAIN: ${GIT_HOST:?}
@@ -83,6 +90,9 @@ services:
       FORGEJO__database__USER: forgejo
       FORGEJO__database__PASSWD__FILE: /run/secrets/forgejo_db_password
       FORGEJO__database__SSL_MODE: disable
+      # Forgejo keeps only two connections otherwise. The others begin anew for each request, and signing in to the
+      # database costs both more than most questions. It never opens more than 30.
+      FORGEJO__database__MAX_IDLE_CONNS: "30"
       FORGEJO__security__INSTALL_LOCK: "true"
       FORGEJO__security__SECRET_KEY_URI: file:/run/secrets/forgejo_secret_key
       FORGEJO__security__INTERNAL_TOKEN_URI: file:/run/secrets/forgejo_internal_token
@@ -101,6 +111,9 @@ services:
       FORGEJO__openid__ENABLE_OPENID_SIGNIN: "false"
       FORGEJO__openid__ENABLE_OPENID_SIGNUP: "false"
       FORGEJO__repository__DEFAULT_PRIVATE: private
+      # Git tidies up a repository after a push once it has this many loose objects. A push by an agent leaves about three,
+      # and a branch in a file of its own. Git's own number is 6700, and until then everything gets slower.
+      FORGEJO__git_0X2E_config__gc_0X2E_auto: "1000"
       FORGEJO__session__COOKIE_SECURE: "true"
       FORGEJO__session__PROVIDER: db
       # Off until an isolated runner exists (GIT-030) and a federation lab exists (GIT-050).
@@ -122,6 +135,7 @@ services:
       - forgejo_oauth2_jwt_secret
     volumes:
       - forgejo-data:/var/lib/gitea
+      - ../config/forgejo/memory:/usr/local/libexec/giteon:ro
       - ../config/forgejo/public/assets/css:/var/lib/gitea/custom/public/assets/css:ro
       - ../config/forgejo/public/assets/img:/var/lib/gitea/custom/public/assets/img:ro
       - ../../assets/fonts:/var/lib/gitea/custom/public/assets/fonts:ro
@@ -131,7 +145,11 @@ services:
     networks: [data, edge]
     ports:
       - "${BIND_ADDRESS:?}:${GIT_SSH_PORT:?}:2222/tcp"
+    # Each push starts Git, and Forgejo again for the hooks. 40 at once needed 550 processes and threads, with 3 MB each. At
+    # this limit, Forgejo ends because it can't start a thread. So the memory has to run out before, see config/forgejo/memory.
+    pids_limit: 4096
     mem_limit: ${FORGEJO_MEMORY:?}
+    memswap_limit: ${FORGEJO_MEMORY:?} # otherwise Docker allows as much again, and the processes run out first
     stop_grace_period: 1m
     healthcheck:
       test: [CMD, wget, -q, -O, /dev/null, "http://127.0.0.1:3000/api/healthz"]

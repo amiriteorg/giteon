@@ -138,7 +138,11 @@ type user struct {
 
 // basicToken is how Git and Git LFS clients present a token: as the password for Basic auth.
 func (u *user) basicToken() string {
-	return "Basic " + base64.StdEncoding.EncodeToString([]byte(u.name+":"+u.token))
+	return basic(u.name, u.token)
+}
+
+func basic(name, password string) string {
+	return "Basic " + base64.StdEncoding.EncodeToString([]byte(name+":"+password))
 }
 
 func (l *lab) newUser(t *testing.T, prefix string) *user {

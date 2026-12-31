@@ -13,6 +13,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -79,24 +80,27 @@ func (a *answer) Close() error { return nil }
 func TestLargeAnswers(t *testing.T) {
 	one := false
 	try := func(size, people int, get func(c *Client) error) (failed []error, most int) {
-		all := &answers{size: size, one: one}
-		c := New(&url.URL{}, &url.URL{}, "", "", "")
-		c.http.Transport = all
-		errs := make(chan error, people)
-		var wg sync.WaitGroup
-		for range people {
-			wg.Go(func() {
-				if err := get(c); err != nil {
-					errs <- err
-				}
-			})
-		}
-		wg.Wait()
-		close(errs)
-		for err := range errs {
-			failed = append(failed, err)
-		}
-		return failed, all.most()
+		synctest.Test(t, func(*testing.T) { // they wait for a time that doesn't depend on how busy this machine is
+			all := &answers{size: size, one: one}
+			c := New(&url.URL{}, &url.URL{}, "", "", "")
+			c.http.Transport = all
+			errs := make(chan error, people)
+			var wg sync.WaitGroup
+			for range people {
+				wg.Go(func() {
+					if err := get(c); err != nil {
+						errs <- err
+					}
+				})
+			}
+			wg.Wait()
+			close(errs)
+			for err := range errs {
+				failed = append(failed, err)
+			}
+			most = all.most()
+		})
+		return failed, most
 	}
 	list := func(c *Client) error {
 		_, skipped, _, err := c.Repositories(context.Background(), "", ByID, 1, 50)
