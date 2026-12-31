@@ -2,6 +2,7 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha1"
 	"fmt"
 	"maps"
 	"net/http"
@@ -231,7 +232,7 @@ func TestRepositoryPage(t *testing.T) {
 			t.Errorf("the page lacks %s", part)
 		}
 	}
-	for _, part := range []string{"Merged long ago", "NaN", "only at what changed last", "missing here", "Everything is merged", "/owner/repo/issues"} {
+	for _, part := range []string{"Merged long ago", "NaN", "shows ten at most", "missing here", "Everything is merged", "/owner/repo/issues"} {
 		if strings.Contains(body, part) {
 			t.Errorf("the page has %q", part)
 		}
@@ -330,9 +331,9 @@ func TestOddThingsAreOnlyMissing(t *testing.T) {
 		"the branches":                      {[]string{"/branches"}, 1, "read the branches, so there may be more"},
 		"the pull requests":                 {[]string{"/pulls", "/issues"}, 2, "read the pull requests, so there may be more"},
 		"both":                              {[]string{"/branches", "/pulls", "/issues"}, 0, "read the branches and the pull requests, so there may be more"},
-		"the full list of pull requests":    {[]string{"/pulls"}, 3, "only their titles are here"},
-		"one that may have merged a branch": {[]string{"/pulls/main/good"}, 2, "One branch or pull request is missing here"},
-		"all commits, and the full list of pull requests": {[]string{"/pulls", "/repo-1/commits"}, 1, "only their titles are here"},
+		"the full list of pull requests":    {[]string{"/pulls"}, 3, "Their titles are here"},
+		"one that may have merged a branch": {[]string{"/pulls/main/good"}, 3, "Some of this may be merged already"},
+		"all commits, and the full list of pull requests": {[]string{"/pulls", "/repo-1/commits"}, 1, "Their titles are here"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			fill(func(content *content) {
@@ -341,7 +342,7 @@ func TestOddThingsAreOnlyMissing(t *testing.T) {
 				}
 			})
 			body := s.want(t, a, "/repositories/1", 200)
-			if len(rows(body)) != c.rows || !strings.Contains(body, c.has) || strings.Contains(body, "Everything is merged") || strings.Contains(body, "only at what changed last") {
+			if len(rows(body)) != c.rows || !strings.Contains(body, c.has) || strings.Contains(body, "Everything is merged") || strings.Contains(body, "shows ten at most") {
 				t.Errorf("without %s, %d rows, want %d: %s", name, len(rows(body)), c.rows, body)
 			}
 		})
@@ -359,6 +360,39 @@ func TestOddThingsAreOnlyMissing(t *testing.T) {
 			}
 		})
 	}
+	t.Run("titles only, and one that says too much", func(t *testing.T) {
+		fill(func(c *content) {
+			delete(c.refs, "refs/heads/odd")
+			delete(c.refs, "refs/heads/good")
+			c.pulls = append(c.pulls, pull{number: 2, state: "open", updated: time.Now(), title: "Too much", long: true})
+			c.pulls[0].draft = true
+			s.forge.refuse = func(call string) bool { return strings.HasSuffix(call, "/repo-1/pulls") }
+		})
+		body := s.want(t, a, "/repositories/1", 200)
+		if got := rows(body); len(got) != 1 || !strings.HasSuffix(got[0], "See draft #1") || !strings.Contains(body, "One branch or pull request is missing here") || !strings.Contains(body, "Their titles are here") {
+			t.Errorf("= %s", body)
+		}
+		s.forge.set(func() { s.forge.content[1].pulls = s.forge.content[1].pulls[1:] })
+		if body := s.want(t, a, "/repositories/1", 200); len(rows(body)) != 0 || strings.Contains(body, "Their titles are here") || strings.Contains(body, "Everything is merged") {
+			t.Errorf("without any title: %s", body)
+		}
+		s.forge.set(func() { s.forge.content[1].pulls = nil })
+		if body := s.want(t, a, "/repositories/1", 200); strings.Contains(body, "Their titles are here") || !strings.Contains(body, "Everything is merged") {
+			t.Errorf("without any pull request: %s", body)
+		}
+	})
+	t.Run("nobody may see the pull requests for a moment", func(t *testing.T) { // that is no answer to whether there are any
+		fill(func(*content) {
+			s.forge.refuse = nil
+			s.forge.forbid = func(call string) bool {
+				return strings.HasSuffix(call, "/repo-1/pulls") || strings.HasSuffix(call, "/repo-1/issues")
+			}
+		})
+		defer s.forge.set(func() { s.forge.forbid = nil })
+		if body := s.want(t, a, "/repositories/1", 200); !strings.Contains(body, "read the pull requests, so there may be more") || strings.Contains(body, "You can't see the pull requests") {
+			t.Errorf("= %s", body)
+		}
+	})
 	t.Run("nothing but one that says too much", func(t *testing.T) {
 		fill(func(c *content) {
 			delete(c.refs, "refs/heads/odd")
@@ -384,9 +418,9 @@ func TestOddThingsAreOnlyMissing(t *testing.T) {
 			})
 			got := rows(s.want(t, a, "/repositories/1", 200))
 			close(slow)
-			want := []string{"A question by carol Giteon couldn't read its commits Review #1", "A " + good, "B " + bad}
-			if path != "/pulls" {
-				want = []string{"A " + question, "B " + bad}
+			want := []string{"A question by carol Giteon couldn't read its commits Review #1", "A " + strings.Split(good, " Compare")[0], "B " + strings.Split(bad, " Compare")[0]}
+			if path != "/pulls" { // one of them can be in the list already then, and nobody should open another
+				want = []string{"A " + question, "B " + good, "C " + bad}
 			}
 			if !slices.Equal(got, want) {
 				t.Errorf("%q, want %q", got, want)
@@ -452,7 +486,7 @@ func TestWhatIsMerged(t *testing.T) {
 	for i := range 10 {
 		s.forge.push(1, fmt.Sprintf("refs/heads/more%d", i), last)
 	}
-	if body := s.want(t, a, "/repositories/1", 200); strings.Contains(body, "Everything is merged") || !strings.Contains(body, "only at what changed last") {
+	if body := s.want(t, a, "/repositories/1", 200); strings.Contains(body, "Everything is merged") || !strings.Contains(body, "shows ten at most") {
 		t.Errorf("one older branch than Giteon hears of: %s", body)
 	}
 
@@ -494,7 +528,7 @@ func TestWhatIsMerged(t *testing.T) {
 			}
 		})
 	}
-	const more = "only at what changed last"
+	const more = "shows ten at most"
 	if body := s.want(t, a, "/repositories/1", 200); len(rows(body)) != 10 || !strings.Contains(body, more) {
 		t.Errorf("twelve open branches: %s", body)
 	}
@@ -620,7 +654,7 @@ func TestPagesAtOnce(t *testing.T) {
 	hold, waiting := make(chan struct{}), make(chan struct{}, 100)
 	s.forge.set(func() {
 		s.forge.refuse = func(call string) bool {
-			if strings.HasSuffix(call, "repo-1/branches") {
+			if strings.HasSuffix(call, "repo-1/branches") || strings.HasSuffix(call, "repo-1/pulls") {
 				waiting <- struct{}{}
 				<-hold
 			}
@@ -631,7 +665,7 @@ func TestPagesAtOnce(t *testing.T) {
 	for range 3 {
 		pages.Go(func() { s.want(t, a, "/repositories/1", 200) })
 	}
-	for range 3 {
+	for range 2 * 3 { // nobody reads LongestLook any more until they go on
 		<-waiting
 	}
 	longest := web.LongestLook
@@ -816,10 +850,10 @@ func TestRepositoryPageWithManyBranches(t *testing.T) {
 	if len(got) != 10 || !strings.HasPrefix(got[0], "A Number 69 ") || !strings.HasPrefix(got[9], "J Number 60 ") {
 		t.Errorf("%d rows: %q", len(got), got)
 	}
-	if !strings.Contains(body, "only at what changed last") {
+	if !strings.Contains(body, "shows ten at most") {
 		t.Error("the page doesn't say that there is more")
 	}
-	if n := asked.Load(); n > 90 {
+	if n := asked.Load(); n > 40 {
 		t.Errorf("one page asked the forge %d times", n)
 	}
 
@@ -885,9 +919,57 @@ func TestWaitingForADecision(t *testing.T) {
 	s.forge.set(func() {
 		s.forge.content[1].pulls = append(s.forge.content[1].pulls, pull{number: 200, state: "open", updated: at.Add(time.Hour), title: "Noise"})
 	})
-	if body := s.want(t, b, "/", 200); len(rows(body)) != 0 || !strings.Contains(body, "There may be older ones") {
+	if body := s.want(t, b, "/", 200); len(rows(body)) != 0 || !strings.Contains(body, "There may be others") {
 		t.Errorf("with 50 others, Bob sees %s", body)
 	}
+
+	// The forge can say too much about one.
+	const others = "There may be others"
+	s.forge.set(func() {
+		s.forge.content[1].pulls = nil
+		s.forge.content[4].pulls = []pull{{number: 1, state: "open", updated: at, title: "Too much", long: true}}
+	})
+	if body := s.want(t, b, "/", 200); len(rows(body)) != 0 || !strings.Contains(body, others) {
+		t.Errorf("with one that says too much, Bob sees %s", body)
+	}
+	s.forge.set(func() { s.forge.content[4].pulls = nil })
+	if body := s.want(t, b, "/", 200); strings.Contains(body, "Waiting for a decision") {
+		t.Errorf("control: nothing waits any more: %s", body)
+	}
+
+	// Giteon reads 50 repositories. It can't tell whether Bob may write in the others.
+	s.forge.set(func() {
+		for id := range int64(60) {
+			s.forge.members[100+id] = []int64{bob}
+		}
+		s.forge.content[159] = &content{refs: map[string]string{}, pulls: []pull{{number: 1, state: "open", updated: at, title: "Far away"}}}
+	})
+	if body := s.want(t, b, "/", 200); len(rows(body)) != 0 || !strings.Contains(body, others) {
+		t.Errorf("one waits in a repository that Giteon hasn't read: %s", body)
+	}
+	members := s.forge.members
+	s.forge.set(func() { // nor if he may not write in any of the 50
+		s.forge.members = map[int64][]int64{}
+		for id := range int64(60) {
+			s.forge.members[100+id] = []int64{alice, bob}
+		}
+	})
+	if body := s.want(t, b, "/", 200); len(rows(body)) != 0 || !strings.Contains(body, others) {
+		t.Errorf("he may only read the 50 that Giteon has read: %s", body)
+	}
+	s.forge.set(func() {
+		s.forge.members = members
+		s.forge.content[120] = s.forge.content[159]
+		delete(s.forge.content, 159)
+	})
+	if body := s.want(t, b, "/", 200); len(rows(body)) != 1 || strings.Contains(body, "may be") {
+		t.Errorf("control: one waits in a repository that Giteon has read: %s", body)
+	}
+	s.forge.set(func() {
+		for id := range int64(60) {
+			delete(s.forge.members, 100+id)
+		}
+	})
 
 	// Whatever happens to this list, the rest of the page is there.
 	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
@@ -905,8 +987,183 @@ func TestWaitingForADecision(t *testing.T) {
 			}
 		})
 		start := time.Now()
-		if body := s.want(t, b, "/", 200); !strings.Contains(body, "read them in time") || !strings.Contains(body, "repo-4") || time.Since(start) > 5*time.Second {
+		if body := s.want(t, b, "/", 200); !strings.Contains(body, "read them. You can see them in the forge") || !strings.Contains(body, "repo-4") || time.Since(start) > 5*time.Second {
 			t.Errorf("%s, after %v: %s", name, time.Since(start), body)
 		}
+	}
+
+	// Unless the forge doesn't know this person any more.
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, "/issues/search") {
+				s.forge.set(func() { clear(s.forge.access) })
+			}
+			return false
+		}
+	})
+	if body := s.want(t, b, "/", 200); strings.Contains(body, "repo-4") || strings.Contains(body, "read them. You") {
+		t.Errorf("a sign-in that ended: %s", body)
+	}
+}
+
+// oid turns the short names of commits in a list for history into ids as Git has them.
+func oid(name string) string { return fmt.Sprintf("%x", sha1.Sum([]byte(name))) }
+
+func withIDs(refs map[string]string, commits []string) (map[string]string, []string) {
+	named, list := map[string]string{}, []string{}
+	for ref, id := range refs {
+		named[ref] = oid(id)
+	}
+	for _, one := range commits {
+		words := strings.SplitN(one, " ", 3)
+		if words[1] != "-" {
+			words[1] = oid(words[1])
+		}
+		list = append(list, oid(words[0])+" "+words[1]+" "+words[2])
+	}
+	return named, list
+}
+
+// Giteon remembers what the forge has said about commits, because that doesn't change. Everything else it asks again.
+func TestWhatGiteonRemembers(t *testing.T) {
+	s := newServer(t)
+	a, b := s.signIn(t, alice), s.signIn(t, bob)
+	refs, commits := map[string]string{"main": "m2"}, []string{"m1 - Begin", "m2 m1 Go on"}
+	for i := range 10 {
+		refs[fmt.Sprintf("b%d", i)] = fmt.Sprintf("c%d", i)
+		commits = append(commits, fmt.Sprintf("c%d m1 Number %d", i, i))
+	}
+	refs, commits = withIDs(refs, commits)
+	s.history(1, refs, commits...)
+	var mu sync.Mutex
+	asked := map[string]int{}
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			mu.Lock()
+			defer mu.Unlock()
+			asked[call[strings.LastIndex(call, "/")+1:]]++
+			return false
+		}
+	})
+	look := func(c *http.Client, path string) (body string, commits, merges int) {
+		t.Helper()
+		mu.Lock()
+		clear(asked)
+		mu.Unlock()
+		body = s.want(t, c, path, 200)
+		mu.Lock()
+		defer mu.Unlock()
+		for name, n := range asked {
+			if name == "commits" {
+				commits = n
+			} else if strings.HasPrefix(name, "b") && name != "branches" {
+				merges += n
+			}
+		}
+		return body, commits, merges
+	}
+	first, n, merges := look(a, "/repositories/1")
+	if len(rows(first)) != 10 || n != 1+2*10 || merges != 10 {
+		t.Fatalf("control: the first page asks %d times for commits and %d times for merges: %q", n, merges, rows(first))
+	}
+	again, n, merges := look(a, "/repositories/1")
+	if again != first || n != 1 || merges != 0 {
+		t.Errorf("the same page again asks %d times for commits and %d times for merges, and is the same: %t", n, merges, again == first)
+	}
+
+	// The memory is for all people, so it must not say anything to those who may not see the repository.
+	if body := s.want(t, b, "/repositories/1", 404); strings.Contains(body, "Number") {
+		t.Errorf("Bob may not see it: %s", body)
+	}
+	s.forge.set(func() { s.forge.members[1] = []int64{alice, bob} })
+	if body, n, _ := look(b, "/repositories/1"); len(rows(body)) != 10 || n != 1 {
+		t.Errorf("control: Bob may see it now, and Giteon asks %d times for commits: %q", n, rows(body))
+	}
+	s.forge.set(func() { s.forge.members[1] = []int64{alice} })
+	s.want(t, b, "/repositories/1", 404)
+
+	// Something new is there at once.
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.commits[oid("d1")] = commit{parents: []string{oid("c3")}, message: "One more", author: "carol", at: time.Now()}
+		c.refs["refs/heads/b3"] = oid("d1")
+	})
+	body, n, _ := look(a, "/repositories/1")
+	if got := rows(body); !strings.HasPrefix(got[0], "A One more b3 , last commit by “carol” 2 commits 1 commit behind main") || n != 3 {
+		t.Errorf("after a push, Giteon asks %d times for commits: %q", n, got)
+	}
+
+	// The forge says a moment after a merge that it was one. Until then, Giteon must not get used to the first answer.
+	merge := func(number int64, branch, id string) {
+		s.forge.set(func() {
+			c := s.forge.content[1]
+			c.pulls = append(c.pulls, pull{number: number, state: "closed", merged: true, from: branch, source: 1})
+			c.refs[fmt.Sprintf("refs/pull/%d/head", number)] = id
+		})
+	}
+	merge(1, "b3", oid("d1"))
+	if body, _, _ := look(a, "/repositories/1"); !strings.Contains(body, "One more") {
+		t.Error("control: Giteon asks again after a while only")
+	}
+	defer func(d time.Duration) { web.MergeAgain = d }(web.MergeAgain)
+	web.MergeAgain = 0
+	merge(2, "b4", oid("c4")) // of this, Giteon hears because of the new commit on the main line
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.commits[oid("m3")] = commit{parents: []string{oid("m2")}, message: "Both", at: time.Now()}
+		c.refs["refs/heads/main"] = oid("m3")
+	})
+	body, _, merges = look(a, "/repositories/1")
+	if got := rows(body); len(got) != 8 || strings.Contains(strings.Join(got, "\n"), "One more") || merges != 10 {
+		t.Errorf("after two merges, Giteon asks %d times for merges: %q", merges, got)
+	}
+	if _, _, merges = look(a, "/repositories/1"); merges != 8 { // what is merged stays so
+		t.Errorf("and then %d times", merges)
+	}
+	s.forge.set(func() { // but not what somebody adds to it
+		c := s.forge.content[1]
+		c.commits[oid("e1")] = commit{parents: []string{oid("c4")}, message: "Not merged", author: "carol", at: time.Now()}
+		c.refs["refs/heads/b4"] = oid("e1")
+		copied := *c // and in a copy of the repository, nobody has merged anything
+		copied.pulls = nil
+		s.forge.content[3], s.forge.members[3] = &copied, []int64{alice}
+	})
+	if got := rows(s.want(t, a, "/repositories/1", 200)); len(got) != 9 || !strings.HasPrefix(got[0], "A Not merged") {
+		t.Errorf("somebody goes on after the merge: %q", got)
+	}
+	if got := rows(s.want(t, a, "/repositories/3", 200)); len(got) != 10 {
+		t.Errorf("in a copy: %q", got)
+	}
+}
+
+// Four branches fill all places in which Giteon asks. If the forge is slow with them, the others are still there.
+func TestSlowBranchesDontHideOthers(t *testing.T) {
+	s := newServer(t)
+	a := s.signIn(t, alice)
+	refs, commits := map[string]string{"main": "m1"}, []string{"m1 - Begin"}
+	for i := range 9 {
+		refs[fmt.Sprintf("b%d", i)] = fmt.Sprintf("c%d", i)
+		commits = append(commits, fmt.Sprintf("c%d m1 Number %d", i, i))
+	}
+	s.history(1, refs, commits...)
+	const note = "Some of this may be merged already"
+	if body := s.want(t, a, "/repositories/1", 200); len(rows(body)) != 9 || strings.Contains(body, note) {
+		t.Errorf("control: %s", body)
+	}
+	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
+	web.LongestLook = 3 * time.Second
+	slow := make(chan struct{})
+	defer close(slow)
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if n, found := strings.CutPrefix(call, "GET /api/v1/repos/owner/repo-1/pulls/main/b"); found && n >= "5" {
+				<-slow
+			}
+			return false
+		}
+	})
+	body := s.want(t, a, "/repositories/1", 200)
+	if got := rows(body); len(got) != 9 || !strings.HasPrefix(got[8], "I Number 0 ") || !strings.Contains(body, note) || strings.Contains(body, "missing here") {
+		t.Errorf("with four slow ones: %q", got)
 	}
 }

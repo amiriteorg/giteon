@@ -43,6 +43,7 @@ type repositoryPage struct {
 	Blind       bool            // the person may not see the pull requests
 	NoBranches  bool            // the list of them couldn't be read
 	NoPulls     bool            // the same for pull requests
+	Unsure      bool            // some of the work may be merged
 	TitlesOnly  bool            // of the pull requests, because the forge took too long
 	Wide, Small tracks.Picture
 	Latest      []forge.Commit // of the main line, if it could be read
@@ -64,11 +65,11 @@ type work struct {
 	Commits int
 	Behind  int  // so many commits of Into are missing in it
 	Counted bool // both could be read
-	At      time.Time
 
 	head, base string
 	list       []forge.Commit
 	missing    bool
+	unsure     bool // it may be merged
 }
 
 // looks counts the pages about repositories that are in the making, for all people and for each.
@@ -223,35 +224,22 @@ func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) e
 	if len(main) > 0 {
 		base = main[0].ID
 	}
-	list := gather(p, branches, pulls, base)
-	each(len(list), func(i int) {
-		if one := list[i]; one.Pull == nil {
-			s.count(ctx, access, p, one)
+	// Only the forge knows which branches are merged. So Giteon asks about the first ones, and about others only as long as
+	// that isn't enough to show.
+	for list := gather(p, branches, pulls, base); len(list) > 0; {
+		if len(p.Work) >= mostWork {
+			p.More = true
+			break
 		}
-	})
-	list = p.drop(list)
-	slices.SortStableFunc(list, func(a, b *work) int {
-		// The forge knows when a pull request changed. The date of a commit is what somebody wrote there, so it can't
-		// be what hides them.
-		if a.Pull != nil && b.Pull == nil {
-			return -1
-		} else if a.Pull == nil && b.Pull != nil {
-			return 1
-		}
-		return b.At.Compare(a.At)
-	})
-	for tries := 0; tries < 2 && len(list) > 0 && len(p.Work) < mostWork; tries++ {
-		some := list[:min(len(list), mostWork)]
+		some := list[:min(len(list), max(atOnce, mostWork-len(p.Work)))]
 		list = list[len(some):]
-		quick, cancel := context.WithTimeout(ctx, LongestLook/6)
-		each(len(some), func(i int) { s.squashed(quick, access, p, some[i]) })
-		cancel()
+		each(len(some), func(i int) { s.read(ctx, access, p, some[i]) })
 		p.Work = append(p.Work, p.drop(some)...)
 	}
-	if p.More = p.More || len(list) > 0 || len(p.Work) > mostWork; len(p.Work) > mostWork {
-		p.Work = p.Work[:mostWork]
+	if len(p.Work) > mostWork {
+		p.More, p.Work = true, p.Work[:mostWork]
 	}
-	each(len(p.Work), func(i int) { s.readCommits(ctx, access, p, p.Work[i]) })
+	p.Unsure = slices.ContainsFunc(p.Work, func(one *work) bool { return one.unsure })
 	p.describe(main)
 	return nil
 }
@@ -278,14 +266,15 @@ func (p *repositoryPage) drop(list []*work) []*work {
 	})
 }
 
-// gather puts branches and pull requests together. A pull request can come from a branch here or in a copy.
+// gather puts branches and pull requests together, in the order in which the page shows them. A pull request can come from
+// a branch here or in a copy.
 func gather(p *repositoryPage, branches []forge.Branch, pulls []forge.OpenPull, main string) (list []*work) {
 	from := map[string]*work{}
 	for _, b := range branches {
 		if b.Name == p.DefaultBranch {
 			continue
 		}
-		one := &work{Branch: b.Name, Into: p.DefaultBranch, At: b.Commit.Date, head: b.Commit.ID, base: main}
+		one := &work{Branch: b.Name, Into: p.DefaultBranch, head: b.Commit.ID, base: main}
 		one.Compare = p.HTMLURL + "/compare/" + escaped(p.DefaultBranch) + "..." + escaped(b.Name)
 		from[b.Name] = one
 		list = append(list, one)
@@ -296,50 +285,53 @@ func gather(p *repositoryPage, branches []forge.Branch, pulls []forge.OpenPull, 
 			one = &work{Branch: pull.Head.Ref, Copy: pull.Head.Ref != "" && pull.Head.Repository != p.ID}
 			list = append(list, one)
 		}
-		one.Pull, one.At, one.Into, one.head, one.base = &pull, pull.UpdatedAt, pull.Base.Ref, pull.Head.ID, cmp.Or(pull.Base.ID, main)
+		one.Pull, one.Into, one.head, one.base = &pull, pull.Base.Ref, pull.Head.ID, cmp.Or(pull.Base.ID, main)
 		one.Gone = pull.Base.ID == ""
 	}
+	// The forge knows when a pull request changed. The date of a commit is what somebody wrote there, so it can't be what
+	// hides them. The branches stay as the forge sorts them, the last commit first.
+	slices.SortStableFunc(list, func(a, b *work) int {
+		switch {
+		case a.Pull != nil && b.Pull != nil:
+			return b.Pull.UpdatedAt.Compare(a.Pull.UpdatedAt)
+		case a.Pull != nil:
+			return -1
+		case b.Pull != nil:
+			return 1
+		}
+		return 0
+	})
 	return list
 }
 
-// count finds out how many commits a branch has that aren't merged.
-func (s *site) count(ctx context.Context, access string, p *repositoryPage, one *work) {
-	last, n, err := s.forge.Commits(ctx, access, p.Repository, one.head, one.base, 1)
-	if err != nil && !errors.Is(err, forge.ErrTooLarge) {
-		// If the main line is there, somebody has just deleted this branch.
-		one.missing = !errors.Is(err, forge.ErrNotFound) || p.Commits == 0
-		return
-	}
-	if one.Commits = n; len(last) > 0 {
-		one.At = last[0].Content.Committer.Date // the forge says when the author began, which can be long ago
-	}
-}
-
-// squashed finds out whether a pull request has merged a branch as one commit, or as copies of its commits.
-func (s *site) squashed(ctx context.Context, access string, p *repositoryPage, one *work) {
-	if one.Pull != nil || p.Blind {
-		return
-	}
-	if merged, err := s.forge.Merged(ctx, access, p.Repository, p.DefaultBranch, one.Branch, one.head); err != nil {
-		one.missing = true
-	} else if merged {
-		one.Commits = 0
-	}
-}
-
-func (s *site) readCommits(ctx context.Context, access string, p *repositoryPage, one *work) {
+// read finds out what a branch or a pull request has that isn't merged.
+func (s *site) read(ctx context.Context, access string, p *repositoryPage, one *work) {
 	if one.head == "" { // the branch of a pull request that is gone
 		return
 	}
-	list, n, err := s.forge.Commits(ctx, access, p.Repository, one.head, one.base, commitsOfWork)
+	list, n, err := s.commits(ctx, access, p.Repository, one.head, one.base, commitsOfWork)
 	if err != nil && !errors.Is(err, forge.ErrTooLarge) {
+		// If the main line is there, somebody has just deleted this branch.
+		one.missing = one.Pull == nil && (!errors.Is(err, forge.ErrNotFound) || p.Commits == 0)
 		return
 	}
-	if one.list, one.Commits = list, n; one.Gone {
+	one.list, one.Commits = list, n
+	if one.Pull == nil && n > 0 && p.PullRequests { // the commits don't show a squash or a rebase
+		quick, cancel := context.WithTimeout(ctx, LongestLook/6)
+		merged, err := s.merged(quick, access, p, one)
+		cancel()
+		if one.unsure = err != nil; merged {
+			one.Commits = 0
+		}
+	}
+	if one.Pull == nil && one.Commits == 0 {
+		return
+	}
+	if one.Gone {
 		one.Counted = true
 		return
 	}
-	_, one.Behind, err = s.forge.Commits(ctx, access, p.Repository, one.base, one.head, 1)
+	_, one.Behind, err = s.commits(ctx, access, p.Repository, one.base, one.head, 1)
 	one.Counted = err == nil || errors.Is(err, forge.ErrTooLarge)
 }
 
@@ -421,6 +413,11 @@ func (p *repositoryPage) describe(main []forge.Commit) {
 // Nothing says that Giteon has seen everything, and nothing is open.
 func (p *repositoryPage) Nothing() bool {
 	return len(p.Work) == 0 && !p.More && !p.Blind && !p.NoBranches && !p.NoPulls && p.Missing == 0 && len(p.Latest) > 0
+}
+
+// Titles says that only the titles of some pull requests are here.
+func (p *repositoryPage) Titles() bool {
+	return p.TitlesOnly && slices.ContainsFunc(p.Work, func(w *work) bool { return w.Pull != nil })
 }
 
 // Lettered says that some of the work is in the picture.

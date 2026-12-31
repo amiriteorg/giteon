@@ -18,11 +18,11 @@
     </ul>
     {{- end}}
     {{- if .NoWaiting}}
-    <p class="note">Giteon couldn't read them in time. You can see them in the forge.</p>
+    <p class="note">Giteon couldn't read them. You can see them in the forge.</p>
     {{- else if and .MoreWaiting .Waiting}}
     <p class="note">These changed last. There may be more.</p>
     {{- else if .MoreWaiting}}
-    <p class="note">Giteon found none among the last changes in everything that you can see. There may be older ones.</p>
+    <p class="note">Giteon found none among the last changes in everything that you can see. There may be others.</p>
     {{- end}}
   </section>
   {{- end}}

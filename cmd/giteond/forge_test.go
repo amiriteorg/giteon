@@ -34,6 +34,7 @@ type fakeForge struct {
 	main      map[int64]string       // default branches, if not main
 	archived  int64                  // nobody can change this repository
 	refuse    func(call string) bool // called before each answer to anybody, with "GET /api/v1/user"
+	forbid    func(call string) bool // the same, for the answer that somebody may not do this
 	long      int64                  // the answer about this repository is too long
 	texts     map[int64]string       // something about a repository that Giteon doesn't need
 	consent   map[int64]*consent
@@ -105,8 +106,12 @@ func newForge(t *testing.T) *fakeForge {
 			}
 		}
 		f.mu.Lock()
-		refuse := f.refuse
+		refuse, forbid := f.refuse, f.forbid
 		f.mu.Unlock()
+		if forbid != nil && forbid(r.Method+" "+r.URL.Path) {
+			answer(w, 403, map[string]any{"message": "secret detail"})
+			return
+		}
 		if refuse != nil && refuse(r.Method+" "+r.URL.Path) {
 			answer(w, 502, nil)
 			return

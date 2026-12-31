@@ -47,7 +47,7 @@
         <p class="about">{{with .Branch}}<code>{{.}}</code>{{end}}{{if .Copy}} in a copy{{end}}{{if .Agent}}, by the agent {{.Agent}}{{else if .Pull}}{{if .Branch}}, {{end}}by {{.Pull.User.Login}}{{else if .Author}}, last commit by “{{.Author}}”{{end}}</p>
         <p class="facts">{{if .Counted}}{{.Commits}} commit{{if ne .Commits 1}}s{{end}}{{end}}{{with .Pull}}{{if or .Additions .Deletions}} <span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}{{end}}
           <span class="behind">{{if not .Counted}}Giteon couldn't read its commits{{else if .Gone}}{{.Into}} is gone{{else if .Behind}}{{.Behind}} commit{{if ne .Behind 1}}s{{end}} behind {{.Into}}{{else}}Up to date with {{.Into}}{{end}}</span></p>
-        <p class="when">{{if .Pull}}<a class="button plain" href="{{.Pull.HTMLURL}}">{{if .Pull.Draft}}See draft{{else}}Review{{end}} #{{.Pull.Number}}</a>{{else if and $.PullRequests (not $.Archived)}}<a class="button plain" href="{{.Compare}}">Compare<span class="hidden"> {{.Branch}} and open a pull request</span></a>{{end}}</p>
+        <p class="when">{{if .Pull}}<a class="button plain" href="{{.Pull.HTMLURL}}">{{if .Pull.Draft}}See draft{{else}}Review{{end}} #{{.Pull.Number}}</a>{{else if and $.PullRequests (not $.Archived) (not $.TitlesOnly)}}<a class="button plain" href="{{.Compare}}">Compare<span class="hidden"> {{.Branch}} and open a pull request</span></a>{{end}}</p>
       </li>
       {{- end}}
     </ul>
@@ -61,14 +61,17 @@
     {{- if .Blind}}
     <p class="note">You can't see the pull requests of this repository. There may be more, and some of this may be merged already.</p>
     {{- end}}
-    {{- if .TitlesOnly}}{{if not .NoPulls}}
-    <p class="note">The forge took too long with the pull requests, so only their titles are here.</p>
-    {{- end}}{{end}}
+    {{- if .Titles}}
+    <p class="note">Giteon couldn't read everything about the pull requests. Their titles are here, and their branches may stand below them once more.</p>
+    {{- end}}
+    {{- if .Unsure}}
+    <p class="note">Some of this may be merged already. Giteon couldn't find out.</p>
+    {{- end}}
     {{- if or .NoBranches .NoPulls}}
     <p class="note">Giteon couldn't read the {{if .NoBranches}}branches{{if .NoPulls}} and the {{end}}{{end}}{{if .NoPulls}}pull requests{{end}}, so there may be more.</p>
     {{- end}}
     {{- if or .More .Missing .NoBranches .NoPulls .TitlesOnly}}
-    <p class="note">{{if .More}}Giteon looks only at what changed last. {{end}}See all <a href="{{.HTMLURL}}/branches">branches</a>{{if .PullRequests}} and <a href="{{.HTMLURL}}/pulls">pull requests</a>{{end}}</p>
+    <p class="note">{{if .More}}Giteon shows ten at most, pull requests first. {{end}}See all <a href="{{.HTMLURL}}/branches">branches</a>{{if .PullRequests}} and <a href="{{.HTMLURL}}/pulls">pull requests</a>{{end}}</p>
     {{- end}}
   </section>
   {{- end}}

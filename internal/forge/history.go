@@ -100,8 +100,7 @@ func (c *Client) Commits(ctx context.Context, access string, r Repository, from,
 type Branch struct {
 	Name   string `json:"name"`
 	Commit struct {
-		ID   string    `json:"id"`
-		Date time.Time `json:"timestamp"`
+		ID string `json:"id"`
 	} `json:"commit"`
 }
 

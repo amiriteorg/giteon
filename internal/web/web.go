@@ -71,11 +71,12 @@ type site struct {
 	publicURL string
 	log       *slog.Logger
 	looks     *looks
+	known     *known
 }
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{auth: service, forge: client, agents: working, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks()}
+	s := &site{auth: service, forge: client, agents: working, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(), known: newKnown()}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +105,7 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		for _, r := range c.Repositories {
 			writes[r.ID] = r.Permissions.Push && !r.Archived
 		}
-		if c.Waiting, c.MoreWaiting, err = s.waiting(ctx, access, writes); errors.Is(err, forge.ErrUnavailable) {
+		if c.Waiting, c.MoreWaiting, err = s.waiting(ctx, access, writes, c.More || c.Skipped > 0); errors.Is(err, forge.ErrUnavailable) {
 			c.NoWaiting = true // the rest of the page doesn't need it
 		} else if err != nil {
 			return err
@@ -129,9 +130,10 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 }
 
 // waiting returns the pull requests that this person may decide about, the last changed first. The forge also tells about
-// public repositories of others, so only those count in which the person may write. More says that there may be others.
-func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool) (list []forge.Waiting, more bool, err error) {
-	if !slices.Contains(slices.Collect(maps.Values(writes)), true) {
+// public repositories of others, so only those count in which the person may write. If they have others than those in
+// writes, Giteon doesn't know that about some. More says that there may be other pull requests.
+func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool, others bool) (list []forge.Waiting, more bool, err error) {
+	if !others && !slices.Contains(slices.Collect(maps.Values(writes)), true) {
 		return nil, false, nil
 	}
 	const looked, shown = 50, 5
@@ -140,7 +142,11 @@ func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool
 	if list, more, err = s.forge.Waiting(ctx, access, looked); err != nil {
 		return nil, false, err
 	}
-	list = slices.DeleteFunc(list, func(w forge.Waiting) bool { return !writes[w.Repository.ID] || w.PullRequest.Draft })
+	list = slices.DeleteFunc(list, func(w forge.Waiting) bool {
+		_, known := writes[w.Repository.ID]
+		more = more || others && !known
+		return !writes[w.Repository.ID] || w.PullRequest.Draft
+	})
 	return list[:min(len(list), shown)], more || len(list) > shown, nil
 }
 
