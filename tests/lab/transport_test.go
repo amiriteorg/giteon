@@ -169,6 +169,53 @@ func TestLimitPerClient(t *testing.T) {
 	waitFor(t, "the end of the limit", func() bool { return status() == "200" })
 }
 
+// GIT-044: somebody's agents wait in line at one address, up to the limit of the edge, and the pages still open there.
+func TestAgentsLeaveRoomForPages(t *testing.T) {
+	alice := env.newUser(t, "alice")
+	repo, _ := env.newRepo(t, alice, "tides")
+	var made struct{ ID int64 }
+	env.api(t, alice, "GET", "/repos/"+repo, nil, http.StatusOK, &made)
+	b := env.giteonBrowser(t, alice)
+	a := env.newAgent(t, b, made.ID, repo, alice)
+	transfers := strings.TrimPrefix(a.address, env.url(env.giteonHost))
+	// Without a lease, Giteon refuses at once. So the answer shows whether a request gets there.
+	status := func() int {
+		t.Helper()
+		res, err := env.client().Get(a.address + "/info/refs?service=git-upload-pack")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = res.Body.Close()
+		return res.StatusCode
+	}
+	begin := func() {
+		t.Helper()
+		conn, err := tls.Dial("tcp", "127.0.0.1:"+env.httpsPort, &tls.Config{ServerName: env.giteonHost, RootCAs: env.roots})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = conn.Close() })
+		if _, err := fmt.Fprintf(conn, "POST %s/git-upload-pack HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: application/x-git-upload-pack-request\r\nContent-Length: 100\r\n\r\n0", transfers, env.giteonHost, basic("agent", a.lease)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for range 149 {
+		begin()
+	}
+	time.Sleep(2 * time.Second)
+	if got := status(); got != http.StatusUnauthorized {
+		t.Fatalf("control: with 149 transfers open, another one gets %d", got)
+	}
+	begin()
+	waitFor(t, "the limit", func() bool { return status() == http.StatusTooManyRequests })
+	if page := b.giteon(t, "/", http.StatusOK); !strings.Contains(page, alice.name) {
+		t.Errorf("the first page is not Alice's: %s", page)
+	}
+	if got := status(); got != http.StatusTooManyRequests {
+		t.Errorf("control: meanwhile, a transfer gets %d", got)
+	}
+}
+
 // GIT-011: a resumed QUIC session must not carry early data, because early data can be replayed. The
 // control server accepts early data, which shows that this client would notice.
 func TestNoEarlyData(t *testing.T) {

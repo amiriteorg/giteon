@@ -417,3 +417,22 @@ func TestAgents(t *testing.T) {
 		}
 	}
 }
+
+// worked is an agent with everything it needs.
+type worked struct {
+	name, key, lease string
+	repository       int64
+	full, address    string // of the repository
+	owner            *user
+}
+
+// newAgent makes one that may work in a repository, with a lease that has begun.
+func (l *lab) newAgent(t *testing.T, b *browser, repository int64, full string, owner *user) worked {
+	t.Helper()
+	name := "agent-" + randomHex(4)
+	agent := b.ask(t, "", "POST", "/agents", map[string]string{"name": name}, http.StatusCreated, apitest.Key)
+	key := agent["key"].(string)
+	b.ask(t, "", "PUT", fmt.Sprintf("/repos/%d/agents/%s", repository, agent["agent"].(map[string]any)["id"]), map[string]any{"until": time.Now().Add(6 * time.Hour)}, http.StatusOK, apitest.Access)
+	lease := b.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(repository)}, http.StatusCreated, apitest.Lease)
+	return worked{name, key, lease["token"].(string), repository, full, lease["clone_url"].(string), owner}
+}

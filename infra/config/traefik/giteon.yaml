@@ -7,6 +7,14 @@ http:
       service: giteond
       middlewares: [per-client, baseline-headers]
       tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
+    # Agents get and send their work here. Somebody can have many at one address, and the pages have to open there meanwhile.
+    transfers:
+      rule: Host(`{{ env "GITEON_HOST" }}`) && PathPrefix(`/git/`)
+      priority: 1000 # otherwise the longest rule wins, which is the one above
+      entryPoints: [websecure]
+      service: giteond
+      middlewares: [transfers-per-client, baseline-headers]
+      tls: { {{ with $resolver }}certResolver: {{ . }}{{ end }} }
     git:
       rule: Host(`{{ env "GIT_HOST" }}`)
       entryPoints: [websecure]
@@ -46,6 +54,11 @@ http:
     per-client:
       inFlightReq:
         amount: {{ env "EDGE_REQUESTS_PER_CLIENT" }}
+        sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
+    # The firewall of a server ends an address at 200 connections, so this leaves 50 for everything else.
+    transfers-per-client:
+      inFlightReq:
+        amount: 150
         sourceCriterion: { ipStrategy: { ipv6Subnet: 64 } }
     # By address: ten attempts, then one a minute, and ten again after a quiet minute. Traefik forgets an address
     # that is quiet for as long as one attempt takes to come back, so a higher average would allow more, not less.
