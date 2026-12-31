@@ -4,6 +4,7 @@ package lab
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html"
 	"net/http"
@@ -118,10 +119,13 @@ func TestTasks(t *testing.T) {
 		}
 		git("clone", "-q", w.address, ".")
 		git("checkout", "-q", "-b", branch, got["base"].(string))
-		if err := os.WriteFile(filepath.Join(dir, "tides.txt"), []byte(content), 0o644); err != nil {
+		in := func(name string) string { return filepath.Join(dir, name) }
+		if err := errors.Join(os.WriteFile(in("tides.txt"), []byte(content), 0o644), os.Chmod(in("tides.txt"), 0o755),
+			os.Symlink("/etc/passwd", in("latest")), os.WriteFile(in("picture"), []byte{0, 1}, 0o644)); err != nil {
 			t.Fatal(err)
 		}
-		git("commit", "-q", "-am", "Change the list")
+		git("add", "tides.txt", "latest", "picture")
+		git("commit", "-q", "-m", "Change the list")
 		git("push", "-q", "origin", branch)
 		commit = git("rev-parse", "HEAD")
 		return task, branch, commit, dir
@@ -227,7 +231,8 @@ func TestTasks(t *testing.T) {
 	t.Run("a person compares them", func(t *testing.T) {
 		ready(bobs)
 		ready(alices)
-		has(a, "2 proposals", "A Add the third by the agent "+bobs.name, "B Guess the third by the agent "+alices.name, "Fits onto main", "They collide here", "+high (guessed)", "One file can only come from one of them")
+		has(a, "2 proposals", "A Add the third by the agent "+bobs.name, "B Guess the third by the agent "+alices.name, "Fits onto main", "They collide here", "+high (guessed)", "lets it run as a program",
+			"makes this link to another place Line 1 +/etc/passwd", "makes this file Git doesn't show what is in it", "One file can only come from one of them")
 		if strings.Contains(has(c, "2 proposals", "They collide here"), `action="`+page) {
 			t.Error("Carol, who may only read, gets a form")
 		}
