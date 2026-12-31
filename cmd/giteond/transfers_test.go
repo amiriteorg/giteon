@@ -232,7 +232,7 @@ func TestTransferEndsWithAccess(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorking(t)
-			address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20})
+			address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: 30 * time.Millisecond, Wanted: 1 << 20, Pushed: 1 << 20, Most: 9})
 
 			// A push whose objects come later, and a fetch whose answer takes a while.
 			r, in := io.Pipe()
@@ -291,14 +291,14 @@ func TestTransferLimits(t *testing.T) {
 	w := newWorking(t)
 	all := w.list + w.pack
 	want := "0032want " + w.head + "\n00000009done\n"
-	usual := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)), Pushed: int64(len(all))}
+	usual := gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)), Pushed: int64(len(all)), Most: 9}
 	for name, tc := range map[string]struct {
 		path, body string
 		less       gateway.Limits
 		answer     string
 	}{
-		"push":  {push, all, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: int64(len(all)) - 1}, "ok refs/heads/agents/worker/new"},
-		"fetch": {fetch, want, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)) - 1, Pushed: 1 << 20}, "PACK"},
+		"push":  {push, all, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: int64(len(all)) - 1, Most: 9}, "ok refs/heads/agents/worker/new"},
+		"fetch": {fetch, want, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: int64(len(want)) - 1, Pushed: 1 << 20, Most: 9}, "PACK"},
 	} {
 		before := w.refs(t, w.bare)
 		for _, length := range []int64{int64(len(tc.body)), -1} { // the client may say it before
@@ -344,12 +344,17 @@ func TestTransferLimits(t *testing.T) {
 	large := usual
 	large.Pushed = 1 << 20
 	address = w.limited(t, large)
-	for name, body := range map[string]string{"within its list": w.list[:20], "within its objects": w.list + w.pack[:5], "a refused one": w.commands("refs/heads/main")} {
+	for name, tc := range map[string]struct {
+		body   string
+		status int
+	}{
+		"within its list": {w.list[:20], 401}, "within its objects": {w.list + w.pack[:5], 401}, "a refused one": {w.commands("refs/heads/main"), 200},
+	} {
 		token, _ := w.lease(t, w.key, 1)
 		w.exec(t, "UPDATE leases SET expires_at = now() + interval '1 second'")
 		r, in := io.Pipe()
 		go func() {
-			_, err := io.WriteString(in, body)
+			_, err := io.WriteString(in, tc.body)
 			for err == nil {
 				time.Sleep(10 * time.Millisecond)
 				_, err = io.WriteString(in, "0")
@@ -357,8 +362,8 @@ func TestTransferLimits(t *testing.T) {
 		}()
 		done := make(chan outcome, 1)
 		go func() { done <- send(t, "POST", address+push, token, -1, r) }()
-		if got := await(t, done); got.took < 500*time.Millisecond {
-			t.Errorf("a push that never ends, %s = %+v", name, got)
+		if got := await(t, done); got.took < 500*time.Millisecond || got.status != tc.status {
+			t.Errorf("a push that never ends, %s = %+v, want %d", name, got, tc.status)
 		}
 		_ = r.Close()
 	}
@@ -381,6 +386,53 @@ func TestTransferLimits(t *testing.T) {
 	}
 	if refs := w.refs(t, w.bare); strings.Count(refs, "agents/worker") != 1 {
 		t.Errorf("only the control was complete: %s", refs)
+	}
+}
+
+// Transfers that wait need memory, so nobody may have any number of them. That must not hold up other people.
+func TestTransfersAtOnce(t *testing.T) {
+	w := newWorking(t)
+	b := w.signIn(t, bob)
+	w.forge.set(func() { w.forge.members[1] = []int64{alice, bob} })
+	id, key := w.newAgent(t, b, "bobs-agent")
+	w.forge.set(func() { w.forge.members[1] = []int64{bob, alice} })
+	w.call(t, b, "PUT", "/api/v1/repos/1/agents/"+id, in(time.Hour), 200, apitest.Access)
+	bobs, _ := w.lease(t, key, 1)
+	w.forge.set(func() { w.forge.members[1] = []int64{alice, bob} })
+	second, secondKey := w.newAgent(t, w.alice, "second")
+	w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+second, in(time.Hour), 200, apitest.Access)
+	other, _ := w.lease(t, secondKey, 2)
+
+	address := w.limited(t, gateway.Limits{Idle: time.Minute, Again: time.Hour, Wanted: 1 << 20, Pushed: 1 << 20, Most: 2})
+	list := func(repository int, token string) int {
+		t.Helper()
+		return send(t, "GET", fmt.Sprintf("%s/git/%d.git/info/refs?service=git-upload-pack", address, repository), token, 0, nil).status
+	}
+	var ends []*io.PipeWriter
+	done := make(chan outcome, 2)
+	for range 2 {
+		r, in := io.Pipe()
+		ends = append(ends, in)
+		go func() { done <- send(t, "POST", address+push, w.token, -1, r) }()
+		_, _ = io.WriteString(in, w.list[:20])
+	}
+	time.Sleep(300 * time.Millisecond) // both have begun
+	w.forge.set(func() { w.forge.members[1] = []int64{bob, alice} })
+	if status := list(1, bobs); status != 200 {
+		t.Errorf("an agent of somebody else = %d", status)
+	}
+	w.forge.set(func() { w.forge.members[1] = []int64{alice, bob} })
+	for name, status := range map[string]int{"the third": list(1, w.token), "another agent of the same person": list(2, other)} {
+		if status != 429 {
+			t.Errorf("%s = %d", name, status)
+		}
+	}
+	for _, in := range ends {
+		_ = in.Close()
+		await(t, done)
+	}
+	if status := list(1, w.token); status != 200 {
+		t.Errorf("after the others have ended = %d", status)
 	}
 }
 

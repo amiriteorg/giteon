@@ -8,7 +8,7 @@ the reviews found 13 and 8, and one of the server playbook and the email alerts 
 the server found 10. For the public edge, the first found 7, and a second one of the fixes found nothing that
 had to change in them. One of the limit on signing in found 5. Signing in to Giteon was reviewed until nothing was
 left to change: five rounds found 15, 6, 6, 2 and 0. So was noticing changes: 10, 7, 6, 5 and 3, and in the sixth
-round nothing that had to change. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
+round nothing that had to change. For agents, the first round found 12, and the second 4 that could have waited. All are fixed, except for what the ADRs list as limits and one sign-in that has to be
 repeated in a rare case. The last fixes to the other parts have tests but no further review.
 No person has reviewed anything yet, and the [docket](docket.md) requires that for every package.
 
@@ -24,7 +24,7 @@ No person has reviewed anything yet, and the [docket](docket.md) requires that f
 | GIT-014 Monitoring | Works, alerts arrive by email, **no check from outside yet** | `TestMonitoring`, `TestAlertsArrive`, `TestProbe`, `make monitoring` for the thresholds and `make worker` for the emails. [ADR 0005](adr/0005-monitoring.md), [runbook](runbooks/alerts.md) |
 | GIT-020 Signing in, API | Done in the lab | `TestSignInToGiteon`, `TestSignOutEverybody`, `TestGiteonsAccountIsOrdinary`, `TestRegistration`, and `cmd/giteond`: `TestAPIContract`, `TestAccessFollowsTheForge`, `TestSignInRefuses`, `TestTokensStayInside`, `TestDatabaseIsNotEnough`, `TestRefresh`, `TestSlowForge`, `TestWithdrawnConsent`, `TestNarrowConsent`, `TestSignOut`. [ADR 0006](adr/0006-sign-in.md) |
 | GIT-021 Noticing changes | Done in the lab | `TestChanges`, `TestRegistration`, `TestSignOutEverybody`, `cmd/giteond/changes_test.go`, above all `TestMessages`, `TestForgeOutage`, `TestFollowAgain`, `TestLostCursor`, `TestWhoMayFollow`, `TestLookThatNeverEnds` and `TestLongTexts`, and `internal/forge`: `TestLargeAnswers`, `TestShortened`. [ADR 0007](adr/0007-changes.md) |
-| GIT-040 Agents | In review | `TestAgents`, `cmd/giteond/agents_test.go` and `transfers_test.go`, above all `TestAgentPushes`, `TestLeaseEnds`, `TestNewKeyDuringALease`, `TestSignInOfAnAgentsOwner`, `TestDocumentedCommands`, `TestHeldPush` and `TestTransferEndsWithAccess`, and `internal/gateway`: `TestReadPush`, `TestRefusal`, `FuzzReadPush`. [ADR 0008](adr/0008-agents.md) |
+| GIT-040 Agents | Done in the lab | `TestAgents`, `cmd/giteond/agents_test.go` and `transfers_test.go`, above all `TestAgentPushes`, `TestLeaseEnds`, `TestNewKeyDuringALease`, `TestSignInOfAnAgentsOwner`, `TestDocumentedCommands`, `TestHeldPush`, `TestTransferEndsWithAccess` and `TestTransfersAtOnce`, and `internal/gateway`: `TestReadPush`, `TestRefusal`, `FuzzReadPush`. [ADR 0008](adr/0008-agents.md) |
 | GIT-015, 022 and later | Not started | |
 
 The contract's own README still says "proposed", because changing it would change the approved digest.

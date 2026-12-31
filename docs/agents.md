@@ -53,6 +53,7 @@ After that, a person opens a pull request from the agent's branch in the forge a
 | The agent's owner may not write to this repository any more | Somebody has to let the owner write again |
 | This is the repository's default branch, or the repository is empty | A person pushes there. The agent takes another branch |
 | The repository has got another name in the meantime | Try again |
+| All agents of a person can have 20 transfers at the same time | Try again when some have ended |
 | The forge doesn't allow this | See whether the repository is archived |
 
 ## End it

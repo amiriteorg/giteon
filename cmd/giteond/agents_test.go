@@ -351,6 +351,17 @@ func TestLeaseEnds(t *testing.T) {
 				s.forge.git = func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "<html>secret detail") }
 			})
 		}, 403, "may be archived"},
+		"the forge sends Git elsewhere": {func(*testing.T, string, string, string) { // with the owner's token
+			s.forge.set(func() {
+				s.forge.git = func(w http.ResponseWriter, r *http.Request) {
+					if strings.HasPrefix(r.URL.Path, "/owner/repo-1.git/") {
+						http.Redirect(w, r, "/owner/repo-2.git/info/refs?"+r.URL.RawQuery, http.StatusTemporaryRedirect)
+						return
+					}
+					serves(w, r)
+				}
+			})
+		}, 503, "does not answer"},
 		"the forge is away": {func(*testing.T, string, string, string) { s.forge.set(func() { s.forge.status = 500 }) }, 503, "does not answer"},
 		"another key for the database": {func(t *testing.T, _, _, _ string) {
 			s.config.TokenKey = bytes.Repeat([]byte{9}, 32)

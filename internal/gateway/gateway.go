@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,20 +29,24 @@ type Limits struct {
 	Again  time.Duration // after this, and each time again, Giteon checks whether the agent still has access
 	Wanted int64         // bytes that a client may send for a fetch
 	Pushed int64         // the same for a push
+	Most   int           // at the same time, for all agents of a person
 }
 
 // Usual are the limits outside of tests.
-var Usual = Limits{Idle: time.Minute, Again: 10 * time.Second, Wanted: 16 << 20, Pushed: 1 << 30}
+var Usual = Limits{Idle: time.Minute, Again: 10 * time.Second, Wanted: 16 << 20, Pushed: 1 << 30, Most: 20}
 
 type gateway struct {
 	agents *agents.Service
 	limits Limits
 	log    *slog.Logger
+
+	mu      sync.Mutex
+	running map[int64]int // transfers of each person's agents
 }
 
 // Handler serves /git/{number of the repository}.git.
 func Handler(service *agents.Service, limits Limits, log *slog.Logger) http.Handler {
-	g := &gateway{service, limits, log}
+	g := &gateway{agents: service, limits: limits, log: log, running: map[int64]int{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /git/{repository}/info/refs", g.refs)
 	mux.HandleFunc("POST /git/{repository}/git-upload-pack", g.fetch)
@@ -97,6 +102,35 @@ func (g *gateway) check(w http.ResponseWriter, r *http.Request) (l agents.Lease,
 	return l, true
 }
 
+// start checks a request and counts it, or answers it. The agents of one person can't fill the memory with transfers that
+// wait. Call end afterwards.
+func (g *gateway) start(w http.ResponseWriter, r *http.Request) (l agents.Lease, end func(), ok bool) {
+	if l, ok = g.check(w, r); !ok {
+		return l, nil, false
+	}
+	person := l.Agent.Owner
+	count := func(by int) bool {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		now := g.running[person] + by
+		if now > g.limits.Most {
+			return false
+		}
+		if g.running[person] = now; now == 0 {
+			delete(g.running, person)
+		}
+		return true
+	}
+	if !count(1) {
+		g.refuse(w, http.StatusTooManyRequests, fmt.Sprintf("All agents of a person can have %d transfers at the same time. Try again later.", g.limits.Most))
+		return l, nil, false
+	}
+	return l, func() { count(-1) }, true
+}
+
+// over tells whether the time of a lease is over. Then that is the reason, whatever else has failed because of it.
+func over(l agents.Lease) bool { return !time.Now().Before(l.Until) }
+
 func (g *gateway) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var large *http.MaxBytesError
 	switch {
@@ -132,7 +166,8 @@ func (g *gateway) refs(w http.ResponseWriter, r *http.Request) {
 		g.refuse(w, http.StatusBadRequest, "Git sends no content here.")
 		return
 	}
-	if l, ok := g.check(w, r); ok {
+	if l, end, ok := g.start(w, r); ok {
+		defer end()
 		q := forge.GitRequest{Method: http.MethodGet, Path: "info/refs", Query: url.Values{"service": {service}}, Header: http.Header{}}
 		if service == "git-upload-pack" { // a push knows only the first version of the protocol
 			q.Header.Set("Git-Protocol", r.Header.Get("Git-Protocol"))
@@ -144,17 +179,19 @@ func (g *gateway) refs(w http.ResponseWriter, r *http.Request) {
 }
 
 func (g *gateway) fetch(w http.ResponseWriter, r *http.Request) {
-	if l, ok := g.check(w, r); ok {
+	if l, end, ok := g.start(w, r); ok {
+		defer end()
 		in := g.input(w, r, l, g.limits.Wanted)
 		g.forward(w, r, l, forge.GitRequest{Method: http.MethodPost, Path: "git-upload-pack", Header: r.Header, Body: in}, in)
 	}
 }
 
 func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
-	l, ok := g.check(w, r)
+	l, end, ok := g.start(w, r)
 	if !ok {
 		return
 	}
+	defer end()
 	if r.Header.Get("Content-Encoding") != "" { // Git compresses only what it asks for in a fetch
 		g.refuse(w, http.StatusUnsupportedMediaType, "A push must not be compressed as a whole.")
 		return
@@ -162,7 +199,10 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 	in := g.input(w, r, l, g.limits.Pushed)
 	body := bufio.NewReader(in)
 	p, err := readPush(body)
-	if err != nil {
+	if err != nil && over(l) {
+		g.fail(w, r, agents.ErrToken)
+		return
+	} else if err != nil {
 		g.refuse(w, http.StatusBadRequest, "Giteon can't read this push: "+err.Error()+".")
 		return
 	}
@@ -204,7 +244,11 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease
 	defer func() { close(finished); stop(nil); <-watched }()
 	ended := func(err error) error { // why the transfer ended early
 		// When a client stops sending, net/http also cancels the request's context.
-		if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		cause := context.Cause(ctx)
+		if over(l) {
+			cause = agents.ErrToken
+		}
+		if cause != nil && !errors.Is(cause, context.Canceled) {
 			g.log.InfoContext(r.Context(), "transfer ended", "id", w.Header().Get(api.RequestID), "agent", l.Agent.ID, "repository", l.Repository.ID, "reason", cause)
 			return cause
 		} else if stopped := in.failed.Load(); stopped != nil {
@@ -292,6 +336,7 @@ func (i *input) Read(b []byte) (int, error) {
 	}
 	_ = i.control.SetReadDeadline(limit)
 	if i.ended.Load() {
+		_ = i.control.SetReadDeadline(time.Now())
 		return 0, io.ErrUnexpectedEOF
 	}
 	n, err := i.body.Read(b)

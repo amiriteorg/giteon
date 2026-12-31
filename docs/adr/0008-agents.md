@@ -1,6 +1,6 @@
 # ADR 0008: Agents, and what they may do
 
-**2026-12-31. Proposed.** Work package GIT-040.
+**2026-12-31. Accepted for the lab.** Work package GIT-040.
 
 ## Decision
 
@@ -68,7 +68,7 @@ at once.
 - Large files (LFS) don't work through Giteon yet.
 - A transfer ends with the lease, so a large one should begin with a new lease. It may stand still for a minute. If the
   forge or the database doesn't answer in between, it goes on until then.
-- A push may have 1 GiB, and change about 500 branches.
+- A push may have 1 GiB, and change about 500 branches. All agents of a person can have 20 transfers at the same time.
 - Giteon's log knows which agent has pushed what. That belongs on the page too, with GIT-043.
 - An administrator of a repository can find out the names of agents whose owners may write there, by trying out numbers.
 - A person can use up 200 names, with those of removed agents.
