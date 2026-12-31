@@ -237,6 +237,14 @@ func TestTransferEndsWithAccess(t *testing.T) {
 			// A push whose objects come later, and a fetch whose answer takes a while.
 			r, in := io.Pipe()
 			pushed, fetched, release := make(chan outcome, 1), make(chan outcome, 1), make(chan struct{})
+			// Two more pushes stand still before that: in the list, and after Giteon has refused them.
+			early, main := make(chan outcome, 2), w.commands("refs/heads/main")
+			for _, part := range []string{w.list[:20], main + w.pack[:5]} {
+				r, in := io.Pipe()
+				defer in.Close()
+				go func() { early <- send(t, "POST", address+push, w.token, -1, r) }()
+				_, _ = io.WriteString(in, part)
+			}
 			serve := w.forge.git
 			w.forge.set(func() {
 				w.forge.git = func(rw http.ResponseWriter, r *http.Request) {
@@ -258,7 +266,7 @@ func TestTransferEndsWithAccess(t *testing.T) {
 			go func() { fetched <- send(t, "POST", address+fetch, w.token, 4, strings.NewReader("0000")) }()
 			_, _ = io.WriteString(in, w.list+w.pack[:5])
 			time.Sleep(200 * time.Millisecond)
-			if len(pushed)+len(fetched) != 0 {
+			if len(pushed)+len(fetched)+len(early) != 0 {
 				t.Fatal("control: a transfer has ended before anything has changed")
 			}
 			tc.change(t, w)
@@ -275,6 +283,15 @@ func TestTransferEndsWithAccess(t *testing.T) {
 				}
 			} else if got.err != nil || got.status != tc.status || !strings.Contains(got.answer, tc.reason) {
 				t.Errorf("the push = %+v, want %d with %q", got, tc.status, tc.reason)
+			}
+			for range 2 {
+				if tc.status == 0 {
+					if len(early) != 0 {
+						t.Errorf("a push that stands still has ended: %+v", <-early)
+					}
+				} else if got := await(t, early); got.err != nil || got.status != tc.status || !strings.Contains(got.answer, tc.reason) {
+					t.Errorf("a push that has only begun = %+v, want %d with %q", got, tc.status, tc.reason)
+				}
 			}
 			if made := strings.Contains(w.refs(t, w.bare), "agents/worker/new"); made != (tc.status == 0) {
 				t.Errorf("the branch was made: %v", made)
@@ -325,9 +342,9 @@ func TestTransferLimits(t *testing.T) {
 		path, body string
 		status     int
 	}{
-		"a push within its list":    {push, w.list[:20], 400},
+		"a push within its list":    {push, w.list[:20], 408},
 		"a push within its objects": {push, w.list + w.pack[:5], 408},
-		"a refused push":            {push, w.commands("refs/heads/main"), 200},
+		"a refused push":            {push, w.commands("refs/heads/main"), 408},
 		"a fetch":                   {fetch, want[:20], 408},
 	} {
 		r, in := io.Pipe()
@@ -348,7 +365,7 @@ func TestTransferLimits(t *testing.T) {
 		body   string
 		status int
 	}{
-		"within its list": {w.list[:20], 401}, "within its objects": {w.list + w.pack[:5], 401}, "a refused one": {w.commands("refs/heads/main"), 200},
+		"within its list": {w.list[:20], 401}, "within its objects": {w.list + w.pack[:5], 401}, "a refused one": {w.commands("refs/heads/main"), 401},
 	} {
 		token, _ := w.lease(t, w.key, 1)
 		w.exec(t, "UPDATE leases SET expires_at = now() + interval '1 second'")
@@ -416,7 +433,10 @@ func TestTransfersAtOnce(t *testing.T) {
 		go func() { done <- send(t, "POST", address+push, w.token, -1, r) }()
 		_, _ = io.WriteString(in, w.list[:20])
 	}
-	time.Sleep(300 * time.Millisecond) // both have begun
+	time.Sleep(300 * time.Millisecond)
+	if len(done) != 0 {
+		t.Fatalf("control: two at once are allowed, but one = %+v", <-done)
+	}
 	w.forge.set(func() { w.forge.members[1] = []int64{bob, alice} })
 	if status := list(1, bobs); status != 200 {
 		t.Errorf("an agent of somebody else = %d", status)
@@ -427,12 +447,27 @@ func TestTransfersAtOnce(t *testing.T) {
 			t.Errorf("%s = %d", name, status)
 		}
 	}
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", address+"/git/1.git/info/refs?service=git-upload-pack", nil)
+	req.Header.Set("Authorization", "Bearer "+w.token)
+	if res, err := http.DefaultClient.Do(req); err != nil {
+		t.Error(err)
+	} else if res.Body.Close(); res.StatusCode != 429 || res.Header.Get("Retry-After") != "10" {
+		t.Errorf("Git isn't told to wait: %d %v", res.StatusCode, res.Header)
+	}
 	for _, in := range ends {
 		_ = in.Close()
 		await(t, done)
 	}
-	if status := list(1, w.token); status != 200 {
-		t.Errorf("after the others have ended = %d", status)
+	for n := range 5 { // each gives its place back
+		if status := list(1, w.token); status != 200 {
+			t.Errorf("list %d after the others have ended = %d", n, status)
+		}
+		if got := send(t, "POST", address+fetch, w.token, -1, strings.NewReader("0032want "+w.head+"\n00000009done\n")); got.status != 200 {
+			t.Errorf("fetch %d after the others have ended = %+v", n, got)
+		}
+		if got := send(t, "POST", address+push, w.token, -1, strings.NewReader(w.commands(fmt.Sprintf("refs/heads/agents/worker/%d", n))+w.pack)); !strings.Contains(got.answer, "ok refs/heads/agents/worker") {
+			t.Errorf("push %d after the others have ended = %+v", n, got)
+		}
 	}
 }
 
