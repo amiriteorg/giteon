@@ -474,8 +474,11 @@ func TestRepositoryPage(t *testing.T) {
 	env.commit(t, alice, dir, "moon.txt", "full\n")
 	env.mustGit(t, alice, dir, "checkout", "-q", "-b", "merged", "main")
 	env.commit(t, alice, dir, "sun.txt", "bright\n")
-	env.mustGit(t, alice, dir, "push", "-q", "origin", "topic", "side/quest", "merged")
-	for branch, title := range map[string]string{"merged": "Look at the sun", "topic": "Neap & spring tides"} {
+	env.mustGit(t, alice, dir, "checkout", "-q", "-b", "squashed", "main")
+	env.commit(t, alice, dir, "stars.txt", "many\n")
+	env.commit(t, alice, dir, "stars.txt", "very many\n")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "topic", "side/quest", "merged", "squashed")
+	for branch, title := range map[string]string{"merged": "Look at the sun", "squashed": "Count the stars", "topic": "Neap & spring tides"} {
 		var pull struct {
 			Number int
 			Head   struct{ SHA string }
@@ -484,11 +487,12 @@ func TestRepositoryPage(t *testing.T) {
 			status, body := env.do(t, alice, "POST", "/api/v1/repos/"+repo+"/pulls", map[string]any{"head": branch, "base": "main", "title": title})
 			return status == http.StatusCreated && json.Unmarshal(body, &pull) == nil
 		})
-		if branch != "merged" {
+		how := map[string]string{"merged": "merge", "squashed": "squash"}[branch]
+		if how == "" {
 			continue
 		}
 		waitFor(t, "the merge", func() bool {
-			status, _ := env.do(t, alice, "POST", fmt.Sprintf("/api/v1/repos/%s/pulls/%d/merge", repo, pull.Number), map[string]any{"Do": "merge", "head_commit_id": pull.Head.SHA})
+			status, _ := env.do(t, alice, "POST", fmt.Sprintf("/api/v1/repos/%s/pulls/%d/merge", repo, pull.Number), map[string]any{"Do": how, "head_commit_id": pull.Head.SHA})
 			return status == http.StatusOK
 		})
 	}
@@ -503,7 +507,7 @@ func TestRepositoryPage(t *testing.T) {
 	page := a.giteon(t, path, http.StatusOK)
 	_, work, _ := strings.Cut(page, `<ul class="rows work">`)
 	work, _, _ = strings.Cut(work, "</ul>")
-	for _, part := range []string{"Neap & spring tides topic , by " + alice.name + " 2 commits +2 −0 2 commits behind main Review #", "add moon.txt side/quest , by", "1 commit +1 −0 2 commits behind main Compare"} {
+	for _, part := range []string{"Neap & spring tides topic , by " + alice.name + " 2 commits +2 −0 3 commits behind main Review #", "add moon.txt side/quest , last commit by “", "” 1 commit 3 commits behind main Compare"} {
 		if !strings.Contains(words(work), part) {
 			t.Errorf("the open work lacks %q: %s", part, words(work))
 		}
@@ -511,7 +515,7 @@ func TestRepositoryPage(t *testing.T) {
 	if n := strings.Count(work, "<li"); n != 2 {
 		t.Errorf("%d rows of open work, want 2: %s", n, words(work))
 	}
-	if text := words(page); !strings.Contains(text, "Look at the sun "+alice.name) || !strings.Contains(text, "git clone "+env.httpsRemote(repo)) {
+	if text := words(page); !strings.Contains(text, "Look at the sun "+alice.name) || !strings.Contains(text, "Count the stars (#") || !strings.Contains(text, "git clone "+env.httpsRemote(repo)) {
 		t.Errorf("the page lacks the last merge, or the address: %s", text)
 	}
 	// These links lead to the forge. The one for comparing leads to where Alice can open a pull request.
