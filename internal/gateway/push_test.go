@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/amiriteorg/giteon/internal/agents"
 	"github.com/amiriteorg/giteon/internal/forge"
@@ -92,6 +93,34 @@ func TestReadPush(t *testing.T) {
 				t.Error("what goes on to the forge isn't what came")
 			}
 		})
+	}
+}
+
+func TestUnoffered(t *testing.T) {
+	const service, sha = "001f# service=git-receive-pack\n0000", one + " refs/heads/main\x00report-status delete-refs "
+	more := line(one+" refs/heads/x\x00 push-options\n") + "0000"
+	for name, tc := range map[string]struct{ offer, want string }{
+		"in the middle":         {service + line(sha+"push-options agent=git/2.55.0\n") + more, service + line(sha+"agent=git/2.55.0\n") + more},
+		"at the end":            {service + line(sha+"quiet push-options\n") + more, service + line(sha+"quiet\n") + more},
+		"in an empty one":       {service + line(none+" capabilities^{}\x00push-options atomic\n") + "0000", service + line(none+" capabilities^{}\x00atomic\n") + "0000"},
+		"not there":             {service + line(sha+"agent=git/push-options\n") + more, service + line(sha+"agent=git/push-options\n") + more},
+		"without a newline":     {service + line(sha+"push-options quiet") + more, service + line(sha+"quiet") + more},
+		"as long as can be":     {service + line(sha+strings.Repeat("x", 65531-len(sha))) + more, service + line(sha+strings.Repeat("x", 65531-len(sha))) + more},
+		"nothing at all":        {"", ""},
+		"only the service":      {service, service},
+		"something else":        {"<html>push-options</html>", "<html>push-options</html>"},
+		"it breaks off":         {service + "00f0" + sha + "push-options", service + "00f0" + sha + "push-options"},
+		"it breaks off at once": {"00", "00"},
+	} {
+		for how, reader := range map[string]func(io.Reader) io.Reader{"": func(r io.Reader) io.Reader { return r }, ", byte by byte": iotest.OneByteReader} {
+			if got, err := io.ReadAll(unoffered(reader(strings.NewReader(tc.offer)))); err != nil || string(got) != tc.want {
+				t.Errorf("%s%s: %q, want %q, %v", name, how, got, tc.want, err)
+			}
+		}
+	}
+	broken := errors.New("broken")
+	if got, err := io.ReadAll(unoffered(io.MultiReader(strings.NewReader(service), iotest.ErrReader(broken)))); string(got) != service || !errors.Is(err, broken) {
+		t.Errorf("the forge breaks off: %q, %v", got, err)
 	}
 }
 

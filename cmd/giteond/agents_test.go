@@ -248,8 +248,14 @@ func TestAgentPushes(t *testing.T) {
 			t.Errorf("push %v = %v: %s", args, err, out)
 		}
 	}
-	if out, err := tryGit(t, work, env, "push", "-o", "ci.skip", "origin", "HEAD:refs/heads/agents/fixer/three"); err == nil || !strings.Contains(out, "push options are not allowed here") {
+	if out, err := tryGit(t, work, env, "push", "-o", "ci.skip", "origin", "HEAD:refs/heads/agents/fixer/three"); err == nil || !strings.Contains(out, "does not support push options") {
 		t.Errorf("with a push option = %v: %s", err, out)
+	}
+	// Some clients ask for whatever a server offers, so Giteon leaves out what it refuses.
+	for to, want := range map[string]bool{"origin": false, bare: true} { // the second one is the control, without Giteon
+		if out, err := tryGit(t, work, append(env, "GIT_TRACE_PACKET=1"), "push", "--dry-run", to, "HEAD:refs/heads/agents/fixer/three"); err != nil || strings.Contains(out, " push-options") != want || !strings.Contains(out, "report-status") {
+			t.Errorf("the offer of %s has to have push options: %v. It is %s, %v", to, want, out, err)
+		}
 	}
 	if after := refs(); after != before {
 		t.Errorf("a refused push has changed something: %s", after)

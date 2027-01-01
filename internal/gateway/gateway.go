@@ -400,6 +400,8 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease
 		control, from := http.NewResponseController(w), io.TeeReader(answer.Body, also)
 		if push {
 			from = readAhead(ctx, from)
+		} else if q.Query.Get("service") == "git-receive-pack" {
+			from = unoffered(from)
 		}
 		buffer, gone := make([]byte, 32<<10), false
 		for {
