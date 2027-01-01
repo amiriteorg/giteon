@@ -305,9 +305,9 @@ func TestFiles(t *testing.T) {
 		"commits?page=0":                     "main doesn't have it",
 		"commits?page=x":                     "main doesn't have it",
 		"commits?page=1048577":               "main doesn't have it",
-		"commits/" + oid("nothing"):          "no such commit",
-		"commits/main":                       "no such commit",
-		"commits/" + strings.Repeat("a", 40): "no such commit", // is a branch
+		"commits/" + oid("nothing"):          "Giteon doesn't find this commit",
+		"commits/main":                       "Giteon doesn't find this commit",
+		"commits/" + strings.Repeat("a", 40): "a branch may have the same one", // one has
 	} {
 		if text := plainText(s.want(t, a, "/repositories/1/"+address, 404)); !strings.Contains(text, says) {
 			t.Errorf("%s says %q, want %q", address, text, says)
@@ -357,6 +357,7 @@ func TestKindsOfFiles(t *testing.T) {
 		"long": many, "longer": strings.Repeat("x", 512<<10+1), "as long as possible": strings.Repeat("x", 512<<10),
 		"120000:in/link": "../tabs", "120000:out": "../../etc/passwd", "120000:root": "/etc/passwd", "160000:module": oid("elsewhere"), "120000:in/up": "..", "120000:long link": strings.Repeat("y", 4097), "120000:as long as a link": strings.Repeat("y", 4096),
 		"latin windows": "\xfc\r\n", "like large": "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 3\nand more\n", "120000:in/dots": "../.dots",
+		"120000:up": "..", "120000:nowhere": "", "120000:latin link": "\xfc", "120000:in/root": "../..",
 	})
 	a := s.signIn(t, alice)
 	for name, want := range map[string]struct{ text, says string }{
@@ -373,8 +374,8 @@ func TestKindsOfFiles(t *testing.T) {
 		"longer":              {"", "It is too long to show it here."},
 		"as long as possible": {strings.Repeat("x", 512<<10) + "\n", "1 line, 512 KB"},
 		"in/link":             {"", "It leads to ../tabs"},
-		"out":                 {"", "It leads to ../../etc/passwd , which isn't in this repository."},
-		"root":                {"", "It leads to /etc/passwd , which isn't in this repository."},
+		"out":                 {"", "It leads to ../../etc/passwd . Giteon can't follow it there."},
+		"root":                {"", "It leads to /etc/passwd . Giteon can't follow it there."},
 		"module":              {"", "This is another repository, at commit " + oid("elsewhere")[:10]},
 		"in/up":               {"", "It leads to .."},
 		"long link":           {"", "It is too long to show it here."},
@@ -382,6 +383,10 @@ func TestKindsOfFiles(t *testing.T) {
 		"latin windows":       {"ü\n", "some letters may be wrong. Its lines end as on Windows"},
 		"like large":          {"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 3\nand more\n", "4 lines"},
 		"in/dots":             {"", "It leads to ../.dots"},
+		"up":                  {"", "It leads to .. . Giteon can't follow it there."},
+		"in/root":             {"", "It leads to ../.. . Giteon can't follow it there."},
+		"nowhere":             {"", "A link"},
+		"latin link":          {"", "Giteon can't follow it there."},
 	} {
 		body := s.want(t, a, "/repositories/1/files/"+strings.ReplaceAll(name, " ", "%20"), 200)
 		if got := written(body); got != want.text {
@@ -393,6 +398,9 @@ func TestKindsOfFiles(t *testing.T) {
 		to := links(body)
 		if name == "in/link" && to["../tabs"] != "/repositories/1/files/tabs" || name == "in/up" && to[".."] != "/repositories/1/files" || name == "in/dots" && to["../.dots"] != "/repositories/1/files/.dots" {
 			t.Errorf("%s leads to %q", name, to)
+		}
+		if text := plainText(body); name == "nowhere" && strings.Contains(text, "leads to") {
+			t.Errorf("an empty link: %s", text)
 		}
 		if edit := to["Edit"] != ""; edit != slices.Contains([]string{"latin", "windows", "both", "tabs", "hidden", "as long as possible", "latin windows", "like large"}, name) {
 			t.Errorf("somebody can change %s: %t", name, edit)
@@ -603,6 +611,11 @@ func TestCommitPage(t *testing.T) {
 		t.Errorf("a merge: %s", text)
 	}
 
+	s.forge.set(func() { s.forge.content[1].diffs[oid("m3")] = part("a", 1) })
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m3"), 200)); !strings.Contains(text, "1 file Compared with the first one it was made on +1 −0") {
+		t.Errorf("a merge that changes something: %s", text)
+	}
+
 	for name, c := range map[string]struct {
 		diff  string
 		says  string
@@ -615,9 +628,10 @@ func TestCommitPage(t *testing.T) {
 		"a long new file":     {strings.Replace(part("b", 7000), "index 1", "new file mode 100644\nindex 1", 1), "b the beginning This commit makes this file. Open the file", 1, 0},
 		"without its end":     {"diff --git a/a b/a\nnew file mode 100644\n" + strings.Repeat("\n", 7000), "a the beginning What changes in it isn't here.", 1, 1},
 		"too long":            {part("a", 3) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n--- a/b\n+++ b/b\n@@ -1,0 +1,2 @@\n+1\n+" + strings.Repeat("x", 600<<10) + "\n", "Only the beginning is here", 2, 2},
-		"broken":              {part("a", 3) + "@@ what @@\n", "Giteon doesn't understand all of it", 1, 1},
+		"broken":              {part("a", 3) + "@@ what @@\n", "What it changes a +3 −0 Open the file Line 1 +<i>x</i> +<i>x</i> +<i>x</i> Giteon doesn't understand all of it", 1, 1},
+		"cut between files":   {part("a", 5995) + part("b", 3), "The first file a +5995 −0 Open the file Line 1", 1, 0},
 		"cut above a file":    {part("a", 3) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n" + strings.Repeat("\n", 7000), "b the beginning What changes in it isn't here.", 2, 2},
-		"odd":                 {part("a", 1) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n--- a/b\n+++ b/b\n@@ -1,0 +1,1 @@\n+" + strings.Repeat("\u200b", 9000) + "\n", "It is too long to show it here", 0, 0},
+		"odd":                 {part("a", 1) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n--- a/b\n+++ b/b\n@@ -1,0 +1,1 @@\n+" + strings.Repeat("\u200b", 9000) + "\n", "What it changes It has too many characters that nobody would see, so its lines aren't here.", 0, 0},
 	} {
 		s.forge.set(func() { s.forge.content[1].diffs[oid("x1")] = c.diff })
 		body := s.want(t, a, "/repositories/1/commits/"+oid("x1"), 200)
@@ -718,6 +732,15 @@ func TestWhoSeesFiles(t *testing.T) {
 	}
 	s.history(6, map[string]string{"main": "m1"}, "m1 - Begin")
 	s.files(6, "m1", map[string]string{"a": "a"})
+	// Somebody can push a folder that has another one by its id, although it is only in a repository of others.
+	s.want(t, a, "/repositories/1/files/src", 200)
+	s.forge.set(func() {
+		of := s.forge.content[1]
+		s.forge.content[6].trees["m1"] = append(s.forge.content[6].trees["m1"], treeEntry{name: "src", mode: "040000", id: of.at(oid("m3"), "src")})
+	})
+	if text := plainText(s.want(t, b, "/repositories/6/files/src", 503)); strings.Contains(text, "a.go") {
+		t.Errorf("through his own repository, Bob sees a folder of another: %s", text)
+	}
 	for _, page := range []string{"files?at=" + oid("m2"), "commits?at=" + oid("m2"), "commits/" + oid("m2")} {
 		if text := plainText(s.want(t, b, "/repositories/6/"+page, 404)); strings.Contains(text, "carol") || strings.Contains(text, "README") {
 			t.Errorf("through his own repository, Bob sees %s of another: %s", page, text)
@@ -736,6 +759,9 @@ func TestEmptyAndArchived(t *testing.T) {
 		if text := plainText(s.want(t, a, "/repositories/2/"+page, 200)); !strings.Contains(text, "Nothing is in it yet") {
 			t.Errorf("an empty repository has at %s: %s", page, text)
 		}
+	}
+	if body := s.want(t, a, "/repositories/2/commits/"+oid("m1"), 200); !strings.Contains(body, "<title>Commits · alice/repo-2") {
+		t.Errorf("the title of a commit's page in an empty repository: %.300s", body)
 	}
 	s.forge.set(func() { s.forge.archived = 1 })
 	if to := links(s.want(t, a, "/repositories/1/files/README.md", 200)); to["Edit"] != "" || to["Raw"] == "" {

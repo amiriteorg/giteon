@@ -3,6 +3,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"embed"
 	"errors"
@@ -28,8 +29,9 @@ var (
 	templates embed.FS
 
 	page = template.Must(template.New("page.html").Funcs(template.FuncMap{
-		"line":  inLine,
-		"short": short,
+		"line":    inLine,
+		"short":   short,
+		"subject": func(c forge.Commit) string { return inLine(cmp.Or(c.Subject(), noMessage)) },
 		"file": func(name string) (string, error) {
 			if address := addresses[name]; address != "" {
 				return address, nil
@@ -67,6 +69,9 @@ type content struct {
 
 	// Something is wrong, or has ended.
 	Text, Link, Action, RequestID string
+
+	status int
+	to     string // leads there instead
 }
 
 type site struct {
@@ -265,13 +270,23 @@ func (s *site) fail(w http.ResponseWriter, r *http.Request, err error) {
 }
 
 func (s *site) show(w http.ResponseWriter, status int, c content) {
-	var b bytes.Buffer
-	if err := page.Execute(&b, c); err != nil {
+	made, err := s.make(c)
+	if err != nil {
 		s.log.Error("page failed", "error", err)
 		http.Error(w, "Something went wrong here.", http.StatusInternalServerError)
 		return
 	}
+	s.send(w, status, made)
+}
+
+func (s *site) make(c content) ([]byte, error) {
+	var b bytes.Buffer
+	err := page.Execute(&b, c)
+	return b.Bytes(), err
+}
+
+func (s *site) send(w http.ResponseWriter, status int, made []byte) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.WriteHeader(status)
-	_, _ = w.Write(b.Bytes())
+	_, _ = w.Write(made)
 }

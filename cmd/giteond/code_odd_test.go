@@ -3,11 +3,17 @@ package main
 import (
 	"fmt"
 	"html"
+	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+
+	"github.com/amiriteorg/giteon/internal/web"
 )
 
 // Everybody who can push, or make a link, decides what these pages get. Here are the odd things that they can send.
@@ -103,10 +109,15 @@ func TestUnreadableCommits(t *testing.T) {
 		if body := s.want(t, a, "/repositories/1/files?at="+url.QueryEscape(at), 200); len(listed(body)) != 2 || strings.Contains(body, "0001") {
 			t.Errorf("at %q, there are %q: %s", at, listed(body), plainText(body))
 		}
-		if text := plainText(s.want(t, a, "/repositories/1/commits?at="+url.QueryEscape(at), 200)); !strings.Contains(text, "Giteon can't read all of these commits. See them in the forge") || strings.Contains(text, " 0 commits") {
+		if text := plainText(s.want(t, a, "/repositories/1/commits?at="+url.QueryEscape(at), 200)); !strings.Contains(text, "Giteon can't read all of these commits. See them in the forge") || !strings.Contains(text, "120 commits") {
 			t.Errorf("at %q, the commits: %s", at, text)
 		}
 	}
+	older := links(s.want(t, a, "/repositories/1/commits", 200))["Older"]
+	if got := listed(s.want(t, a, older, 200)); len(got) != 50 || !strings.HasPrefix(got[0], "Number 69 ") {
+		t.Errorf("after a page with a commit that can't be read: %q", got)
+	}
+	s.want(t, a, "/repositories/1/commits/"+oid("c119")[:10], 503) // nobody knows its whole name
 	for _, at := range []string{"mai", "main/2", "refs/tags/v", oid("c")} {
 		s.want(t, a, "/repositories/1/files?at="+url.QueryEscape(at), 404)
 	}
@@ -134,9 +145,11 @@ func TestUnreadableCommits(t *testing.T) {
 		if got := written(s.want(t, a, "/repositories/1/files/a", 200)); got != "119\n" {
 			t.Errorf("if the answer is %s, a file has %q", way, got)
 		}
-		if text := plainText(s.want(t, a, "/repositories/1/commits", 200)); !strings.Contains(text, "Giteon can't read all of these commits") {
+		page := s.want(t, a, "/repositories/1/commits", 200)
+		if text := plainText(page); !strings.Contains(text, "Giteon can't read all of these commits") || links(page)["Older"] == "" {
 			t.Errorf("if the answer is %s, the commits: %.1000s", way, text)
 		}
+		s.want(t, a, "/repositories/1/files?at="+oid("c119")[:10], 503)
 	}
 	how("c119", "")
 	how("c0", "gone")
@@ -198,18 +211,58 @@ func TestNamesThatAreNotClear(t *testing.T) {
 
 	// Giteon doesn't look through a folder of any length.
 	many := []treeEntry{file("a", "good")}
-	for i := range 20000 {
+	for i := range 70000 {
 		many = append(many, file(fmt.Sprintf("b%05d", i), "good"))
 	}
+	far := append(slices.Clone(many[:2000]), file("a", "bad"))
 	s.forge.set(func() {
-		s.forge.content[1].trees[oid("x1")] = many[:20000]
+		s.forge.content[1].trees[oid("x1")] = many[:70000]
 		s.forge.content[1].trees[oid("m2")] = many
+		s.forge.content[1].trees[oid("m1")] = far
 	})
 	if got := written(s.want(t, a, "/repositories/1/files/a?at="+oid("x1"), 200)); got != "good\n" {
-		t.Errorf("one of 20,000 files has %q", got)
+		t.Errorf("one of 70,000 files has %q", got)
 	}
 	if text := plainText(s.want(t, a, "/repositories/1/files/a?at="+oid("m2"), 404)); !strings.Contains(text, "There is too much in it") {
-		t.Errorf("one of 20,001 files: %s", text)
+		t.Errorf("one of 70,001 files: %s", text)
+	}
+	if text := plainText(s.want(t, a, "/repositories/1/files/a?at="+oid("m1"), 404)); !strings.Contains(text, "is there twice") {
+		t.Errorf("a name that is there twice, far from each other: %s", text)
+	}
+
+	// Somebody can also put such folders into each other. This is how many questions one page may take to the forge.
+	asked := 0
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		for depth := range 50 {
+			list := slices.Clone(many[:2000])
+			if depth < 49 {
+				list = append(list, treeEntry{"d", "040000", oid(fmt.Sprint("depth ", depth+1)), 0})
+			}
+			c.trees[oid(fmt.Sprint("depth ", depth))] = list
+			small := []treeEntry{file("a", "good"), {"d", "040000", oid(fmt.Sprint("small ", depth+1)), 0}}
+			c.trees[oid(fmt.Sprint("small ", depth))] = small
+		}
+		c.trees[oid("m3")] = []treeEntry{{"large", "040000", oid("depth 1"), 0}, {"small", "040000", oid("small 1"), 0}}
+		s.forge.refuse = func(call string) bool {
+			if strings.Contains(call, "/git/trees/") {
+				s.forge.set(func() { asked++ })
+			}
+			return false
+		}
+	})
+	deep := func(name string) string {
+		return "/repositories/1/files/" + name + "/" + strings.Repeat("d/", 48) + "a"
+	}
+	if got := written(s.want(t, a, deep("small"), 200)); got != "good\n" {
+		t.Errorf("a file in 49 folders has %q", got)
+	}
+	s.forge.set(func() { asked = 0 })
+	if text := plainText(s.want(t, a, deep("large"), 404)); !strings.Contains(text, "There is too much in it") {
+		t.Errorf("a file in 49 large folders: %s", text)
+	}
+	if n := s.forge.get(func() int { return asked }); n < 60 || n > 70 {
+		t.Errorf("for one page, Giteon asked %d times about folders", n)
 	}
 }
 
@@ -238,6 +291,33 @@ func TestVersionsToChoose(t *testing.T) {
 		}
 	}
 	s.want(t, a, "/repositories/1/files?at="+oid("m2")[:6], 404)
+
+	// A branch can also be called like something else in full.
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.refs["refs/heads/refs/tags/v1"], c.refs["refs/heads/"+oid("m1")] = oid("m3"), oid("m3")
+	})
+	page = s.want(t, a, "/repositories/1/files", 200)
+	for _, name := range []string{"refs/tags/v1", oid("m1")} {
+		if !strings.Contains(page, `<option value="refs/heads/`+name+`">`+name+`<`) {
+			t.Errorf("the branch %s isn't there: %s", name, page)
+		}
+		for _, main := range []string{"main", name} {
+			s.forge.set(func() { s.forge.main = map[int64]string{1: main} })
+			for at, want := range map[string]string{name: "# One\n", "refs/heads/" + name: "# One\n\nAnd more\n", "": "# One\n\nAnd more\n"} {
+				body := s.want(t, a, "/repositories/1/files/README.md?at="+url.QueryEscape(at), 200)
+				if got := written(body); got != want {
+					t.Errorf("if %s is the default, README.md at %q is %q", main, at, got)
+				}
+			}
+		}
+	}
+	s.forge.set(func() {
+		s.forge.main = nil
+		c := s.forge.content[1]
+		delete(c.refs, "refs/heads/refs/tags/v1")
+		delete(c.refs, "refs/heads/"+oid("m1"))
+	})
 
 	choice := func() (string, map[string]string) {
 		body := s.want(t, a, "/repositories/1/files", 200)
@@ -369,8 +449,203 @@ func TestCommitThatGoesAway(t *testing.T) {
 			return false
 		}
 	})
-	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 404)); !strings.Contains(text, "There is no such commit") || strings.Contains(text, "Say more") || strings.Contains(text, "carol") {
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 404)); !strings.Contains(text, "Giteon doesn't find this commit") || strings.Contains(text, "Say more") || strings.Contains(text, "carol") {
 		t.Errorf("a commit that goes away: %s", text)
 	}
 	s.want(t, a, "/repositories/1/commits/"+oid("m1"), 200)
+}
+
+// Who pushes decides how long names are, and many of them are on one page. Each of these letters takes 12 bytes where Giteon says that it is there.
+func TestLongNamesOnOnePage(t *testing.T) {
+	const zero, most = "\u200b", 1600 << 10
+	s, a := newCode(t)
+	folder := strings.Repeat(zero, 333)
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		one := c.commits[oid("m2")]
+		one.author = strings.Repeat(zero, 600<<10)
+		c.commits[oid("m2")] = one
+		last := oid("m3")
+		for i := range 50 {
+			id := oid(fmt.Sprint("many ", i))
+			c.commits[id] = commit{parents: []string{last}, message: strings.Repeat(zero, 10<<10), author: strings.Repeat(zero, 10<<10), at: time.Now(), began: time.Now()}
+			last = id
+		}
+		c.refs["refs/heads/main"] = last
+		var hidden, quotes []treeEntry
+		for i := range 1000 {
+			hidden = append(hidden, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(zero, 560), "100644", oid("file x"), 1})
+			quotes = append(quotes, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(`"`, 1700), "100644", oid("file x"), 1})
+		}
+		c.trees[oid("m1")] = []treeEntry{{folder, "040000", oid("hidden"), 0}, {"quotes", "040000", oid("quotes"), 0}}
+		c.trees[oid("hidden")], c.trees[oid("quotes")] = hidden, quotes
+		c.refs["refs/heads/"+folder] = oid("m1")
+	})
+	path := url.PathEscape(folder)
+	for address, rows := range map[string]int{
+		"commits/" + oid("m2"):               0,
+		"commits":                            50,
+		"files/" + path + "?at=" + path:      60,
+		"files/quotes?at=" + path:            60,
+		"files/" + path + "?at=" + oid("m1"): 60,
+	} {
+		body := s.want(t, a, "/repositories/1/"+address, 200)
+		if len(body) > most {
+			t.Errorf("%.40s… has %d KB", address, len(body)>>10)
+		}
+		if n := len(listed(body)); n < rows {
+			t.Errorf("%.40s… has only %d rows", address, n)
+		} else if said := fmt.Sprintf("There are 1000 in this folder, and the first %d are here.", n); rows == 60 && !strings.Contains(plainText(body), said) {
+			t.Errorf("%.40s… has %d rows and doesn't say that", address, n)
+		}
+	}
+	if body := s.want(t, a, "/repositories/1", 200); len(body) > most {
+		t.Errorf("the page about the repository has %d KB", len(body)>>10)
+	}
+}
+
+// stalled is somebody who reads the beginning of an answer, and the rest only much later.
+type stalled struct {
+	*httptest.ResponseRecorder
+	began chan struct{}
+	goOn  chan struct{}
+}
+
+func (s stalled) Write(text []byte) (int, error) {
+	s.began <- struct{}{}
+	<-s.goOn
+	return s.ResponseRecorder.Write(text)
+}
+
+// A page is in the memory until somebody has all of it. So a long one keeps its place in the line.
+func TestLongPagesKeepTheirPlace(t *testing.T) {
+	s, a := newCode(t)
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		text := strings.Repeat("x\n", 9000)
+		c.blobs[oid("long")] = text
+		c.trees[oid("m1")] = []treeEntry{{"long", "100644", oid("long"), len(text)}, {"short", "100644", oid("file z"), 1}}
+	})
+	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
+	web.LongestLook = time.Second
+	site, _ := url.Parse(s.URL)
+	for name, then := range map[string]int{"short": 200, "long": 429} {
+		address := "/repositories/1/files/" + name + "?at=old"
+		if n := len(s.want(t, a, address, 200)); (n > 256<<10) != (name == "long") {
+			t.Fatalf("the %s page has %d KB", name, n>>10)
+		}
+		one := stalled{began: make(chan struct{}, 10), goOn: make(chan struct{})}
+		var all sync.WaitGroup
+		for range 3 {
+			all.Go(func() {
+				r := httptest.NewRequestWithContext(t.Context(), "GET", address, nil)
+				for _, c := range a.Jar.Cookies(site) {
+					r.AddCookie(c)
+				}
+				w := stalled{httptest.NewRecorder(), one.began, one.goOn}
+				if s.giteond.ServeHTTP(w, r); w.Code != 200 {
+					t.Errorf("a %s page = %d %s", name, w.Code, w.Body)
+				}
+			})
+		}
+		for range 3 {
+			<-one.began
+		}
+		s.want(t, a, address, then)
+		close(one.goOn)
+		all.Wait()
+		s.want(t, a, address, 200)
+	}
+}
+
+// Git's own program makes no such paths either.
+func TestPathsThatLeadElsewhere(t *testing.T) {
+	s, a := newCode(t)
+	n := 0
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, "/commits") || strings.Contains(call, "/git/") {
+				s.forge.set(func() { n++ })
+			}
+			return false
+		}
+		change := func(name string) string {
+			return fmt.Sprintf("diff --git \"a/%s\" \"b/%s\"\nindex 1111111..2222222 100644\n--- \"a/%s\"\n+++ \"b/%s\"\n@@ -1 +1 @@\n-a\n+b\n", name, name, name, name)
+		}
+		s.forge.content[1].diffs = map[string]string{oid("m2"): change("x/../../../agents") + change(`gr\\374n`) + change("plain")}
+	})
+	for path, says := range map[string]string{
+		"src/../src": "Nothing in a repository should have such a name.", "..": "Nothing in a repository should have such a name.", "src/./a.go": "Nothing in a repository should have such a name.",
+		"src//a.go": "Nothing in a repository should have such a name.", "a\x00": "Nothing in a repository should have such a name.", "gr\xfcn": "Its name isn't UTF-8, so Giteon can't ask for it.",
+	} {
+		for _, address := range []string{"commits?path=" + url.QueryEscape(path), "files/" + strings.ReplaceAll(url.PathEscape(path), ".", "%2E")} {
+			if text := plainText(s.want(t, a, "/repositories/1/"+address, 404)); !strings.Contains(text, says) || !strings.Contains(text, "See all files") {
+				t.Errorf("%s says %s", address, text)
+			}
+		}
+	}
+	if n := s.forge.get(func() int { return n }); n != 0 {
+		t.Errorf("Giteon asked the forge %d times about such paths", n)
+	}
+	body := s.want(t, a, "/repositories/1/commits/"+oid("m2"), 200)
+	if files, open := strings.Count(body, "<details"), strings.Count(body, ">Open the file<"); files != 3 || open != 1 || links(body)["Open the file"] != "/repositories/1/files/plain?at="+oid("m2") {
+		t.Errorf("of %d files, %d lead somewhere: %q", files, open, links(body))
+	}
+}
+
+func TestCommitsWithoutAMessage(t *testing.T) {
+	s := newServer(t)
+	refs, commits := withIDs(map[string]string{"main": "m1"}, []string{"m1 - Begin"})
+	s.history(1, refs, commits...)
+	s.files(1, oid("m1"), map[string]string{"a": "a"})
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		one := c.commits[oid("m1")]
+		one.message = "\n"
+		c.commits[oid("m1")] = one
+	})
+	a := s.signIn(t, alice)
+	for _, page := range []string{"", "/files", "/files/a", "/commits", "/commits/" + oid("m1")} {
+		if body := s.want(t, a, "/repositories/1"+page, 200); !strings.Contains(plainText(body), "A commit without a message") || page != "/commits/"+oid("m1") && links(body)["A commit without a message"] != "/repositories/1/commits/"+oid("m1") {
+			t.Errorf("%q: %s", page, plainText(body))
+		}
+	}
+}
+
+// Trying again wouldn't help, so the page has to say what does.
+func TestSignInEndsInTheMiddle(t *testing.T) {
+	for name, one := range map[string]struct{ address, at string }{
+		"where the branch is":              {"commits", "/commits"},
+		"the history":                      {"commits", "2/commits"},
+		"where a branch is, in other ways": {"files", "/git/refs/heads/main"},
+		"what a commit says":               {"commits/" + oid("m2"), "/git/commits/" + oid("m2")},
+		"what is in a folder":              {"files", "/git/trees/" + oid("m3")},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, a := newCode(t)
+			n := 0
+			at, second := strings.CutPrefix(one.at, "2")
+			s.forge.set(func() {
+				if strings.Contains(at, "refs") {
+					c := s.forge.content[1]
+					odd := c.commits[oid("m3")]
+					odd.odd = true
+					c.commits[oid("m3")] = odd
+				}
+				s.forge.refuse = func(call string) bool {
+					if strings.HasSuffix(call, at) {
+						s.forge.set(func() {
+							if n++; !second || n == 2 {
+								clear(s.forge.access)
+							}
+						})
+					}
+					return false
+				}
+			})
+			if text := plainText(s.want(t, a, "/repositories/1/"+one.address, 401)); !strings.Contains(text, "Your sign-in has ended") {
+				t.Errorf("it says %s", text)
+			}
+		})
+	}
 }

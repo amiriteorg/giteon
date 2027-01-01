@@ -142,32 +142,26 @@ func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.
 		return
 	}
 	wanted := strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
-	c, p := content{Forge: s.publicURL}, &taskPage{}
-	if !s.look(w, r, &c, wanted, func(ctx context.Context, access string, user forge.User) (err error) {
+	s.look(w, r, wanted, func(ctx context.Context, access string, user forge.User, c *content) (err error) {
+		p := &taskPage{}
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
 		}
 		if do != nil {
 			if err := do(ctx, access, user.ID, p, issue); err == nil {
+				c.to = repositories + wanted
 				return nil
 			} else if p.Problem = refusal(err); p.Problem == "" {
 				return err
 			}
+			c.status = http.StatusUnprocessableEntity
 		}
-		return s.readTask(ctx, access, p, issue)
-	}) {
-		return
-	}
-	status := http.StatusOK
-	if do != nil {
-		if p.Problem == "" {
-			http.Redirect(w, r, "/repositories/"+wanted, http.StatusSeeOther)
-			return
+		if err := s.readTask(ctx, access, p, issue); err != nil {
+			return err
 		}
-		status = http.StatusUnprocessableEntity
-	}
-	c.Title, c.Task = p.Title, p
-	s.show(w, status, c)
+		c.Title, c.Task = p.Title, p
+		return nil
+	})
 }
 
 // readTask finds out everything that the page shows.

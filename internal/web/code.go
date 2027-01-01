@@ -2,6 +2,7 @@ package web
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -24,15 +25,18 @@ const (
 	linesOfFile  = 10000
 	longestDiff  = 512 << 10
 	linesOfDiff  = 6000
-	linesAtOnce  = 2000 // of a diff. Files after that are closed
-	oddOfFile    = 5000 // characters that nobody sees, each of which needs several others here
-	pagesOfNames = 20   // that Giteon looks through for a name, in one folder
+	linesAtOnce  = 2000         // of a diff. Files after that are closed
+	oddOfFile    = 5000         // characters that nobody sees, each of which needs several others here
+	longestPath  = 1000         // and name of a version. Every link on a page has both
+	deepest      = 50           // each folder above is a link too
+	pagesOfNames = deepest + 20 // that Giteon looks through for a path. Most folders have one
 	mostTags     = 50
-	longestPath  = 1000 // and name of a version. Every link on a page has both
-	deepest      = 50   // each folder above is a link too
 	longestLink  = 4096 // as on Linux
 	longestText  = 64 << 10
+	longestRows  = 1 << 20 // of a folder. Each has the path and the version in its address
 )
+
+const noMessage = "A commit without a message"
 
 // codePage shows the code at one commit: a folder, a file, its history, or what a commit changes.
 type codePage struct {
@@ -104,7 +108,11 @@ type codeChange struct {
 	Added, Removed int
 	Cut, Unread    bool
 	NotAll         bool // Giteon doesn't understand everything in it
+	Odd            bool // it has too many characters that nobody would see
 }
+
+// Counted says that all of it is here, so the numbers are right.
+func (c *codeChange) Counted() bool { return !c.Cut && !c.Unread && !c.NotAll && !c.Odd }
 
 type changedFile struct {
 	side
@@ -140,46 +148,62 @@ func (s *site) code(w http.ResponseWriter, r *http.Request, here string, do func
 		s.notFound(w)
 		return
 	}
-	c, p := content{Forge: s.publicURL}, &codePage{Here: here, At: r.FormValue("at"), Path: r.PathValue("path")}
+	p := &codePage{Here: here, At: r.FormValue("at"), Path: r.PathValue("path")}
 	if here == "commits" {
 		p.Path = r.FormValue("path")
 	}
 	p.Path, p.At = strings.Clone(strings.Trim(p.Path, "/")), strings.Clone(p.At) // what Giteon remembers by these must not keep the whole address
-	if !s.look(w, r, &c, strings.TrimPrefix(r.URL.RequestURI(), repositories), func(ctx context.Context, access string, _ forge.User) error {
+	s.look(w, r, strings.TrimPrefix(r.URL.RequestURI(), repositories), func(ctx context.Context, access string, _ forge.User, c *content) error {
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
-		}
-		if !p.Permissions.Pull || p.Empty {
-			p.Path, p.At = "", "" // nobody has looked whether that is there
-			return nil
-		}
-		if len(p.Path) > longestPath || strings.Count(p.Path, "/") >= deepest || len(p.At) > longestPath+len("refs/heads/") {
-			p.Path, p.At, p.Branch = "", "", p.DefaultBranch
-			p.Odd = "Its address is too long for the pages here."
-			return nil
-		}
-		ctx, cancel := context.WithTimeout(ctx, LongestLook)
-		defer cancel()
-		switch err := do(ctx, access, p); {
-		case errors.Is(err, forge.ErrNotFound):
-			p.Missing = true // the person may see the code, so they may also hear what isn't there
-		case errors.Is(err, errTwice):
-			p.Odd = "Something in its address is there twice, so it isn't clear which one that is."
-		case errors.Is(err, forge.ErrTooLarge):
-			p.Odd = "There is too much in it for the pages here."
-		default:
+		} else if err := s.readCode(ctx, access, p, do); err != nil {
 			return err
 		}
+		if p.Missing || p.Odd != "" {
+			c.status = http.StatusNotFound
+		}
+		c.Title, c.Code = p.title(), p
 		return nil
-	}) {
-		return
+	})
+}
+
+func (s *site) readCode(ctx context.Context, access string, p *codePage, do func(ctx context.Context, access string, p *codePage) error) error {
+	if !p.Permissions.Pull || p.Empty {
+		p.Path, p.At = "", "" // nobody has looked whether that is there
+		return nil
 	}
-	status := http.StatusOK
-	if p.Missing || p.Odd != "" {
-		status = http.StatusNotFound
+	switch {
+	case len(p.Path) > longestPath || strings.Count(p.Path, "/") >= deepest || len(p.At) > longestPath+len("refs/heads/"):
+		p.Odd = "Its address is too long for the pages here."
+	case !utf8.ValidString(p.Path):
+		p.Odd = "Its name isn't UTF-8, so Giteon can't ask for it."
+	case p.Path != "" && !proper(p.Path):
+		p.Odd = "Nothing in a repository should have such a name."
 	}
-	c.Title, c.Code = p.title(), p
-	s.show(w, status, c)
+	if p.Odd != "" {
+		p.Path, p.At, p.Branch = "", "", p.DefaultBranch
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(ctx, LongestLook)
+	defer cancel()
+	switch err := do(ctx, access, p); {
+	case errors.Is(err, forge.ErrNotFound):
+		p.Missing = true // the person may see the code, so they may also hear what isn't there
+	case errors.Is(err, errTwice):
+		p.Odd = "Something in its address is there twice, so it isn't clear which one that is."
+	case errors.Is(err, forge.ErrTooLarge):
+		p.Odd = "There is too much in it for the pages here."
+	default:
+		return err
+	}
+	return nil
+}
+
+// proper says whether a path leads to itself in an address. Somebody can make others by hand, and Git keeps those too.
+func proper(name string) bool {
+	return utf8.ValidString(name) && !strings.Contains(name, "\x00") && !slices.ContainsFunc(strings.Split(name, "/"), func(part string) bool {
+		return part == "" || part == "." || part == ".."
+	})
 }
 
 var errTwice = errors.New("a name that is in a folder twice")
@@ -203,9 +227,12 @@ func (p *codePage) isID(name string) bool {
 	return objectID.MatchString(name) && (len(name) == 64) == (p.ObjectFormat == "sha256")
 }
 
+// plain says whether a name by itself means the branch that has it, and nothing else.
+func (p *codePage) plain(name string) bool { return !p.isID(name) && !strings.HasPrefix(name, "refs/") }
+
 // readVersion finds out which commit the page is about.
 func (s *site) readVersion(ctx context.Context, access string, p *codePage) error {
-	if p.At == p.DefaultBranch || p.At == "refs/heads/"+p.DefaultBranch {
+	if p.At == p.DefaultBranch && p.plain(p.At) || p.At == "refs/heads/"+p.DefaultBranch {
 		p.At = ""
 	}
 	from := p.At
@@ -235,7 +262,7 @@ func (s *site) readVersion(ctx context.Context, access string, p *codePage) erro
 		}
 		p.At, p.Branch = one.ID, ""
 		return s.readVersion(ctx, access, p)
-	case errors.Is(err, forge.ErrUnavailable) || errors.Is(err, forge.ErrTooLarge): // whatever somebody has written into a commit, its files are there
+	case errors.Is(err, forge.ErrUnavailable): // whatever somebody has written into a commit, its files are there
 		if p.Commit.ID = from; !p.isID(from) {
 			p.Commit.ID, err = s.forge.PointsTo(ctx, access, p.Repository, from)
 			return err
@@ -278,7 +305,7 @@ func (s *site) readVersions(ctx context.Context, access string, p *codePage) {
 	}
 	for _, b := range branches {
 		at := b.Name
-		if p.isID(at) || strings.HasPrefix(at, "refs/") { // it would mean something else
+		if !p.plain(at) {
 			at = "refs/heads/" + at
 		}
 		p.Branches = append(p.Branches, version{inLine(b.Name), at, b.Name == p.Branch})
@@ -317,7 +344,7 @@ func (p *codePage) title() string {
 		return p.Change.Title + " · " + p.FullName
 	case p.Path != "":
 		return inLine(p.Path) + " · " + p.FullName
-	case p.Here == "commits":
+	case p.Here != "files":
 		return "Commits · " + p.FullName
 	}
 	return "Files · " + p.FullName
@@ -405,12 +432,14 @@ func (s *site) find(ctx context.Context, access string, p *codePage) (forge.Entr
 	if p.Path == "" {
 		return here, nil
 	}
+	asked := 0
 	for name := range strings.SplitSeq(p.Path, "/") {
 		if !isFolder(here) {
 			return here, forge.ErrNotFound
 		}
 		found, folder, whole := 0, here.ID, false
-		for page := 1; page <= pagesOfNames; page++ {
+		for page := 1; asked < pagesOfNames; page++ {
+			asked++
 			list, all, err := s.folder(ctx, access, p.Repository, folder, page)
 			if err != nil {
 				return here, err
@@ -482,6 +511,7 @@ func (s *site) readFolder(ctx context.Context, access string, p *codePage, one f
 	for _, e := range list {
 		named[e.Name]++
 	}
+	room := longestRows
 	for _, e := range list {
 		r := row{Name: inLine(e.Name), Folder: isFolder(e), Size: size(e.Size)}
 		switch compare.Mode(e.Mode) {
@@ -495,10 +525,13 @@ func (s *site) readFolder(ctx context.Context, access string, p *codePage, one f
 		if r.Folder {
 			r.Size = ""
 		}
-		if named[e.Name] > 1 || e.Name == "" || e.Name == "." || e.Name == ".." || strings.Contains(e.Name, "/") {
+		if named[e.Name] > 1 || !proper(e.Name) || strings.Contains(e.Name, "/") {
 			r.Kind = "not clear what Git makes of this name"
 		} else {
 			r.Address = p.fileAt(path.Join(p.Path, e.Name), p.At)
+		}
+		if room -= len(r.Name) + len(r.Kind) + len(r.Address); room < 0 {
+			break
 		}
 		p.Folder.Rows = append(p.Folder.Rows, r)
 	}
@@ -536,10 +569,10 @@ func (s *site) readFile(ctx context.Context, access string, p *codePage, one for
 	}
 	if mode == compare.Link {
 		f.Size, f.Kind, f.Link = "", "link", inLine(string(text))
-		if to := string(text); !path.IsAbs(to) && utf8.ValidString(to) {
+		if to := string(text); !path.IsAbs(to) {
 			if to = path.Join(path.Dir(p.Path), to); to == "." {
 				f.Target = p.fileAt("", p.At)
-			} else if to != ".." && !strings.HasPrefix(to, "../") {
+			} else if proper(to) {
 				f.Target = p.fileAt(to, p.At)
 			}
 		}
@@ -625,11 +658,8 @@ func (s *site) readHistory(ctx context.Context, access string, p *codePage, numb
 		}
 		p.History.List, p.History.All, err = s.forge.History(ctx, access, p.Repository, p.Commit.ID, p.Path, number)
 	})
-	if errors.Is(err, forge.ErrTooLarge) || errors.Is(err, forge.ErrUnavailable) { // one of them can be enough. The forge has just told where the version is
+	if errors.Is(err, forge.ErrUnavailable) { // one of them can be enough. The forge has just told where the version is
 		p.History.Unread = true
-		if p.Path == "" {
-			p.History.All = p.Changes
-		}
 	} else if err != nil {
 		return err
 	} else if len(p.History.List) == 0 {
@@ -680,16 +710,14 @@ func (s *site) readChange(ctx context.Context, access string, p *codePage, id st
 
 // message is what somebody has written about a commit.
 func (c *codeChange) message(of forge.Commit) {
-	title, text := of.Subject(), ""
-	if text = without(title, of.Content.Message); len(text) > longestText {
+	title, text := of.Subject(), of.Content.Message
+	if len(text) > longestText {
 		text, c.TextCut = strings.ToValidUTF8(text[:longestText], ""), true
 	}
 	var unseen [2]bool
-	c.Title, unseen[0] = inProse(title)
-	c.Text, unseen[1] = inProse(text)
-	if c.Unseen = unseen[0] || unseen[1]; c.Title == "" {
-		c.Title = "A commit without a message"
-	}
+	c.Title, unseen[0] = inProse(cmp.Or(title, noMessage))
+	c.Text, unseen[1] = inProse(without(title, text))
+	c.Unseen = unseen[0] || unseen[1]
 }
 
 // without returns a message without its title, which stands above it. For a merge, that isn't always the first line.
@@ -702,18 +730,18 @@ func without(title, message string) string {
 }
 
 func (c *codeChange) read(diff string, cut bool, address func(name string) string) {
-	n, end := 0, 0
+	n, end, goesOn := 0, 0, cut // the last file does
 	for line := range strings.Lines(diff) {
 		if n++; n > linesOfDiff || cut && !strings.HasSuffix(line, "\n") {
-			diff, cut = diff[:end], true
+			diff, cut, goesOn = diff[:end], true, !strings.HasPrefix(line, "diff --git ")
 			break
 		}
 		end += len(line)
 	}
 	files, whole := compare.Read(diff)
 	c.Cut, c.NotAll = cut, !cut && !whole
-	if odd(files) {
-		c.Cut, files = true, nil
+	if c.Odd = odd(files); c.Odd {
+		files = nil
 	}
 	open := 0
 	for i := range files {
@@ -729,7 +757,7 @@ func (c *codeChange) read(diff string, cut bool, address func(name string) strin
 		if one.Open {
 			open += n
 		}
-		if one.Cut = c.Cut && i == len(files)-1; f.Kind != compare.Gone && (!one.Cut || len(f.Parts) > 0) {
+		if one.Cut = goesOn && i == len(files)-1; f.Kind != compare.Gone && (!one.Cut || len(f.Parts) > 0) && proper(f.Name) {
 			one.Address = address(f.Name)
 		}
 		c.Files = append(c.Files, one)

@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -61,7 +62,39 @@ func TestMemoryCountsNames(t *testing.T) {
 	if _, _, err := s.folder(t.Context(), "", forge.Repository{FullName: "a/b"}, "1", 1); err != nil || s.known.folders.size < 100*1000 {
 		t.Errorf("a folder with 100 KB of names counts as %d bytes: %v", s.known.folders.size, err)
 	}
-	if _, _, err := s.last(t.Context(), "", forge.Repository{FullName: "a/b"}, "1", long+long); err != nil || s.known.lasts.size < 3*1000 {
-		t.Errorf("a commit with 3 KB of names counts as %d bytes: %v", s.known.lasts.size, err)
+	if _, _, err := s.last(t.Context(), "", forge.Repository{FullName: "a/b"}, "1", long+long); err != nil || s.known.lasts.size < 2700 { // of the author's name, only the beginning is shown
+		t.Errorf("a commit with 2 KB for its path counts as %d bytes: %v", s.known.lasts.size, err)
 	}
+}
+
+// What Giteon shows of a commit is short. What its author has written can be long, and must not stay behind that.
+func TestMemoryHasNoWholeMessages(t *testing.T) {
+	rest := strings.Repeat("x", 1<<20)
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Total-Count", "1")
+		_, _ = fmt.Fprintf(w, `[{"sha": "1", "commit": {"message": "Say\n\n%s", "author": {"name": "carol"}}}]`, rest)
+	}))
+	defer fake.Close()
+	at, _ := url.Parse(fake.URL)
+	s := &site{forge: forge.New(at, at, "", "", ""), known: newKnown()}
+	used := func() int64 {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return int64(m.HeapAlloc)
+	}
+	before := used()
+	for i := range 30 {
+		if one, _, err := s.last(t.Context(), "", forge.Repository{FullName: "a/b"}, "1", fmt.Sprint(i)); err != nil || one.Subject() != "Say" {
+			t.Fatalf("the last commit is %.100q: %v", one.Content.Message, err)
+		}
+		if list, _, err := s.commits(t.Context(), "", forge.Repository{FullName: "a/b"}, fmt.Sprintf("%040d", i), "", 1); err != nil || list[0].Subject() != "Say" {
+			t.Fatalf("the commits are %.100v: %v", list, err)
+		}
+	}
+	if more := used() - before; more > 8<<20 {
+		t.Errorf("after 60 commits with long messages, Giteon needs %d KB more", more>>10)
+	}
+	runtime.KeepAlive(s)
 }

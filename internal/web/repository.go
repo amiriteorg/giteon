@@ -147,9 +147,14 @@ func (l *looks) next() {
 
 var errBusy = errors.New("too many pages about repositories at once")
 
-// look makes a page about a repository, for which somebody may have to wait in line. It returns false if it has shown
-// something else instead. After signing in, people get to what they wanted.
-func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted string, do func(ctx context.Context, access string, user forge.User) error) bool {
+// longPage is one that keeps its place until somebody has all of it. Otherwise, who reads slowly could fill the memory with them.
+const longPage = 256 << 10
+
+// look shows a page about a repository, for which somebody may have to wait in line. After signing in, people get to what
+// they wanted.
+func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do func(ctx context.Context, access string, user forge.User, c *content) error) {
+	c, sent := content{Forge: s.publicURL, status: http.StatusOK}, false
+	var made []byte
 	err := s.auth.Do(r, func(ctx context.Context, access string) error {
 		user, err := s.forge.User(ctx, access)
 		if err != nil {
@@ -163,9 +168,21 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted s
 			return errBusy
 		}
 		defer end()
-		return do(ctx, access, user)
+		if err = do(ctx, access, user, &c); err != nil || c.to != "" {
+			return err
+		}
+		if made, err = s.make(c); err == nil && len(made) > longPage {
+			s.send(w, c.status, made)
+			sent = true
+		}
+		return err
 	})
 	switch {
+	case sent:
+	case err == nil && c.to != "":
+		http.Redirect(w, r, c.to, http.StatusSeeOther)
+	case err == nil:
+		s.send(w, c.status, made)
 	case errors.Is(err, forge.ErrSignedOut):
 		s.signInFor(w, r, wanted)
 	case errors.Is(err, forge.ErrNotFound):
@@ -174,20 +191,18 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted s
 		w.Header().Set("Retry-After", "5")
 		s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once",
 			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.RequestURI(), Action: "Try again"})
-	case err != nil:
+	default:
 		s.fail(w, r, err)
 	}
-	return err == nil
 }
 
 func (s *site) repository(w http.ResponseWriter, r *http.Request) {
-	c := content{Forge: s.publicURL}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		s.notFound(w)
 		return
 	}
-	if s.look(w, r, &c, strconv.FormatInt(id, 10), func(ctx context.Context, access string, _ forge.User) error {
+	s.look(w, r, strconv.FormatInt(id, 10), func(ctx context.Context, access string, _ forge.User, c *content) error {
 		p := &repositoryPage{}
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
@@ -205,9 +220,7 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		return s.readWork(ctx, access, p)
-	}) {
-		s.show(w, http.StatusOK, c)
-	}
+	})
 }
 
 // workers returns the agents that may work in a repository, and the names of the people who may write there. An agent can

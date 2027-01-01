@@ -65,7 +65,7 @@ func (c *Client) text(ctx context.Context, access, path string, query url.Values
 	return text, cut, err
 }
 
-// Commit returns one with everything that its author has written. id can also be the beginning of its name.
+// Commit returns one with its whole message. id can also be the beginning of its name.
 func (c *Client) Commit(ctx context.Context, access string, r Repository, id string) (one Commit, err error) {
 	query := url.Values{"stat": {"false"}, "verification": {"false"}, "files": {"false"}}
 	text, _, err := c.text(ctx, access, "repos/"+r.FullName+"/git/commits/"+url.PathEscape(id), query, maxAnswer) // get would shorten what the author has written
@@ -76,6 +76,7 @@ func (c *Client) Commit(ctx context.Context, access string, r Repository, id str
 	} else if !strings.HasPrefix(one.ID, id) { // there is a branch with this name
 		return one, ErrNotFound
 	}
+	one.Content.Author.Name = cut(one.Content.Author.Name)
 	return one, nil
 }
 
@@ -111,20 +112,22 @@ func (c *Client) DiffOf(ctx context.Context, access string, r Repository, id str
 // PageOfHistory is how many commits the forge tells at once. If they are those of one path, it doesn't let anybody choose that.
 const PageOfHistory = 50
 
-// History returns one page of the commits up to from, the newest first, and how many there are. With a path, it has only those that change
-// something there.
+// History returns one page of the commits up to from, the newest first, and how many there are, if the forge says that much before it fails.
+// With a path, it has only those that change something there.
 func (c *Client) History(ctx context.Context, access string, r Repository, from, path string, page int) (list []Commit, total int, err error) {
 	query := url.Values{"sha": {from}, "stat": {"false"}, "files": {"false"}, "verification": {"false"}, "page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(PageOfHistory)}}
 	if path != "" {
 		query.Set("path", ":(literal)"+path) // otherwise, Git takes some names for a pattern, such as app/[slug]
 	}
 	header, err := c.do(ctx, access, http.MethodGet, "repos/"+r.FullName+"/commits", query, nil, &list, size{maxPage, maxAnswer})
+	total, wrong := strconv.Atoi(header.Get("X-Total-Count"))
 	if err != nil {
-		return nil, 0, err
+		return nil, total, err
+	} else if wrong != nil || slices.ContainsFunc(list, func(one Commit) bool { return one.ID == "" }) {
+		return nil, total, fmt.Errorf("%w: a list without its total, or a commit without a name", ErrUnavailable)
 	}
-	total, err = strconv.Atoi(header.Get("X-Total-Count"))
-	if err != nil || slices.ContainsFunc(list, func(one Commit) bool { return one.ID == "" }) {
-		return nil, 0, fmt.Errorf("%w: a list without its total, or a commit without a name", ErrUnavailable)
+	for i := range list {
+		list[i].shorten()
 	}
 	return list, total, nil
 }

@@ -16,8 +16,8 @@ import (
 var MergeAgain = 30 * time.Second
 
 // known remembers what the forge said about commits, for all people. Their ids are made from what is in them, so an answer
-// about ids stays right. But it says nothing about who may see it. So Giteon looks here only for ids that the forge has
-// told this person a moment ago.
+// about ids stays right. But it says nothing about who may see it. So Giteon looks here only for a repository that the forge has
+// shown this person a moment ago, and for ids that the forge has told them, or that are in the address.
 type known struct {
 	commits *memory[between, commits]
 	merges  *memory[merge, merged]
@@ -132,7 +132,7 @@ func (s *site) asked(ctx context.Context, access string, r forge.Repository, one
 	return work, err
 }
 
-// folder returns a part of what is in a folder. The forge has named it to this person a moment ago, in the folder above or as a commit.
+// folder returns a part of what is in a folder.
 func (s *site) folder(ctx context.Context, access string, r forge.Repository, id string, page int) ([]forge.Entry, int, error) {
 	key := part{r.ID, id, page}
 	if l, found := s.known.folders.get(key); found {
@@ -162,8 +162,7 @@ func (s *site) last(ctx context.Context, access string, r forge.Repository, comm
 	} else if len(list) == 0 {
 		return forge.Commit{}, 0, forge.ErrNotFound
 	}
-	one := forge.Commit{ID: strings.Clone(list[0].ID)}
-	one.Content.Message, one.Content.Author = strings.Clone(list[0].Subject()), list[0].Content.Author
+	one := forge.Commit{ID: strings.Clone(list[0].ID), Content: list[0].Content}
 	s.known.lasts.put(key, commits{[]forge.Commit{one}, all}, 500+len(commit)+len(path)+len(one.Content.Message)+len(one.Content.Author.Name))
 	return one, all, nil
 }

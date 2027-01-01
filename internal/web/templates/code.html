@@ -48,8 +48,8 @@
   {{template "change" .}}
   {{- else if eq .Here "commit"}}
   <div class="empty">
-    <h2>There is no such commit</h2>
-    <p>It may have another name, or nobody has pushed it here. <a href="/repositories/{{.ID}}/commits">See all commits</a></p>
+    <h2>Giteon doesn't find this commit</h2>
+    <p>It may have another name, a branch may have the same one, or nobody has pushed it here. <a href="/repositories/{{.ID}}/commits">See all commits</a></p>
   </div>
   {{- else}}
   <div class="bar">
@@ -90,7 +90,7 @@
     {{- else if and .History .History.All (not .Missing)}}
     <p class="last">{{.History.All}} commit{{if ne .History.All 1}}s{{end}}</p>
     {{- else if and .Last (not .Missing)}}
-    <p class="last"><a href="{{.CommitAt .Last.ID}}">{{line .Last.Subject}}</a> <span>{{line .Last.Content.Author.Name}}, <time datetime="{{.Last.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Last.Content.Author.Date.Format "2 January 2006"}}</time></span>{{if .Folder}} <a href="{{.Commits}}">{{.Changes}} commit{{if ne .Changes 1}}s{{end}}</a>{{end}}</p>
+    <p class="last"><a href="{{.CommitAt .Last.ID}}">{{subject .Last}}</a> <span>{{line .Last.Content.Author.Name}}, <time datetime="{{.Last.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Last.Content.Author.Date.Format "2 January 2006"}}</time></span>{{if .Folder}} <a href="{{.Commits}}">{{.Changes}} commit{{if ne .Changes 1}}s{{end}}</a>{{end}}</p>
     {{- end}}
   </div>
   {{- if .Missing}}
@@ -143,7 +143,7 @@
   <p class="note">{{.}}</p>
   {{- end}}
   {{- with .File.Link}}
-  <p class="note">It leads to {{if $.File.Target}}<a href="{{$.File.Target}}"><code>{{.}}</code></a>{{else}}<code>{{.}}</code>, which isn't in this repository{{end}}.</p>
+  <p class="note">It leads to {{if $.File.Target}}<a href="{{$.File.Target}}"><code>{{.}}</code></a>{{else}}<code>{{.}}</code>. Giteon can't follow it there{{end}}.</p>
   {{- end}}
   {{- with .File.Lines}}
   <pre class="code">{{range .}}<a id="L{{.Number}}" href="#L{{.Number}}" tabindex="-1" aria-hidden="true"></a>{{.Text}}
@@ -159,7 +159,7 @@
   {{- else}}
   <ol class="rows commits">
     {{- range .History.List}}
-    <li><a href="{{$.CommitAt .ID}}">{{line .Subject}}</a> <span>{{line .Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span> <a class="files-at" href="{{$.FilesOf .ID}}"><code>{{short .ID}}</code><span class="hidden">, the files as they were then</span></a></li>
+    <li><a href="{{$.CommitAt .ID}}">{{subject .}}</a> <span>{{line .Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span> <a class="files-at" href="{{$.FilesOf .ID}}"><code>{{short .ID}}</code><span class="hidden">, the files as they were then</span></a></li>
     {{- end}}
   </ol>
   {{- end}}
@@ -194,8 +194,8 @@
   {{- with .Change}}
   <section class="beside" aria-labelledby="changes">
     <div class="legend">
-      <h2 id="changes">{{if .Unread}}What it changes{{else}}{{if .Cut}}The first {{end}}{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}{{end}}</h2>
-      {{- if and .Files (not .Cut)}}
+      <h2 id="changes">{{if and .Files (or .Cut .Counted)}}{{if and .Cut (eq (len .Files) 1)}}The first file{{else}}{{if .Cut}}The first {{end}}{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}{{end}}{{else}}What it changes{{end}}</h2>
+      {{- if and .Files .Counted}}
       <p>{{if gt (len $.Commit.Parents) 1}}Compared with the first one it was made on {{end}}<span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></p>
       {{- end}}
     </div>
@@ -217,6 +217,8 @@
     {{- end}}
     {{- if .Unread}}
     <p class="note">Giteon couldn't read it in time. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">Look at it in the forge</a></p>
+    {{- else if .Odd}}
+    <p class="note">It has too many characters that nobody would see, so its lines aren't here. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">Look at it in the forge</a></p>
     {{- else if .Cut}}
     <p class="note">{{if .Files}}Only the beginning is here{{else}}It is too long to show it here{{end}}. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">See all of it in the forge</a></p>
     {{- else if .NotAll}}

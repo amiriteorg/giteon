@@ -54,8 +54,11 @@ func (c Commit) Subject() string {
 // cut shortens what is shown in one line. Its author decides how long it is.
 func cut(text string) string {
 	const most = 200
-	if letters := []rune(text); len(letters) > most {
-		return strings.TrimSpace(string(letters[:most])) + "…"
+	n := 0
+	for i := range text { // it can have millions of letters
+		if n++; n > most {
+			return strings.TrimSpace(text[:i]) + "…"
+		}
 	}
 	return text
 }
@@ -88,14 +91,17 @@ func (c *Client) Commits(ctx context.Context, access string, r Repository, from,
 		return nil, total, err
 	}
 	for i := range list {
-		one := &list[i]
-		if one.ID == "" {
+		if list[i].ID == "" {
 			return nil, 0, fmt.Errorf("%w: a commit without a name", ErrUnavailable)
 		}
-		// Giteon may remember this for long, so there must not be the whole message behind it.
-		one.Content.Message, one.Content.Author.Name = strings.Clone(one.Subject()), strings.Clone(cut(one.Content.Author.Name))
+		list[i].shorten()
 	}
 	return list, total, nil
+}
+
+// shorten keeps of each text what lists show. Giteon may remember this for long, so there must not be the whole message behind it.
+func (c *Commit) shorten() {
+	c.Content.Message, c.Content.Author.Name = strings.Clone(c.Subject()), strings.Clone(cut(c.Content.Author.Name))
 }
 
 // Branch is a branch and its last commit.
