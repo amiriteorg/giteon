@@ -142,11 +142,11 @@ func TestTasks(t *testing.T) {
 		t.Fatal(err)
 	}
 	blocks := regexp.MustCompile("(?s)```sh\n(.*?)```").FindAllStringSubmatch(string(guide), -1)
-	if len(blocks) != 2 {
+	if len(blocks) != 3 {
 		t.Fatalf("docs/agents.md has %d scripts", len(blocks))
 	}
-	script := "set -euo pipefail\n" + blocks[0][1] + blocks[1][1]
-	for _, change := range [][2]string{{`"12"`, fmt.Sprintf("%q", fmt.Sprint(made.ID))}, {"/git/12.git", fmt.Sprintf("/git/%d.git", made.ID)}, {"agents/fixer/", "agents/" + bobs.name + "/"},
+	script := "set -euo pipefail\n" + blocks[0][1] + blocks[1][1] + "cd ..\n" + blocks[2][1]
+	for _, change := range [][2]string{{"/git/12.git", fmt.Sprintf("/git/%d.git", made.ID)}, {"agents/fixer/", "agents/" + bobs.name + "/"},
 		{"TASK=3", "TASK=" + task}, {"Count the last high water of a year", "Add the third"},
 		{"# … do what the text says, and commit it", `printf 'low\nhigh\nlow\nhigh\nlow\nhigh\n' > tides.txt; git commit -q -am "Change the list"; printf %s "$TALK" > ../summary.txt`}} {
 		if n := strings.Count(script, change[0]); n == 0 {
@@ -162,7 +162,7 @@ func TestTasks(t *testing.T) {
 	if err := json.Unmarshal([]byte(out[strings.LastIndex(strings.TrimSpace(out), "\n")+1:]), &first); err != nil {
 		t.Fatalf("the script printed %s", out)
 	}
-	work1, branch, commit := filepath.Join(home, "work"), first["branch"].(string), first["commit"].(string)
+	work1, branch, commit := filepath.Join(home, "issue"), first["branch"].(string), first["commit"].(string)
 	if again := propose(bobs, task, branch, commit, "Add the third", talk, http.StatusOK); fmt.Sprint(again) != fmt.Sprint(first) {
 		t.Errorf("proposing again: %v, before %v", again, first)
 	}

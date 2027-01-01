@@ -551,25 +551,25 @@ func TestDocumentedCommands(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, script, _ := strings.Cut(string(guide), "```sh\n")
-	script, _, _ = strings.Cut(script, "```")
+	scripts := regexp.MustCompile("(?s)```sh\n(.*?)```").FindAllStringSubmatch(string(guide), -1)
+	script := scripts[0][1] + scripts[1][1]
 	res, page := s.request(t, c, "POST", "/agents", func(r *http.Request) {
 		r.Body = io.NopCloser(strings.NewReader("name=other"))
 		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	})
 	blocks := regexp.MustCompile(`(?s)<pre[^>]*>(.*?)</pre>`).FindAllStringSubmatch(page, -1)
-	if res.StatusCode != 200 || len(blocks) != 2 {
+	if res.StatusCode != 200 || len(blocks) != 3 {
 		t.Fatalf("the page with a key = %d: %s", res.StatusCode, page)
 	}
 	for name, script := range map[string]string{
 		"guide":   script,
-		"page":    html.UnescapeString(blocks[1][1]) + "\ncd 1 && git switch -q -c agents/fixer/from-the-page && git push -q origin HEAD",
-		"control": strings.ReplaceAll(script, `"credential.$GITEON_URL.helper"`, "credential.helper"),
+		"page":    html.UnescapeString(blocks[1][1]) + "\ngit clone $GITEON_URL/git/1.git && cd 1 && git switch -q -c agents/fixer/from-the-page && git push -q origin HEAD",
+		"control": strings.ReplaceAll(script, "credential.$GITEON_URL.", "credential."),
 	} {
 		home := t.TempDir()
 		run := func(script string) (string, error) {
 			t.Helper()
-			cmd := exec.CommandContext(t.Context(), "sh", "-e", "-c", strings.NewReplacer(`"12"`, `"1"`, "/git/12.git", "/git/1.git").Replace(script))
+			cmd := exec.CommandContext(t.Context(), "sh", "-e", "-c", strings.ReplaceAll(script, "/git/12.git", "/git/1.git"))
 			cmd.Dir = home
 			ca := strings.TrimPrefix(s.gitEnv(t, "")[0], "GIT_SSL_CAINFO=")
 			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + home, "GIT_CONFIG_SYSTEM=/dev/null", "GIT_TERMINAL_PROMPT=0", "GIT_SSL_CAINFO=" + ca, "CURL_CA_BUNDLE=" + ca,
@@ -581,7 +581,7 @@ func TestDocumentedCommands(t *testing.T) {
 		got = nil
 		mu.Unlock()
 		// Another helper is there already, as on many computers.
-		out, err := run("git config --global credential.helper store\n" + script + "\ngit ls-remote $STRANGER/x.git || echo refused")
+		out, err := run("git config --global credential.helper store\n" + script + "\ngit ls-remote $STRANGER/git/1.git || echo refused")
 		if err != nil || !strings.Contains(out, "refused") {
 			t.Fatalf("%s: %v: %s", name, err, out)
 		}
@@ -618,7 +618,7 @@ func TestAgentLimits(t *testing.T) {
 	if ends, err := time.Parse(time.RFC3339, field(t, body, "expires_at")); err != nil || time.Until(ends) > 30*time.Minute {
 		t.Errorf("the lease outlives the access: %s", body)
 	}
-	s.exec(t, "INSERT INTO leases (id, agent_id, repository_id, expires_at) SELECT sha256(n::text::bytea), $1::text::bigint, 1, now() + interval '1 minute' FROM generate_series(1, 99) n", id)
+	s.exec(t, "INSERT INTO leases (id, agent_id, repository_id, expires_at) SELECT sha256(n::text::bytea), $1::text::bigint, 1, now() + interval '1 minute' FROM generate_series(1, 999) n", id)
 	s.call(t, s.browser(t), "POST", "/api/v1/leases", `{"repository": "1"}`, 429, "", withKey(key))
 	s.exec(t, "UPDATE leases SET expires_at = now()")
 	s.exec(t, "UPDATE agent_access SET expires_at = now() + interval '1 hour'")

@@ -414,14 +414,14 @@ func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []T
 	return a, list, err
 }
 
-// open returns a task for the agent that has a lease, and the issue as the agent's owner sees it now.
-func (s *Service) open(ctx context.Context, lease string, id int64) (l agents.Lease, t Task, i forge.Issue, err error) {
+// open returns a task for the agent that has a key or a lease, and the issue as the agent's owner sees it now.
+func (s *Service) open(ctx context.Context, token string, id int64) (l agents.Lease, t Task, i forge.Issue, err error) {
 	t, err = one(s.list(ctx, "id = $1", id))
 	if err != nil && !errors.Is(err, ErrNoTask) {
 		return l, t, i, err
 	}
-	// Without a task, this still says whether the lease is any good.
-	if l, err = s.agents.Check(ctx, lease, t.Repository); errors.Is(err, agents.ErrNotAllowed) {
+	// Without a task, this still says whether the key or the lease is any good.
+	if l, err = s.agents.Enter(ctx, token, t.Repository); errors.Is(err, agents.ErrNotAllowed) {
 		err = ErrNoTask
 	}
 	if err != nil {
@@ -448,8 +448,8 @@ func (s *Service) open(ctx context.Context, lease string, id int64) (l agents.Le
 }
 
 // Read returns a task to an agent, with the text of its issue.
-func (s *Service) Read(ctx context.Context, lease string, id int64) (Task, forge.Issue, error) {
-	l, t, i, err := s.open(ctx, lease, id)
+func (s *Service) Read(ctx context.Context, token string, id int64) (Task, forge.Issue, error) {
+	l, t, i, err := s.open(ctx, token, id)
 	if err == nil {
 		_, err = s.db.Exec(ctx, "UPDATE task_agents SET read_at = now() WHERE task_id = $1 AND agent_id = $2 AND read_at IS NULL", id, l.Agent.ID)
 	}
@@ -550,8 +550,8 @@ func (s *Service) claim(ctx context.Context, t *turn, branch, commit, base strin
 
 // Propose opens a pull request for an agent's work, as the agent's owner, or changes the one that is there. New says that
 // there was none. Doing it again changes nothing.
-func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) (p Proposal, isNew bool, err error) {
-	l, t, i, err := s.open(ctx, lease, id)
+func (s *Service) Propose(ctx context.Context, token string, id int64, o Offer) (p Proposal, isNew bool, err error) {
+	l, t, i, err := s.open(ctx, token, id)
 	if err != nil {
 		return p, false, err
 	} else if err := o.check(l.Agent); err != nil {

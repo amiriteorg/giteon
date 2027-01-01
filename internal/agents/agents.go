@@ -10,6 +10,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -49,9 +50,9 @@ const (
 	Longest = 90 * 24 * time.Hour
 
 	leaseLife   = time.Hour
-	mostAgents  = 50  // of one person
-	mostNames   = 200 // the same, with those that were removed
-	mostLeases  = 100 // of one agent at a time
+	mostAgents  = 50   // of one person
+	mostNames   = 200  // the same, with those that were removed
+	mostLeases  = 1000 // of one agent at a time. Git gets one each time that it needs a password
 	keyPrefix   = "giteon_agent_"
 	leasePrefix = "giteon_lease_"
 )
@@ -264,24 +265,37 @@ type Lease struct {
 	Until      time.Time
 }
 
-// Lease makes one for the agent that has the key.
-func (s *Service) Lease(ctx context.Context, key string, repository int64) (l Lease, err error) {
+// Enter returns what an agent's key or lease opens at this moment. Git never gets in with a key, because Git's settings and
+// addresses are where secrets get lost.
+func (s *Service) Enter(ctx context.Context, token string, repository int64) (Lease, error) {
+	if strings.HasPrefix(token, leasePrefix) {
+		return s.Check(ctx, token, repository)
+	}
+	return s.enter(ctx, token, repository)
+}
+
+// enter returns what a lease would open for the agent that has the key.
+func (s *Service) enter(ctx context.Context, key string, repository int64) (l Lease, err error) {
 	a, list, err := s.Who(ctx, key)
 	if err != nil {
 		return l, err
 	}
-	allowed := false
-	for _, x := range list {
-		allowed = allowed || x.Repository == repository
-	}
-	if !allowed {
+	at := slices.IndexFunc(list, func(x Access) bool { return x.Repository == repository })
+	if at < 0 {
 		return l, ErrNotAllowed
 	}
-	r, err := s.open(ctx, a, repository)
-	if err != nil {
+	l = Lease{Agent: a, Until: list[at].Until}
+	l.Repository, err = s.open(ctx, a, repository)
+	return l, err
+}
+
+// Lease makes one for the agent that has the key.
+func (s *Service) Lease(ctx context.Context, key string, repository int64) (l Lease, err error) {
+	if l, err = s.enter(ctx, key, repository); err != nil {
 		return l, err
 	}
-	l = Lease{Token: secret(leasePrefix), Agent: a, Repository: r}
+	a := l.Agent
+	l.Token = secret(leasePrefix)
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		// The key may have been replaced since then, and the access ended. The lock makes the one who does that wait, or
 		// shows here what they did.

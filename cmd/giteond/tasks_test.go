@@ -832,7 +832,8 @@ func TestProposing(t *testing.T) {
 		code        string
 	}{
 		"no lease":           {"giteon_lease_nothing", offer(branch, good, title, ""), 401, "unauthenticated"},
-		"the key":            {w.keys["fixer"], offer(branch, good, title, ""), 401, "unauthenticated"},
+		"no key":             {"giteon_agent_nothing", offer(branch, good, title, ""), 401, "unauthenticated"},
+		"another's key":      {w.keys["scout"], offer("agents/scout/x", name("b1"), title, ""), 404, "not_found"},
 		"another agent":      {w.leases["scout"], offer("agents/scout/x", name("b1"), title, ""), 404, "not_found"},
 		"another repository": {elsewhere, offer(branch, good, title, ""), 404, "not_found"},
 		"another's branch":   {w.leases["fixer"], offer("agents/scout/x", name("b1"), title, ""), 400, "invalid_request"},
