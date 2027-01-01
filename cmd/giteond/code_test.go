@@ -305,7 +305,7 @@ func TestOddNamesOfVersions(t *testing.T) {
 		s.forge.refuse = func(call string) bool {
 			mu.Lock()
 			defer mu.Unlock()
-			if strings.HasSuffix(call, "/commits") {
+			if strings.HasSuffix(call, "/commits") || strings.Contains(call, "/git/commits/") {
 				asked++
 			}
 			return false
@@ -317,6 +317,7 @@ func TestOddNamesOfVersions(t *testing.T) {
 			s.want(t, a, "/repositories/1/"+page+"?at="+url.QueryEscape(name), 404)
 			s.want(t, a, "/repositories/1/"+page+"?at="+url.QueryEscape("refs/tags/"+name), 404)
 		}
+		s.want(t, a, "/repositories/1/commits/"+url.PathEscape(name), 404)
 	}
 	if n := calls(); n != 0 {
 		t.Errorf("Giteon asked the forge %d times for names that no branch can have", n)
@@ -548,7 +549,7 @@ func TestCommitPage(t *testing.T) {
 		t.Errorf("with the beginning of its name, the commit looks different: %s", short)
 	}
 	// The forge writes the message above the changes of a first commit.
-	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m1"), 200)); !strings.Contains(text, "1 file +1 −0 README.md +1 −0 This commit makes this file. Open the file Line 1 +# One") || strings.Contains(text, "made on") {
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m1"), 200)); !strings.Contains(text, "1 file +1 −0 README.md +1 −0 This commit makes this file. Open the file Line 1 +# One") || strings.Contains(text, "made on") || strings.Contains(text, "doesn't understand") {
 		t.Errorf("the first commit: %s", text)
 	}
 	// This one is the merge of a pull request, and changes nothing.
@@ -591,24 +592,22 @@ func TestCommitPage(t *testing.T) {
 		t.Errorf("a message with something that nobody sees: %s", text)
 	}
 
-	// If the sign-in gets a new token in the middle, the page comes as if nothing had happened.
-	once := sync.OnceFunc(func() { s.forge.set(func() { clear(s.forge.access) }) })
-	s.forge.set(func() {
-		s.forge.refuse = func(call string) bool {
-			if strings.HasSuffix(call, ".diff") {
-				once()
-			}
-			return false
-		}
-	})
-	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 200)); !strings.Contains(text, "+come") {
-		t.Errorf("with a new token in the middle: %s", text)
-	}
-
 	// The message is worth something without the lines.
 	s.forge.set(func() { s.forge.refuse = func(call string) bool { return strings.HasSuffix(call, ".diff") } })
 	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("x1"), 200)); !strings.Contains(text, "Try it") || !strings.Contains(text, "Giteon couldn't read it in time.") {
 		t.Errorf("a commit whose lines can't be read: %s", text)
+	}
+	// But if the forge doesn't know the person any more, trying again doesn't help.
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, ".diff") {
+				s.forge.set(func() { clear(s.forge.access) })
+			}
+			return false
+		}
+	})
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("x1"), 401)); !strings.Contains(text, "Your sign-in has ended") {
+		t.Errorf("a sign-in that ends in the middle: %s", text)
 	}
 }
 
