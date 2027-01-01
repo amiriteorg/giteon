@@ -1,0 +1,227 @@
+{{define "places"}}
+    <nav class="places" aria-label="{{.FullName}}">
+      {{- if and .Permissions.Pull (not .Empty)}}
+      <a class="button plain" href="/repositories/{{.ID}}/files"{{if eq .Here "files"}} aria-current="true"{{end}}>Files</a>
+      <a class="button plain" href="/repositories/{{.ID}}/commits"{{if or (eq .Here "commits") (eq .Here "commit")}} aria-current="true"{{end}}>Commits</a>
+      {{- end}}
+      {{- if .Issues}}
+      <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
+      {{- end}}
+      {{- if and .PullRequests .Permissions.Pull}}
+      <a class="button plain" href="{{.HTMLURL}}/pulls">Pull requests</a>
+      {{- end}}
+    </nav>
+{{- end}}
+{{define "no-code"}}
+  <div class="empty">
+    <h2>You can't see the code</h2>
+    <p>Its owner shares other parts of this repository with you, but not the code.</p>
+  </div>
+{{- end}}
+{{define "code"}}
+  <div class="heading">
+    <div>
+      <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
+      {{- if .Change}}
+      <h1 class="long">{{.Change.Title}}</h1>
+      {{- else if and .Path (eq .Here "files")}}
+      <h1 class="path"><a href="{{.Files}}">Files</a>{{range .Crumbs}}<span>/</span><wbr><a href="{{.Address}}">{{.Name}}</a>{{end}}</h1>
+      {{- else}}
+      <h1>{{if eq .Here "files"}}Files{{else}}Commits{{end}}</h1>
+      {{- end}}
+    </div>
+    {{template "places" .}}
+  </div>
+  {{- if not .Permissions.Pull}}
+  {{template "no-code"}}
+  {{- else if .Empty}}
+  <div class="empty">
+    <h2>Nothing is in it yet</h2>
+    <p>Files and commits are here as soon as somebody has pushed something. <a href="/repositories/{{.ID}}">See how</a></p>
+  </div>
+  {{- else if .Change}}
+  {{template "change" .}}
+  {{- else if eq .Here "commit"}}
+  <div class="empty">
+    <h2>There is no such commit</h2>
+    <p>It may have another name, or nobody has pushed it here. <a href="/repositories/{{.ID}}/commits">See all commits</a></p>
+  </div>
+  {{- else}}
+  <div class="bar">
+    <form action="{{.Action}}">
+      {{- if and .Path (eq .Here "commits")}}
+      <input type="hidden" name="path" value="{{.Path}}">
+      {{- end}}
+      <label class="hidden" for="at">Branch or tag</label>
+      <select id="at" name="at">
+        {{- with .Other}}
+        <option value="{{.At}}" selected>{{.Name}}</option>
+        {{- end}}
+        {{- if .Branches}}
+        <optgroup label="Branches">
+          {{- range .Branches}}
+          <option value="{{.At}}"{{if .On}} selected{{end}}>{{.Name}}</option>
+          {{- end}}
+        </optgroup>
+        {{- end}}
+        {{- if .Tags}}
+        <optgroup label="Tags">
+          {{- range .Tags}}
+          <option value="{{.At}}"{{if .On}} selected{{end}}>{{.Name}}</option>
+          {{- end}}
+        </optgroup>
+        {{- end}}
+      </select>
+      <button class="plain">Show</button>
+    </form>
+    {{- if .MoreBranches}}
+    <p><a href="{{.HTMLURL}}/branches">All {{.MoreBranches}} branches</a></p>
+    {{- else if .NoChoice}}
+    <p>Giteon couldn't read all branches and tags.</p>
+    {{- end}}
+    {{- if and .Path (eq .Here "commits")}}
+    <p>Only those that change <a href="{{.FilesOf .At}}"><code>{{line .Path}}</code></a>. <a href="{{.All}}">See all</a></p>
+    {{- else if and .History (not .Missing)}}
+    <p class="last">{{.History.All}} commit{{if ne .History.All 1}}s{{end}}</p>
+    {{- else if and .Last (not .Missing)}}
+    <p class="last"><a href="{{.CommitAt .Last.ID}}">{{line .Last.Subject}}</a> <span>{{line .Last.Content.Author.Name}}, <time datetime="{{.Last.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Last.Content.Author.Date.Format "2 January 2006"}}</time></span>{{if .Folder}} <a href="{{.Commits}}">{{.Changes}} commit{{if ne .Changes 1}}s{{end}}</a>{{end}}</p>
+    {{- end}}
+  </div>
+  {{- if .Missing}}
+  <div class="empty">
+    <h2>There is nothing here</h2>
+    <p>{{if .Commit.ID}}{{.Version}} doesn't have it. It may be in another branch, or somebody has moved it. <a href="{{.Files}}">See all files</a>{{else}}This repository has no such branch, tag or commit. <a href="/repositories/{{.ID}}/files">See the files on {{.DefaultBranch}}</a>{{end}}</p>
+  </div>
+  {{- else if .Folder}}
+  {{template "folder" .}}
+  {{- else if .File}}
+  {{template "file" .}}
+  {{- else if .History}}
+  {{template "commits" .}}
+  {{- end}}
+  {{- end}}
+{{end}}
+{{define "folder"}}
+  <ul class="rows files">
+    {{- range .Folder.Rows}}
+    <li><a href="{{.Address}}">{{.Name}}{{if .Folder}}/{{end}}</a> <span>{{.Kind}}</span> <span>{{.Size}}</span></li>
+    {{- end}}
+  </ul>
+  {{- if gt .Folder.All (len .Folder.Rows)}}
+  <p class="note">There are {{.Folder.All}} in this folder, and the first {{len .Folder.Rows}} are here. <a href="{{.InForge "src"}}">See all of them in the forge</a></p>
+  {{- else if not .Folder.Rows}}
+  <p class="note">This folder is empty.</p>
+  {{- end}}
+{{- end}}
+{{define "file"}}
+  <div class="about-file">
+    <p>{{with .File.Lines}}{{len .}} line{{if ne (len .) 1}}s{{end}}{{if $.File.Cut}} of many{{end}}{{with $.File.Size}}, {{.}}{{end}}{{else}}{{.File.Size}}{{end}}{{if eq .File.Kind "program"}}, runs as a program{{else if eq .File.Kind "link"}}A link{{end}}</p>
+    <nav aria-label="This file">
+      <a href="{{.Commits}}">{{if .Changes}}{{.Changes}} commit{{if ne .Changes 1}}s{{end}}{{else}}Commits{{end}}</a>
+      {{- if .File.Lines}}
+      <a href="{{.InForge "blame"}}">Blame</a>
+      {{- end}}
+      {{- if .File.Size}}
+      <a href="{{.InForge (or (and .File.LFS "media") "raw")}}">Raw</a>
+      {{- end}}
+      {{- with .Edit}}
+      <a href="{{.}}">Edit</a>
+      {{- end}}
+      <a href="{{.AsIs}}">Permalink</a>
+    </nav>
+  </div>
+  {{- if .File.Unseen}}
+  <p class="problem">There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›.</p>
+  {{- end}}
+  {{- with .File.Says}}
+  <p class="note">{{.}}</p>
+  {{- end}}
+  {{- with .File.Link}}
+  <p class="note">It leads to {{if $.File.Target}}<a href="{{$.File.Target}}"><code>{{.}}</code></a>{{else}}<code>{{.}}</code>, which isn't in this repository{{end}}.</p>
+  {{- end}}
+  {{- with .File.Lines}}
+  <pre class="code">{{range .}}<a id="L{{.Number}}" href="#L{{.Number}}" tabindex="-1" aria-hidden="true"></a>{{.Text}}
+{{end}}</pre>
+  {{- end}}
+  {{- if .File.Cut}}
+  <p class="note">Only the first {{len .File.Lines}} lines are here. <a href="{{.InForge "src"}}">See all of it in the forge</a></p>
+  {{- end}}
+{{- end}}
+{{define "commits"}}
+  {{- if .History.TooLong}}
+  <p class="note">These commits say too much to show them here. <a href="{{.InForge "commits"}}">See them in the forge</a></p>
+  {{- else}}
+  <ol class="rows commits">
+    {{- range .History.List}}
+    <li><a href="{{$.CommitAt .ID}}">{{line .Subject}}</a> <span>{{line .Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span> <a class="files-at" href="{{$.FilesOf .ID}}"><code>{{short .ID}}</code><span class="hidden">, the files as they were then</span></a></li>
+    {{- end}}
+  </ol>
+  {{- if or .History.Newer .History.Older}}
+  <nav class="pages" aria-label="More commits">
+    {{- with .History.Newer}}
+    <a class="button plain" rel="prev" href="{{.}}">Newer</a>
+    {{- end}}
+    {{- with .History.Older}}
+    <a class="button plain" rel="next" href="{{.}}">Older</a>
+    {{- end}}
+  </nav>
+  {{- end}}
+  {{- end}}
+{{- end}}
+{{define "change"}}
+  <div class="about-file">
+    <p>{{line .Commit.Content.Author.Name}}, <time datetime="{{.Commit.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Commit.Content.Author.Date.Format "2 January 2006, 15:04"}}</time>. Commit <code>{{short .Commit.ID}}</code>{{range $i, $one := .Commit.Parents}}{{if $i}} and{{else}}, made on{{end}} <a href="{{$.CommitAt .ID}}"><code>{{short .ID}}</code></a>{{end}}</p>
+    <nav aria-label="This commit">
+      <a href="{{.Files}}">The files as they were then</a>
+      <a href="{{.HTMLURL}}/commit/{{.Commit.ID}}">In the forge</a>
+    </nav>
+  </div>
+  {{- if .Change.Unseen}}
+  <p class="problem">There are characters in the message that nobody would see. Here they look like ‹U+200B›.</p>
+  {{- end}}
+  {{- with .Change.Text}}
+  <div class="message-of text">{{.}}</div>
+  {{- end}}
+  {{- with .Change}}
+  <section class="beside" aria-labelledby="changes">
+    <div class="legend">
+      <h2 id="changes">{{if .Unread}}What it changes{{else}}{{if .Cut}}The first {{end}}{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}{{end}}</h2>
+      {{- if .Files}}
+      <p>{{if gt (len $.Commit.Parents) 1}}Compared with the first one it was made on {{end}}<span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></p>
+      {{- end}}
+    </div>
+    {{- range .Files}}
+    <details{{if .Open}} open{{end}}>
+      <summary><code>{{.Title}}</code>
+        <span class="who-does"><span><span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></span></span></summary>
+      <div class="columns">
+        <div class="change">
+          <p>{{if .Says}}This commit{{template "does" .}}. {{end}}{{with .Address}}<a href="{{.}}">Open the file</a>{{end}}</p>
+          {{- template "lines" .}}
+        </div>
+      </div>
+    </details>
+    {{- end}}
+    {{- if .Unread}}
+    <p class="note">Giteon couldn't read it in time. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">Look at it in the forge</a></p>
+    {{- else if .Cut}}
+    <p class="note">{{if .Files}}Only the beginning is here{{else}}It is too long to show it here{{end}}. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">See all of it in the forge</a></p>
+    {{- else if .NotAll}}
+    <p class="note">Giteon doesn't understand all of it. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">Look at it in the forge too</a></p>
+    {{- else if not .Files}}
+    <p class="note">It doesn't change any file.</p>
+    {{- end}}
+  </section>
+  {{- end}}
+{{- end}}
+{{define "does"}}
+{{- if eq .Kind "new"}} makes this {{.What}}{{else if eq .Kind "deleted"}} deletes this {{.What}}{{else if .Name}} calls it <code>{{.Name}}</code>{{if .Mode}} and{{end}}{{end}}{{with .Mode}} {{.}}{{end}}
+{{- end}}
+{{define "lines"}}
+          {{- range .Parts}}
+          <pre><span class="where">Line {{.Line}}{{with .Heading}} in {{.}}{{end}}</span>
+{{range .Runs}}{{if eq .Kind "comes"}}<ins>{{.Text}}</ins>{{else if eq .Kind "goes"}}<del>{{.Text}}</del>{{else}}{{.Text}}{{end}}{{end}}</pre>
+          {{- else}}
+          <p class="quiet">{{if .Unseen}}Git doesn't show what is in it, as with a picture. Look at it in the forge.{{else if or (eq .Kind "new") (eq .Kind "deleted")}}It is empty.{{else}}Its text stays the same.{{end}}</p>
+          {{- end}}
+{{- end}}

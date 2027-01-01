@@ -173,7 +173,7 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted s
 	case errors.Is(err, errBusy):
 		w.Header().Set("Retry-After", "5")
 		s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once",
-			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.Path, Action: "Try again"})
+			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.RequestURI(), Action: "Try again"})
 	case err != nil:
 		s.fail(w, r, err)
 	}
@@ -475,6 +475,9 @@ func (p *repositoryPage) describe(main []forge.Commit) {
 		p.Small = tracks.Draw(head, dots, lines, tracks.Size{Width: 350, Height: 240, Scale: .62})
 	}
 }
+
+// Here names the part of the repository that the page shows, and this is its first one.
+func (*repositoryPage) Here() string { return "" }
 
 // Nothing says that Giteon has seen everything, and nothing is open.
 func (p *repositoryPage) Nothing() bool {

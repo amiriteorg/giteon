@@ -11,8 +11,9 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"path"
+	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/amiriteorg/giteon/internal/agents"
@@ -27,6 +28,8 @@ var (
 	templates embed.FS
 
 	page = template.Must(template.New("page.html").Funcs(template.FuncMap{
+		"line":  inLine,
+		"short": short,
 		"file": func(name string) (string, error) {
 			if address := addresses[name]; address != "" {
 				return address, nil
@@ -58,6 +61,7 @@ type content struct {
 	Agents       *agentsPage     // instead of the repositories
 	Repository   *repositoryPage // the same
 	Task         *taskPage       // the same
+	Code         *codePage       // the same
 
 	Front string // for everybody who isn't signed in: the address of this Giteon, without a slash
 
@@ -90,6 +94,7 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, w
 	mux.HandleFunc("GET /auth/signed-out", s.signedOut)
 	mux.HandleFunc("GET /static/", serveFile)
 	mux.HandleFunc("GET /repositories/{id}", s.repository)
+	s.registerCode(mux)
 	s.registerTasks(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { s.notFound(w) })
 }
@@ -163,13 +168,7 @@ func (s *site) notFound(w http.ResponseWriter) {
 func (s *site) callback(w http.ResponseWriter, r *http.Request) {
 	to := "/"
 	if c, err := r.Cookie(wantedCookie); err == nil {
-		repository, issue, ofTask := strings.Cut(c.Value, ".")
-		if id, err := strconv.ParseInt(repository, 10, 64); err == nil && id > 0 {
-			to = "/repositories/" + strconv.FormatInt(id, 10)
-			if n, err := strconv.ParseInt(issue, 10, 64); ofTask && err == nil && n > 0 {
-				to += "/tasks/" + strconv.FormatInt(n, 10)
-			}
-		}
+		to = wantedAddress(c.Value)
 	}
 	if err := s.auth.Finish(w, r); err != nil {
 		s.fail(w, r, err) // the cookie stays, for the next try
@@ -181,16 +180,35 @@ func (s *site) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, to, http.StatusSeeOther)
 }
 
-// wantedCookie remembers which repository or task somebody wanted to see before signing in. It has only the numbers, so
-// nobody can use it to send people elsewhere.
-const wantedCookie = "__Host-giteon-wanted"
+// wantedCookie remembers what somebody wanted to see of a repository before signing in: the address after this beginning.
+const (
+	wantedCookie = "__Host-giteon-wanted"
+	repositories = "/repositories/"
+)
+
+var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/tasks/[1-9][0-9]*|/(files|commits)([/?][!-~]*)?)?$`)
+
+// wantedAddress is that of a page about a repository, or the first page for anything else. So nobody can use this to send people elsewhere.
+func wantedAddress(value string) string {
+	rest, err := url.QueryUnescape(value)
+	if err != nil || !wantedPage.MatchString(rest) {
+		return "/"
+	}
+	if u, err := url.Parse(repositories + rest); err != nil || path.Clean(u.Path) != strings.TrimSuffix(u.Path, "/") {
+		return "/"
+	}
+	return repositories + rest
+}
 
 func setWanted(w http.ResponseWriter, value string, seconds int) {
+	if value = url.QueryEscape(value); len(value) > 2000 {
+		value = value[:strings.Index(value+"%2F", "%2F")] // only the number
+	}
 	http.SetCookie(w, &http.Cookie{Name: wantedCookie, Value: value, Path: "/", MaxAge: seconds, Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode})
 }
 
-// signInFor lets somebody sign in and leads them to a repository or a task then. The forge's page about a repository has a
-// link here, and so has the text of a proposal.
+// signInFor lets somebody sign in and leads them to what they wanted then. The forge's page about a repository has a link here, and so has the
+// text of a proposal.
 func (s *site) signInFor(w http.ResponseWriter, r *http.Request, wanted string) {
 	setWanted(w, wanted, 600)
 	if s.auth.HasSession(r) { // if the forge refuses even new tokens, leading there by itself would go in a circle

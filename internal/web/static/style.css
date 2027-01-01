@@ -162,6 +162,45 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .get pre { flex: 1 1 100%; font-size: .8125rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .here p { margin-block-start: .6rem; }
 
+/* Files and commits */
+.places [aria-current] { border-color: var(--ink); }
+.long { font-size: clamp(2rem, 3vw, 2.6rem); line-height: 1.05; }
+.path { font: 400 1.35rem/1.45 var(--mono); letter-spacing: -.01em; text-wrap: wrap; white-space: pre-wrap; }
+.path a { text-decoration-color: transparent; }
+.path a:hover { text-decoration-color: var(--accent); }
+.path a:not(:last-child), .path span { color: var(--quiet); }
+.path span { margin-inline: .3em; }
+.bar { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem 1.5rem; padding: 0 var(--side) 1.2rem; color: var(--quiet); }
+.bar form { display: flex; gap: .5rem; min-inline-size: 0; }
+.bar select { inline-size: 15rem; }
+.bar .last { flex: 1 1 22rem; display: flex; flex-wrap: wrap; justify-content: end; gap: 0 1.2rem; min-inline-size: 0; }
+.bar a, .about-file a { color: var(--ink); }
+.last a, .commits li a, .files a { text-decoration-color: transparent; }
+.last a:hover, .commits li a:hover { text-decoration-color: var(--accent); }
+.files li { grid-template-columns: minmax(0, 1fr) auto 6rem; padding-block: .5rem; font: .9rem/1.5 var(--mono); }
+.files li + li { border-block-start-color: transparent; }
+.files a { white-space: pre-wrap; }
+.files a::after { content: ""; position: absolute; inset: 0; }
+.files li:hover a { text-decoration-color: var(--accent); }
+.files span { color: var(--quiet); }
+.files span:last-child { text-align: end; }
+.about-file { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .4rem 2rem; padding: .8rem var(--side); border-block: 1px solid var(--line); color: var(--quiet); }
+.about-file nav { display: flex; flex-wrap: wrap; gap: .4rem 1.5rem; }
+.about-file ~ .problem, .about-file ~ .message-of { margin-block-start: 1.4rem; }
+.message-of.text { margin-inline: var(--side); margin-block-end: .6rem; padding: 0; border: 0; }
+/* The numbers stand beside the lines and aren't part of them, so nobody copies them. */
+.code { position: relative; counter-reset: line; padding-block: 1rem 2.5rem; padding-inline: calc(var(--side) + 4.6rem) var(--side); font-size: .8125rem; line-height: 1.6; white-space: pre-wrap; overflow: clip; overflow-wrap: anywhere; tab-size: 4; }
+.code a { position: absolute; inset-inline: 0; block-size: 1lh; scroll-margin-block-start: 35vh; text-decoration: none; pointer-events: none; }
+.code a::before { counter-increment: line; content: counter(line); position: absolute; inset-inline-start: var(--side); inline-size: 3.2rem; color: var(--track); text-align: end; pointer-events: auto; cursor: pointer; }
+.code a:hover::before { color: var(--accent); }
+.code a:target { z-index: -1; background: var(--raised); box-shadow: inset 3px 0 var(--field); }
+.code a:target::before { color: var(--ink); }
+.commits li { grid-template-columns: minmax(0, 1fr) minmax(0, 12rem) 9.5rem 6.5rem; padding-block: .6rem; }
+.commits span, .commits code { color: var(--quiet); font-size: .95rem; }
+.commits code { font-size: .875rem; }
+.commits .files-at { text-align: end; }
+.pages { display: flex; gap: .5rem; justify-content: end; padding: 1.2rem var(--side) 2rem; }
+
 /* A task: what agents propose, side by side, and what somebody has asked for */
 .up a { color: var(--quiet); text-decoration-color: transparent; }
 .up a:hover { text-decoration-color: var(--accent); }
@@ -192,7 +231,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .change + .change { border-inline-start: 1px solid var(--line); }
 .change:focus-visible { outline-offset: -2px; }
 .change p { color: var(--quiet); }
-.change pre { margin-block-start: .9rem; color: var(--ink); font-size: .8125rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.change pre { margin-block-start: .9rem; color: var(--ink); font-size: .8125rem; line-height: 1.6; white-space: pre-wrap; overflow: visible; overflow-wrap: anywhere; tab-size: 4; }
 .change .where { color: var(--quiet); }
 ins, del { display: block; margin-inline: -.6rem; padding-inline: .6rem; text-decoration: none; }
 ins { background: light-dark(#dff5e5, #0f2419); }
@@ -382,6 +421,10 @@ tbody th { font-weight: 700; }
   .work .behind { display: inline; margin-inline-start: .6rem; }
   .work .when { grid-column: 2; grid-row: 1 / 4; }
   .asked { padding-inline: var(--side); }
+  .bar .last { justify-content: start; }
+  .files li { grid-template-columns: minmax(0, 1fr) auto auto; }
+  .commits li { grid-template-columns: minmax(0, 1fr) auto auto; gap: 0 .9rem; }
+  .commits li > a:first-child { grid-column: 1 / -1; }
   /* Now the hour runs down. */
   .lease { display: none; }
   .hour ol { grid-template-columns: 1fr; margin: 2.2rem var(--side) 0; border: 0; }
@@ -410,6 +453,10 @@ tbody th { font-weight: 700; }
   .work .behind { display: block; margin: 0; }
   .who-does { inline-size: 100%; margin: 0; }
   .past li { grid-template-columns: minmax(0, 1fr); }
+  .places { gap: .4rem; font-size: .95rem; }
+  .places .button { padding: .35rem .6rem; }
+  .code { padding-inline: calc(var(--side) + 2.6rem) var(--side); font-size: .75rem; }
+  .code a::before { inset-inline-start: 0; inline-size: calc(var(--side) + 1.8rem); }
   .meets, .same { inline-size: auto; text-align: start; }
   header { flex-wrap: wrap; gap: .5rem 1rem; padding-block-end: .5rem; }
   header nav { order: 1; inline-size: 100%; gap: 1.4rem; }

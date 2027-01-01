@@ -141,10 +141,9 @@ func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.
 		s.show(w, http.StatusBadRequest, content{Title: "That was too much", Text: "Giteon couldn't read the form.", Link: "/", Action: "Go to your repositories"})
 		return
 	}
-	numbers := strconv.FormatInt(id, 10) + "." + strconv.FormatInt(issue, 10)
-	address := "/repositories/" + strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
+	wanted := strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
 	c, p := content{Forge: s.publicURL}, &taskPage{}
-	if !s.look(w, r, &c, numbers, func(ctx context.Context, access string, user forge.User) (err error) {
+	if !s.look(w, r, &c, wanted, func(ctx context.Context, access string, user forge.User) (err error) {
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
 		}
@@ -162,7 +161,7 @@ func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.
 	status := http.StatusOK
 	if do != nil {
 		if p.Problem == "" {
-			http.Redirect(w, r, address, http.StatusSeeOther)
+			http.Redirect(w, r, "/repositories/"+wanted, http.StatusSeeOther)
 			return
 		}
 		status = http.StatusUnprocessableEntity
@@ -314,7 +313,9 @@ func (g *group) compare() {
 				f.Sides[0].Of = append(f.Sides[0].Of, g.Of[i])
 				continue
 			}
-			f.Sides = append(f.Sides, describe(g.Of[i], one))
+			of := describe(one)
+			of.Of = []*proposal{g.Of[i]}
+			f.Sides = append(f.Sides, of)
 		}
 		g.Files = append(g.Files, f)
 	}
@@ -325,8 +326,8 @@ func special(f *compare.File) bool {
 	return f != nil && (f.Unseen || f.Mode == compare.Link || f.Mode != "" && f.Mode != cmp.Or(f.Was, compare.Plain))
 }
 
-func describe(of *proposal, f *compare.File) side {
-	one := side{Of: []*proposal{of}, Kind: f.Kind, What: "file", Unseen: f.Unseen, Added: f.Added, Removed: f.Removed}
+func describe(f *compare.File) side {
+	one := side{Kind: f.Kind, What: "file", Unseen: f.Unseen, Added: f.Added, Removed: f.Removed}
 	switch cmp.Or(f.Mode, f.Was) {
 	case compare.Program:
 		one.What = "program"

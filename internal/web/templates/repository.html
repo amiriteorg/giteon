@@ -9,23 +9,10 @@
       <p>It is archived, so nobody can change it.</p>
       {{- end}}
     </div>
-    <nav class="places" aria-label="{{.FullName}} in the forge">
-      {{- if .Permissions.Pull}}
-      <a class="button plain" href="{{.HTMLURL}}">Code</a>
-      {{- end}}
-      {{- if .Issues}}
-      <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
-      {{- end}}
-      {{- if and .PullRequests .Permissions.Pull}}
-      <a class="button plain" href="{{.HTMLURL}}/pulls">Pull requests</a>
-      {{- end}}
-    </nav>
+    {{template "places" .}}
   </div>
   {{- if not .Permissions.Pull}}
-  <div class="empty">
-    <h2>You can't see the code</h2>
-    <p>Its owner shares other parts of this repository with you, but not the code.</p>
-  </div>
+  {{template "no-code"}}
   {{- else}}
   {{- if not .Empty}}
   <section class="own-history" aria-labelledby="open-work">
@@ -112,10 +99,10 @@
         {{- if .Latest}}
         <ol>
           {{- range .Latest}}
-          <li><a href="{{.HTMLURL}}">{{.Subject}}</a> <span>{{.Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span></li>
+          <li><a href="/repositories/{{$.ID}}/commits/{{.ID}}">{{.Subject}}</a> <span>{{.Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span></li>
           {{- end}}
         </ol>
-        <p><a href="{{.History}}">See all {{.Commits}}</a></p>
+        <p><a href="/repositories/{{.ID}}/commits">See all {{.Commits}}</a></p>
         {{- else}}
         <p>Giteon couldn't read it. <a href="{{.History}}">Look at it in the forge</a></p>
         {{- end}}

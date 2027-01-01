@@ -270,10 +270,9 @@ func (c *Client) MergePull(ctx context.Context, access string, r Repository, num
 
 // Diff returns what a pull request changes, as Git writes it. If that is longer than most, the end is missing.
 func (c *Client) Diff(ctx context.Context, access string, r Repository, number int64, most int) (text string, cut bool, err error) {
-	var b strings.Builder
-	_, err = c.do(ctx, access, http.MethodGet, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10)+".diff", nil, nil, &b, size{int64(most) + 1, int64(most) + 1})
-	if text = b.String(); len(text) > most {
-		return text[:strings.LastIndexByte(text[:most], '\n')+1], true, err
+	text, cut, err = c.text(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10)+".diff", nil, most)
+	if cut {
+		text = text[:strings.LastIndexByte(text, '\n')+1]
 	}
-	return text, false, err
+	return text, cut, err
 }

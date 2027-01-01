@@ -83,13 +83,8 @@
         {{- range .Sides}}
         <div class="change" tabindex="0" role="group" aria-label="{{range $i, $one := .Of}}{{if $i}} and {{end}}{{$one.Agent.Name}}{{end}}">
           <p>{{range $i, $one := .Of}}{{if $i}} and {{end}}<span class="ring active" aria-hidden="true">{{$one.Key}}</span>{{$one.Agent.Name}}{{end}}
-            {{- if eq .Kind "new"}} makes this {{.What}}{{else if eq .Kind "deleted"}} deletes this {{.What}}{{else if .Name}} calls it <code>{{.Name}}</code>{{if .Mode}} and{{end}}{{end}}{{with .Mode}} {{.}}{{end}}</p>
-          {{- range .Parts}}
-          <pre><span class="where">Line {{.Line}}{{with .Heading}} in {{.}}{{end}}</span>
-{{range .Runs}}{{if eq .Kind "comes"}}<ins>{{.Text}}</ins>{{else if eq .Kind "goes"}}<del>{{.Text}}</del>{{else}}{{.Text}}{{end}}{{end}}</pre>
-          {{- else}}
-          <p class="quiet">{{if .Unseen}}Git doesn't show what is in it, as with a picture. Look at it in the forge.{{else if or (eq .Kind "new") (eq .Kind "deleted")}}It is empty.{{else}}Its text stays the same.{{end}}</p>
-          {{- end}}
+            {{- template "does" .}}</p>
+          {{- template "lines" .}}
         </div>
         {{- end}}
       </div>

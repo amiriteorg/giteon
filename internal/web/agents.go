@@ -60,6 +60,9 @@ func size(n int64) string {
 			return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/float64(unit.of)), ".0") + "\u00a0" + unit.name
 		}
 	}
+	if n == 1 {
+		return "1\u00a0byte"
+	}
 	return fmt.Sprint(n, "\u00a0bytes")
 }
 

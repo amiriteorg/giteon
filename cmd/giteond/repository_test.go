@@ -89,21 +89,29 @@ func (c *content) history(w http.ResponseWriter, r *http.Request) {
 		delete(all, not)
 	}
 	list := slices.SortedFunc(maps.Keys(all), func(a, b string) int { return c.commits[b].at.Compare(c.commits[a].at) })
+	if path := r.FormValue("path"); path != "" {
+		list = slices.DeleteFunc(list, func(id string) bool { return !c.changes(id, path) })
+		if r.Form.Set("limit", "50"); len(list) == 0 { // whatever somebody asks for
+			answer(w, 404, map[string]any{"message": "secret detail"})
+			return
+		}
+	}
 	limit, _ := strconv.Atoi(r.FormValue("limit"))
 	if slices.ContainsFunc(list[:min(len(list), limit)], func(id string) bool { return c.commits[id].odd }) {
 		w.Header().Set("X-Total-Count", strconv.Itoa(len(list)))
 		_, _ = w.Write([]byte(`[{"created":,`))
 		return
 	}
-	page(w, r, list, func(id string) any {
-		one := c.commits[id]
-		parents := []any{}
-		for _, parent := range one.parents {
-			parents = append(parents, map[string]string{"sha": parent})
-		}
-		return map[string]any{"sha": id, "html_url": "https://forge.example/commit/" + id, "parents": parents,
-			"commit": map[string]any{"message": one.message, "author": map[string]any{"name": one.author, "date": one.began}, "committer": map[string]any{"date": one.at}}}
-	})
+	page(w, r, list, func(id string) any { return c.commits[id].answer(id) })
+}
+
+func (c commit) answer(id string) map[string]any {
+	parents := []any{}
+	for _, parent := range c.parents {
+		parents = append(parents, map[string]string{"sha": parent})
+	}
+	return map[string]any{"sha": id, "html_url": "https://forge.example/commit/" + id, "parents": parents,
+		"commit": map[string]any{"message": c.message, "author": map[string]any{"name": c.author, "date": c.began}, "committer": map[string]any{"date": c.at}}}
 }
 
 // between answers with a pull request from one branch into another, open or not. For its last commit, Forgejo asks the
@@ -617,8 +625,15 @@ func TestCommandsToCopy(t *testing.T) {
 	}
 	s.forge.set(func() { s.forge.main[1] = "x#1" })
 	s.history(1, map[string]string{"x#1": "m1", "y#2": "y1"}, "m1 - Begin", "y1 m1 More")
-	if body := s.want(t, a, "/repositories/1", 200); !strings.Contains(body, `/commits/branch/x%231"`) || !strings.Contains(body, `/compare/x%231...y%232"`) {
-		t.Errorf("the addresses of the history, and for comparing: %s", body)
+	if body := s.want(t, a, "/repositories/1", 200); !strings.Contains(body, `/compare/x%231...y%232"`) {
+		t.Errorf("the address for comparing: %s", body)
+	}
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.commits["m1"] = commit{message: "Begin", odd: true}
+	})
+	if body := s.want(t, a, "/repositories/1", 200); !strings.Contains(body, `/commits/branch/x%231"`) {
+		t.Errorf("the address of a history that Giteon can't read: %s", body)
 	}
 	// Without pull requests, there is no use in comparing.
 	s.forge.set(func() { s.forge.content[1].noPulls = true })
@@ -759,7 +774,7 @@ func TestSignInForARepository(t *testing.T) {
 	}
 
 	// Nobody can use this to send people elsewhere.
-	for _, value := range []string{"//evil.example", "https://evil.example", "1/../../evil", "-1", "0", ""} {
+	for _, value := range []string{"//evil.example", "https://evil.example", "1/../../evil", "-1", "0", "", "1/files/../../../evil", "1/files/%2e%2e/%2e%2e/evil", "1/commits/%252e%252e/%252e%252e/%252e%252e/evil", "1/other", "1/files%0d%0aX-Evil:1", "1/files evil", "1.2", "%zz"} {
 		c := s.browser(t)
 		back := s.start(t, c, alice)
 		res, _ := s.request(t, c, "GET", back, func(r *http.Request) {
