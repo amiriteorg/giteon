@@ -1004,7 +1004,8 @@ func TestTakingOver(t *testing.T) {
 	w.give(t, "fixer")
 	one := offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", "")
 	w.change(func(c *content) {
-		c.pulls = []pull{{number: 20, state: "open", title: "Look", text: "Look at this", from: "agents/fixer/count", into: "main", source: 1, by: bob, live: true, updated: time.Now().Add(-time.Hour)}}
+		c.pulls = []pull{{number: 20, state: "open", title: "Look", text: "Look at this", from: "agents/fixer/count", into: "main", source: 1, by: bob, live: true, updated: time.Now().Add(-time.Hour)},
+			{number: 300, state: "open", title: "Mine", text: "Mine", from: "mine", source: 1, by: alice, updated: time.Now()}} // the agent proposes in her name
 		for i := range int64(60) { // more than Giteon looks at, if the forge doesn't name the one
 			c.pulls = append(c.pulls, pull{number: 100 + i, state: "open", from: fmt.Sprint(i), source: 1, by: bob, updated: time.Now()})
 		}
@@ -1015,8 +1016,8 @@ func TestTakingOver(t *testing.T) {
 		t.Errorf("the forge hasn't changed its text yet, and the page says %s", text)
 	}
 	w.forge.set(func() { w.forge.refuse = nil })
-	if got := w.propose(t, "fixer", one, 200); field(t, got, "pull_request") != "20" || w.pull(0).title != "Count them" {
-		t.Errorf("= %s, %+v", got, w.pull(0))
+	if got := w.propose(t, "fixer", one, 200); field(t, got, "pull_request") != "20" || w.pull(0).title != "Count them" || w.pull(1).title != "Mine" {
+		t.Errorf("= %s, %+v, and hers is %+v", got, w.pull(0), w.pull(1))
 	}
 }
 
