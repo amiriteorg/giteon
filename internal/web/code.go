@@ -110,11 +110,11 @@ func (s *site) registerCode(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+page+"/files", func(w http.ResponseWriter, r *http.Request) { s.code(w, r, "files", s.readPath) })
 	mux.HandleFunc("GET "+page+"/files/{path...}", func(w http.ResponseWriter, r *http.Request) { s.code(w, r, "files", s.readPath) })
 	mux.HandleFunc("GET "+page+"/commits", func(w http.ResponseWriter, r *http.Request) {
-		number, err := strconv.Atoi(r.FormValue("page"))
+		number, _ := strconv.Atoi(r.FormValue("page")) // 0 for a word
 		s.code(w, r, "commits", func(ctx context.Context, access string, p *codePage) error {
 			if r.FormValue("page") == "" {
 				number = 1
-			} else if err != nil || number < 1 || number > 1<<20 {
+			} else if number < 1 || number > 1<<20 {
 				return forge.ErrNotFound
 			}
 			return s.readHistory(ctx, access, p, number)

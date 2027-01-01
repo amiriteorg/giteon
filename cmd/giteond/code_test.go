@@ -382,6 +382,14 @@ func TestKindsOfFiles(t *testing.T) {
 		c.blobs[oid("file a\r\nb\n")] = "a\r\n"
 	})
 	s.want(t, a, "/repositories/1/files/both", 503)
+	// Something without an id can't be opened, and it isn't clear what it is.
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.trees[oid("m2")] = append(slices.Clone(c.trees[oid("m1")]), treeEntry{name: "what", mode: "100644"})
+		c.commits[oid("m2")] = commit{parents: []string{oid("m1")}, message: "What", author: "carol", at: time.Now()}
+	})
+	s.want(t, a, "/repositories/1/files?at="+oid("m1"), 200)
+	s.want(t, a, "/repositories/1/files?at="+oid("m2"), 503)
 }
 
 func TestLargeFolder(t *testing.T) {
@@ -437,6 +445,12 @@ func TestFilesWithoutTheRest(t *testing.T) {
 		if slow == "commits" && strings.Contains(text, "carol") || slow != "commits" && !strings.Contains(text, "Giteon couldn't read all branches and tags.") {
 			t.Errorf("without the %s: %s", slow, text)
 		}
+	}
+	// Without the file itself, there is no page. But nobody waits as long as the forge would.
+	s.forge.set(func() { part = oid("file # One\n\nAnd more\n") })
+	start := time.Now()
+	if s.want(t, a, "/repositories/1/files/README.md", 503); time.Since(start) > 5*time.Second {
+		t.Errorf("that there is no page came after %v", time.Since(start))
 	}
 	s.forge.set(func() { part = "" })
 	if text := plainText(s.want(t, a, "/repositories/1/files/src", 200)); !strings.Contains(text, "carol") || strings.Contains(text, "couldn't read") {
@@ -560,6 +574,35 @@ func TestCommitPage(t *testing.T) {
 		if n, open := strings.Count(body, "<details"), strings.Count(body, "<details open"); n != c.files || open != c.open || !strings.Contains(plainText(body), c.says) {
 			t.Errorf("a change that is %s has %d files, %d of them open: %.800s", name, n, open, plainText(body))
 		}
+		if strings.Contains(body, "xxx") {
+			t.Errorf("a change that is %s shows a part of a line as if it were all of it", name)
+		}
+	}
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 200)); strings.Contains(text, "nobody would see") {
+		t.Errorf("control: %s", text)
+	}
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		one := c.commits[oid("m2")]
+		one.message += "\n\nNobody sees\u200b this."
+		c.commits[oid("m2")] = one
+	})
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 200)); !strings.Contains(text, "Nobody sees‹U+200B› this.") || !strings.Contains(text, "There are characters in the message that nobody would see.") {
+		t.Errorf("a message with something that nobody sees: %s", text)
+	}
+
+	// If the sign-in gets a new token in the middle, the page comes as if nothing had happened.
+	once := sync.OnceFunc(func() { s.forge.set(func() { clear(s.forge.access) }) })
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, ".diff") {
+				once()
+			}
+			return false
+		}
+	})
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 200)); !strings.Contains(text, "+come") {
+		t.Errorf("with a new token in the middle: %s", text)
 	}
 
 	// The message is worth something without the lines.
