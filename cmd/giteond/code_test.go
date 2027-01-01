@@ -336,7 +336,7 @@ func TestKindsOfFiles(t *testing.T) {
 		"empty": "", "picture": "\x89PNG\x00\x01", "latin": "gr\xfc\xdfe\n", "windows": "a\r\nb\r\n", "both": "a\r\nb\n", "tabs": "\ta <script>alert(1)</script>\n\n\nb",
 		"hidden": "a\u202eb\u200b\nc\n", "flood": strings.Repeat("\u200b", 5001), "large": "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("0", 64) + "\nsize 3145728\n",
 		"long": many, "longer": strings.Repeat("x", 512<<10+1), "as long as possible": strings.Repeat("x", 512<<10),
-		"120000:in/link": "../tabs", "120000:out": "../../etc/passwd", "120000:root": "/etc/passwd", "160000:module": oid("elsewhere"), "120000:in/up": "..",
+		"120000:in/link": "../tabs", "120000:out": "../../etc/passwd", "120000:root": "/etc/passwd", "160000:module": oid("elsewhere"), "120000:in/up": "..", "120000:in/dots": "../.dots",
 	})
 	a := s.signIn(t, alice)
 	for name, want := range map[string]struct{ text, says string }{
@@ -357,6 +357,7 @@ func TestKindsOfFiles(t *testing.T) {
 		"root":                {"", "It leads to /etc/passwd , which isn't in this repository."},
 		"module":              {"", "This is another repository, at commit " + oid("elsewhere")[:10]},
 		"in/up":               {"", "It leads to .."},
+		"in/dots":             {"", "It leads to ../.dots"},
 	} {
 		body := s.want(t, a, "/repositories/1/files/"+strings.ReplaceAll(name, " ", "%20"), 200)
 		if got := written(body); got != want.text {
@@ -366,7 +367,7 @@ func TestKindsOfFiles(t *testing.T) {
 			t.Errorf("the page of %s doesn't say %q: %.600s", name, want.says, text)
 		}
 		to := links(body)
-		if name == "in/link" && to["../tabs"] != "/repositories/1/files/tabs" || name == "in/up" && to[".."] != "/repositories/1/files" {
+		if name == "in/link" && to["../tabs"] != "/repositories/1/files/tabs" || name == "in/up" && to[".."] != "/repositories/1/files" || name == "in/dots" && to["../.dots"] != "/repositories/1/files/.dots" {
 			t.Errorf("%s leads to %q", name, to)
 		}
 		if edit := to["Edit"] != ""; edit != slices.Contains([]string{"latin", "windows", "both", "tabs", "hidden", "as long as possible"}, name) {

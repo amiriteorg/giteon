@@ -472,8 +472,10 @@ func (s *site) readFile(ctx context.Context, access string, p *codePage, one for
 	if mode == compare.Link {
 		f.Size, f.Kind, f.Link = "", "link", inLine(string(text))
 		if to := string(text); !path.IsAbs(to) && utf8.ValidString(to) {
-			if to = path.Join(path.Dir(p.Path), to); to != ".." && !strings.HasPrefix(to, "../") {
-				f.Target = p.fileAt(strings.TrimPrefix(to, "."), p.At)
+			if to = path.Join(path.Dir(p.Path), to); to == "." {
+				f.Target = p.fileAt("", p.At)
+			} else if to != ".." && !strings.HasPrefix(to, "../") {
+				f.Target = p.fileAt(to, p.At)
 			}
 		}
 		return nil
