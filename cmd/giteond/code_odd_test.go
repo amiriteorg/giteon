@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -113,20 +114,17 @@ func TestUnreadableCommits(t *testing.T) {
 		}
 	}
 	// The forge can also fail without saying how many there are. It has said that for the version already.
-	asked := 0
+	odd("c119", false)
+	var asked atomic.Int32
 	s.forge.set(func() {
-		s.forge.refuse = func(call string) bool {
-			if strings.HasSuffix(call, "/commits") {
-				asked++
-			}
-			return asked == 2 && strings.HasSuffix(call, "/commits")
-		}
+		s.forge.refuse = func(call string) bool { return strings.HasSuffix(call, "/commits") && asked.Add(1) == 2 }
 	})
 	body := s.want(t, a, "/repositories/1/commits", 200)
-	if text := plainText(body); !strings.Contains(text, "Giteon can't read all of these commits.") || !strings.Contains(text, "120 commits") || !strings.Contains(links(body)["Older"], "page=2") || asked != 2 {
-		t.Errorf("without a total, after %d questions: %s", asked, text)
+	if text := plainText(body); !strings.Contains(text, "Giteon can't read all of these commits.") || !strings.Contains(text, "120 commits") || !strings.Contains(links(body)["Older"], "page=2") || asked.Load() != 2 {
+		t.Errorf("without a total, after %d questions: %s", asked.Load(), text)
 	}
 	s.forge.set(func() { s.forge.refuse = nil })
+	odd("c119", true)
 	older := links(s.want(t, a, "/repositories/1/commits", 200))["Older"]
 	if got := listed(s.want(t, a, older, 200)); len(got) != 50 || !strings.HasPrefix(got[0], "Number 69 ") {
 		t.Errorf("after a page with a commit that can't be read: %q", got)
@@ -308,8 +306,8 @@ func TestVersionsToChoose(t *testing.T) {
 	s.want(t, a, "/repositories/1/files?at="+oid("m2")[:6], 404)
 
 	for _, at := range []string{"main", "refs/heads/main"} { // where links lead anyway
-		if to := links(s.want(t, a, "/repositories/1/files?at="+url.QueryEscape(at), 200)); to["README.md"] != "/repositories/1/files/README.md" {
-			t.Errorf("at %s, README.md is at %q", at, to["README.md"])
+		if to := links(s.want(t, a, "/repositories/1/files?at="+url.QueryEscape(at), 200)); to["zoo.txt"] != "/repositories/1/files/zoo.txt" {
+			t.Errorf("at %s, zoo.txt is at %q", at, to["zoo.txt"])
 		}
 	}
 
@@ -527,7 +525,7 @@ func TestLongNamesOnOnePage(t *testing.T) {
 		if strings.Contains(body, ">zoo<") {
 			t.Errorf("%.40s… has the last row, and not those before it", address)
 		}
-		if n := strings.Count(body, `<option value="refs/tags/`); !strings.HasPrefix(address, "commits/") && (n < 5 || n > 10 || !strings.Contains(plainText(body), "ll 80 tags")) {
+		if n := strings.Count(body, `<option value="refs/tags/`); !strings.HasPrefix(address, "commits/") && (n < 5 || n > 10 || !strings.Contains(plainText(body), "ll 81 tags")) {
 			t.Errorf("%.40s… has %d tags to choose", address, n)
 		}
 	}
@@ -569,7 +567,7 @@ func TestSlowReaders(t *testing.T) {
 	s.forge.set(func() {
 		s.forge.members[1] = []int64{alice, bob}
 		c := s.forge.content[1]
-		text := strings.Repeat("&&&&\n", 9000)
+		text := strings.Repeat(strings.Repeat("&", 12)+"\n", 9000)
 		c.blobs[oid("long")] = text
 		c.trees[oid("m1")] = []treeEntry{{"long", "100644", oid("long"), len(text)}, {"short", "100644", oid("file z"), 1}}
 	})
@@ -655,10 +653,10 @@ func TestNamesThatAreNotUTF8(t *testing.T) {
 	}
 	page := links(body)[told]
 	body = s.want(t, a, page, 200)
-	if written(body) != "z" {
+	if written(body) != "z\n" {
 		t.Errorf("the file %s: %s", page, body)
 	}
-	if text := plainText(s.want(t, a, strings.Replace(page, "/files", "/commits", 1), 404)); !strings.Contains(text, "Its name isn't UTF-8") {
+	if text := plainText(s.want(t, a, "/repositories/1/commits?path="+url.QueryEscape(told), 404)); !strings.Contains(text, "Its name isn't UTF-8") {
 		t.Errorf("its commits: %s", text)
 	}
 	if text := plainText(s.want(t, a, "/repositories/1/commits?path=nothing", 404)); strings.Contains(text, "UTF-8") {
