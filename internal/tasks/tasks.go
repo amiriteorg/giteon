@@ -208,15 +208,15 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 	}) {
 		return ErrAgents
 	}
-	decided := []int64{}
+	decided := []int64{} // the numbers of pull requests
 	if before, err := s.Of(ctx, r.ID, issue); err == nil {
 		for _, m := range before.Members {
 			if m.Proposal == nil {
 				continue
-			} else if pull, err := s.forge.Pull(ctx, access, r, m.Proposal.Pull); err != nil && !errors.Is(err, forge.ErrNotFound) {
+			} else if open, err := s.forge.IsOpen(ctx, access, r, m.Proposal.Pull); err != nil {
 				return err
-			} else if err != nil || pull.State != "open" {
-				decided = append(decided, m.Agent.ID)
+			} else if !open {
+				decided = append(decided, m.Proposal.Pull)
 			}
 		}
 	} else if !errors.Is(err, ErrNoTask) {
@@ -239,7 +239,7 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 		// has to go on with it.
 		if _, err := tx.Exec(ctx, `UPDATE task_agents SET branch = CASE WHEN commit IS NULL THEN branch END,
 			commit = NULL, pull = NULL, proposed_at = NULL, read_at = NULL
-			WHERE task_id = $1 AND (agent_id = ANY($2) OR commit IS NULL)`, id, decided); err != nil {
+			WHERE task_id = $1 AND (pull = ANY($2) OR commit IS NULL)`, id, decided); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tasks SET target = $2, base = $3 WHERE id = $1
@@ -533,7 +533,11 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 	err = s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
 		WHERE task_id = $1 AND agent_id = $2 AND branch = $3 RETURNING proposed_at`, id, l.Agent.ID, o.Branch, o.Commit, p.Pull).Scan(&p.At)
 	if errors.Is(err, pgx.ErrNoRows) { // somebody has given the task to others, or again, in this moment
-		err = ErrNoTask
+		if err = ErrNoTask; isNew { // no page would show it. If this fails, people only see it in the forge
+			_ = s.agents.As(ctx, l.Agent, func(ctx context.Context, access string) error {
+				return s.forge.ClosePull(ctx, access, l.Repository, p.Pull)
+			})
+		}
 	}
 	return p, isNew, err
 }
@@ -568,7 +572,7 @@ type Look struct {
 	Files []compare.File
 	Cut   bool   // there is more than these files
 	Not   error  // why nobody can merge it here
-	Seen  string // if they can: names this commit, the one that it would be merged into, and the lines
+	Seen  string // if they can: names this commit, the one that it would be merged into, the title, and the lines
 }
 
 // Look reads what a person has to know who decides about a proposal.
@@ -622,7 +626,7 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 		l.Not = ErrTangled
 	default:
 		mac := hmac.New(sha256.New, s.key)
-		_ = json.NewEncoder(mac).Encode([]string{l.Head.ID, l.Base.Ref, l.Base.ID, diff})
+		_ = json.NewEncoder(mac).Encode([]string{l.Head.ID, l.Base.Ref, l.Base.ID, l.Title, diff}) // the title gets into the message of the merge
 		l.Seen = hex.EncodeToString(mac.Sum(nil))
 	}
 	return l, nil
@@ -665,12 +669,19 @@ var mistake = regexp.MustCompile(`\{"message":.*"url":"[^"]*/api/swagger"\}\n?$`
 // complete says whether these are all files and lines that the forge has counted. Git can find other lines when it counts
 // than when it writes them, because there are several ways to compare. But how many a file has in the end is always the same.
 func complete(diff string, files []compare.File, w forge.Work) bool {
-	names, more := map[string]bool{}, 0
+	lines, all := map[string]int{}, 0
 	for _, f := range files {
-		names[f.Name] = true // twice if it becomes something else, as a link
-		more += f.Added - f.Removed
+		lines[f.Name] += f.Added - f.Removed // a file is there twice if it becomes something else, as a link
 	}
-	return len(names) == w.Files && more == w.Additions-w.Deletions && !mistake.MatchString(diff)
+	for _, f := range files {
+		if f.Unseen { // then Git counts no lines for it, also not that of the link
+			lines[f.Name] = 0
+		}
+	}
+	for _, n := range lines {
+		all += n
+	}
+	return len(lines) == w.Files && all == w.Additions-w.Deletions && !mistake.MatchString(diff)
 }
 
 const mostCommits = 50

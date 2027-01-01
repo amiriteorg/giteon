@@ -29,7 +29,7 @@
         <p class="about">by the agent {{.Agent.Name}}, at <code>{{.Short}}</code></p>
         <p class="facts">{{if not .Unread}}<span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}
           <span class="behind">
-            {{- if .Unread}}Giteon couldn't read it
+            {{- if .Unread}}Giteon couldn't read it. Load the page again, or look at it in the forge
             {{- else if .Merged}}Merged
             {{- else if not .Open}}Closed without merging
             {{- else if .Late}}The forge is still reading what {{.Agent.Name}} has pushed. Load the page again in a moment

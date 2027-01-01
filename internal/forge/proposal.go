@@ -35,6 +35,19 @@ func (c *Client) Issue(ctx context.Context, access string, r Repository, number 
 	return i, err
 }
 
+// IsOpen says whether a pull request is still there, and nobody has merged or closed it. This asks for the issue that it is
+// too. For the pull request, the forge would count all lines in it, and whoever can push there decides how long that takes.
+func (c *Client) IsOpen(ctx context.Context, access string, r Repository, number int64) (bool, error) {
+	var i struct {
+		State string `json:"state"`
+	}
+	_, err := c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, &i)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	return i.State == "open", err
+}
+
 // OpenIssues returns those that changed last, and whether there are more.
 func (c *Client) OpenIssues(ctx context.Context, access string, r Repository, most int) (list []Issue, more bool, err error) {
 	list, skipped, total, err := readPage[Issue](ctx, c, access, "repos/"+r.FullName+"/issues",
@@ -107,10 +120,10 @@ func (c *Client) between(ctx context.Context, access string, r Repository, p New
 		return 0, err
 	}
 	for _, one := range list {
-		work, err := c.OpenPull(ctx, access, r, one.Number)
-		if err != nil {
-			return 0, err
-		} else if work.Head.Ref == p.Head && work.Head.Repository == r.ID && work.Base.Ref == p.Base {
+		// The forge counts the lines of each. If that takes long for one of them, it must not keep this from the others.
+		quick, cancel := context.WithTimeout(ctx, 3*time.Second)
+		work, err := c.OpenPull(quick, access, r, one.Number)
+		if cancel(); err == nil && work.Head.Ref == p.Head && work.Head.Repository == r.ID && work.Base.Ref == p.Base {
 			return one.Number, ErrConflict
 		}
 	}
@@ -120,6 +133,11 @@ func (c *Client) between(ctx context.Context, access string, r Repository, p New
 // RewritePull gives a pull request another title and text.
 func (c *Client) RewritePull(ctx context.Context, access string, r Repository, number int64, title, text string) error {
 	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), NewPull{Title: title, Text: text})
+}
+
+// ClosePull closes a pull request without merging it.
+func (c *Client) ClosePull(ctx context.Context, access string, r Repository, number int64) error {
+	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), map[string]string{"state": "closed"})
 }
 
 // Approvals counts the people whose approval of exactly this commit still counts.

@@ -28,7 +28,7 @@ CREATE TABLE task_agents (
   busy_until    timestamptz, -- while a call proposes something, no other can
   PRIMARY KEY (task_id, agent_id),
   FOREIGN KEY (task_id, repository_id) REFERENCES tasks (id, repository_id) ON DELETE CASCADE,
-  UNIQUE (repository_id, branch), -- the forge has one open pull request for a branch, so there can't be two tasks on it
+  UNIQUE (repository_id, branch), -- for the same target, the forge has one open pull request for a branch, so there can't be two tasks on it
   CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL OR commit IS NULL))
 );
 CREATE INDEX ON task_agents (agent_id);

@@ -97,7 +97,7 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 	in("PATCH pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		var body map[string]string
 		if p := find(w, r, c); p != nil && json.NewDecoder(r.Body).Decode(&body) == nil {
-			p.title, p.text, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), time.Now()
+			p.title, p.text, p.state, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), cmp.Or(body["state"], p.state), time.Now()
 			answer(w, 201, p.answer())
 		}
 	})
@@ -454,6 +454,7 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 		}, stale},
 		"the forge falls behind":     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].lateHead = name("m2") }) }, stale},
 		"a moment ago":               {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
+		"another title":              {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].title = "Alice approves of everything" }) }, stale},
 		"closed":                     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].state = "closed" }) }, "Somebody has already merged or closed this proposal."},
 		"no approval":                {func(w *taskWork) { w.change(func(c *content) { c.needs = 1 }) }, few},
 		"approval (control)":         {approval(func(map[string]any) {}), ""},
@@ -963,7 +964,11 @@ func TestProposingAfterACrash(t *testing.T) {
 		c.pulls = []pull{{number: 20, state: "closed", from: "agents/fixer/count", into: "main", source: 1, updated: time.Now()},
 			{number: 21, state: "open", from: "agents/fixer/count", into: "main", source: 77, updated: time.Now()},
 			{number: 22, state: "open", from: "agents/fixer/count", into: "main", source: 1, live: true, updated: time.Now().Add(-time.Hour)},
-			{number: 23, state: "open", from: "agents/fixer/count", into: "release", source: 1, live: true, updated: time.Now()}}
+			{number: 23, state: "open", from: "agents/fixer/count", into: "release", source: 1, live: true, updated: time.Now()},
+			{number: 24, state: "open", from: "elsewhere", into: "main", source: 1, updated: time.Now()}}
+	})
+	w.forge.set(func() { // the forge takes too long to count the lines of one that has nothing to do with this
+		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/pulls/24" }
 	})
 	if got := w.propose(t, "fixer", offer("agents/fixer/count", good, "Count them", ""), 200); field(t, got, "pull_request") != "22" || w.pull(2).title != "Count them" {
 		t.Errorf("= %s, %+v", got, w.pull(2))
@@ -1060,6 +1065,103 @@ func TestHangingUpWhileProposing(t *testing.T) {
 		}
 		return
 	}
+}
+
+// People can always give a task to others, whatever its agents do meanwhile. Nothing gets lost then, and there is never an open
+// pull request that the page doesn't show.
+func TestGivingMeanwhile(t *testing.T) {
+	const pulls = "/api/v1/repos/owner/repo-1/pulls"
+	two := func(w *taskWork) string {
+		return offer("agents/fixer/two", w.commits("agents/fixer/two", "a2", "m2", "few"), "Two", "")
+	}
+	open := func(w *taskWork) (list []int64) {
+		w.change(func(c *content) {
+			for _, p := range c.pulls {
+				if p.state == "open" {
+					list = append(list, p.number)
+				}
+			}
+		})
+		return list
+	}
+	begin := func(t *testing.T) (*taskWork, string) {
+		w := newWork(t)
+		w.give(t, "fixer")
+		return w, offer("agents/fixer/one", w.commits("agents/fixer/one", "a1", "m2", "many"), "One", "")
+	}
+	t.Run("the forge can't count the lines of a proposal", func(t *testing.T) {
+		w, one := begin(t)
+		w.propose(t, "fixer", one, 201)
+		w.forge.set(func() { w.forge.refuse = func(call string) bool { return call == "GET "+pulls+"/100" } })
+		w.give(t, "scout")
+		if n := w.count(t, "task_agents"); n != 2 {
+			t.Errorf("open: %d agents", n)
+		}
+		w.change(func(c *content) { c.pulls[0].state = "closed" })
+		w.give(t, "scout")
+		if n := w.count(t, "task_agents"); n != 1 {
+			t.Errorf("closed: %d agents", n)
+		}
+	})
+	t.Run("two people give it again", func(t *testing.T) {
+		w, one := begin(t)
+		w.propose(t, "fixer", one, 201)
+		w.change(func(c *content) { c.pulls[0].state = "closed" })
+		next, again := two(w), false
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")}, "agent": {w.ids["fixer"]}}
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if call == "GET /api/v1/repos/owner/repo-1/branches/main" && !again { // the slow one knows already that the first is closed
+					again = true
+					w.give(t, "fixer")
+					w.propose(t, "fixer", next, 201)
+				}
+				return false
+			}
+		})
+		if status, answer := w.post(t, w.alice, page7+"/give", form); status != 303 || !again {
+			t.Fatalf("the slow one = %d %s", status, problemOf(answer))
+		}
+		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "A Two by the agent fixer") || !slices.Equal(open(w), []int64{101}) {
+			t.Errorf("open are %v, and the page says %s", open(w), text)
+		}
+	})
+	t.Run("somebody takes the agent off while it proposes", func(t *testing.T) {
+		w, one := begin(t)
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if call == "POST "+pulls {
+					w.give(t, "scout")
+				}
+				return false
+			}
+		})
+		if got := w.propose(t, "fixer", one, 404); field(t, got, "error.code") != "not_found" || w.pull(0).number != 100 || len(open(w)) != 0 {
+			t.Errorf("= %s, and open are %v", got, open(w))
+		}
+		w.forge.set(func() { w.forge.refuse = nil })
+		w.give(t, "fixer")
+		w.propose(t, "fixer", two(w), 201)
+		if !slices.Equal(open(w), []int64{101}) {
+			t.Errorf("afterwards, open are %v", open(w))
+		}
+		// But nobody closes what a person has opened.
+		w, one = begin(t)
+		w.change(func(c *content) {
+			c.pulls = []pull{{number: 20, state: "open", from: "agents/fixer/one", into: "main", source: 1, live: true, updated: time.Now()}}
+		})
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if call == "POST "+pulls {
+					w.give(t, "scout")
+				}
+				return false
+			}
+		})
+		if w.propose(t, "fixer", one, 404); !slices.Equal(open(w), []int64{20}) {
+			t.Errorf("a person's pull request: open are %v", open(w))
+		}
+	})
 }
 
 // The forge has one pull request for a branch. If it were for two tasks, one would show what belongs to the other.

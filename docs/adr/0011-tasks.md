@@ -19,14 +19,14 @@ remembers who works on what, at which commit that begins, and which commit each 
   nothing. While one call is at work, others for the same agent and task are refused, because the forge would open a pull request for each.
   If the forge doesn't answer, it may still be at work, so that lasts until a minute after the call began. A call goes on if the agent hangs up,
   and the agent gets the answer when it asks again.
-- **A branch is for one task.** The forge has one open pull request for a branch. With two tasks on it, the page of one would show what belongs
-  to the other, and merging would close one issue and leave the other open.
+- **A branch is for one task.** For the same target, the forge has one open pull request for a branch. With two tasks on it, the page of one
+  would show what belongs to the other, and merging would close one issue and leave the other open.
 - **Nothing that an agent says in a proposal makes the forge act.** Forgejo comments on issues, tells people and closes issues because of what
-  is in a pull request, and writes the title and the name of the branch into the message of the merge. So a title can't have a number of an issue, a name of a person or an address in
-  it, the branch only has letters, digits and `. _ / -`, and the summary stands in a block of code that it can't end. "Closes #7" comes
-  from Giteon. The messages of its commits are another matter, see the limits.
+  is in a pull request, and writes the title and the name of the branch into the message of the merge. So a title can't have a number of an
+  issue, a name of a person or an address in it, the branch only has letters, digits and `. _ / -`, and the summary stands in a block of code
+  that it can't end. "Closes #7" comes from Giteon. The messages of its commits are another matter, see the limits.
 - **Only a person who may write merges, and exactly what they have seen.** The form names what the page has shown: the commit, the commit
-  that it goes into, and the lines that change. Before merging, Giteon reads all of that again. If anything is different, it refuses, and
+  that it goes into, the title, and the lines that change. Before merging, Giteon reads all of that again. If anything is different, it refuses, and
   the person looks again. The forge gets the commit's name too and refuses any other. All of its rules apply, and Giteon checks
   that the approvals name this commit, as [ADR 0001](0001-forge-and-pins.md) asks for.
 
@@ -73,7 +73,8 @@ link to another place, or that Git doesn't show what is in it.
   loaded and once more when somebody merges, and before the second time nothing may have changed for five seconds. The forge lists each push in
   the pull request.
 - Between Giteon's last look and the merge, somebody else can still merge something into the same branch. The forge then puts both
-  together if they fit. A branch rule that asks for the newest state prevents that.
+  together if they fit. A branch rule that asks for the newest state prevents that. In these milliseconds, an agent could also change the
+  title, but nothing else.
 - When something is merged, its commits are in the default branch. If a message names an issue, the forge acts on it as whoever
   has merged, as for everybody's commits. The pull request shows the messages.
 - Everybody who may write to a repository can give a task to each agent that works there, also to somebody else's. The agent's owner
@@ -83,8 +84,11 @@ link to another place, or that Git doesn't show what is in it.
 - Of a file that Git LFS keeps elsewhere, the page shows only what is in Git: a hash and the size.
 - If the forge makes the message of a merge from the text of the pull request, what the agent says about its work gets into it. That is a
   setting of the repository.
-- If a person has already opened a pull request from the agent's branch, as the agent's owner, the agent's proposal takes it over, with another title and text.
-- If somebody takes an agent off a task right after Giteon ended in the middle of a call, and puts it back on, there can be two pull requests.
+- If a person has already opened a pull request from the agent's branch, as the agent's owner, the agent's proposal takes it over, with
+  another title and text.
+- If somebody takes an agent off a task while it proposes something, Giteon closes the new pull request again. If that fails, or Giteon ends in
+  the middle, it stays open, and only the forge shows it. The same happens if the default branch changes right after Giteon ended in the middle.
+- A change whose last line looks like a message of the forge about an error has no form.
 - The flags of England, Scotland and Wales appear as a black one with numbers, because their characters can also hide a text.
 - If one proposal renames a folder and another puts a file into it, Git may not put them together, and the page doesn't say so.
 - Letters of languages that are written from right to left can still turn the order of a line around.

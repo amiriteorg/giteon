@@ -57,7 +57,9 @@ func TestComplete(t *testing.T) {
 		git("rm", "-q", "-r", "--ignore-unmatch", ".")
 		var before [6][]string
 		for i := range before {
-			before[i] = text([]int{0, 5, 60, 300}[random.IntN(4)])
+			if before[i] = text([]int{0, 5, 60, 300}[random.IntN(4)]); random.IntN(5) == 0 {
+				before[i] = []string{"", "\x00"}
+			}
 			write(fmt.Sprint("file ", i), strings.Join(before[i], "\n"))
 		}
 		git("add", "-A")
