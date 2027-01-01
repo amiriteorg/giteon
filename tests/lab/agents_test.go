@@ -362,6 +362,43 @@ func TestAgents(t *testing.T) {
 		env.api(t, owner, "DELETE", "/orgs/"+org, nil, http.StatusNoContent, nil)
 	})
 
+	// Traefik sends the requests of many people over the same connection.
+	t.Run("others go on when its time is over in the middle of a push", func(t *testing.T) {
+		pack, err := exec.CommandContext(t.Context(), "git", "-C", work, "pack-objects", "--stdout", "-q").Output() // nothing new
+		if err != nil {
+			t.Fatal(err)
+		}
+		head, list := mustGit(work, "rev-parse", "HEAD"), ""
+		for i := range 300 { // the forge takes some seconds for these
+			command := fmt.Sprintf("%s %s refs/heads/%s-%d", strings.Repeat("0", 40), head, branch, i)
+			if i == 0 {
+				command += "\x00report-status"
+			}
+			list += fmt.Sprintf("%04x%s", len(command)+4, command)
+		}
+		a.ask(t, "", "PUT", access, map[string]any{"until": time.Now().Add(2 * time.Second)}, http.StatusOK, apitest.Access)
+		defer a.ask(t, "", "PUT", access, until, http.StatusOK, apitest.Access)
+		lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
+		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", strings.NewReader(list+"0000"+string(pack)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+		req.SetBasicAuth("agent", lease["token"].(string))
+		res, err := nobody.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if err != nil || res.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "not valid") {
+			t.Fatalf("control: the push = %d %.200q, %v", res.StatusCode, raw, err)
+		}
+		for range 20 {
+			b.giteon(t, "/api/v1/me", http.StatusOK)
+		}
+	})
+
 	t.Run("a running push ends with its access", func(t *testing.T) {
 		lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
 		head := mustGit(work, "rev-parse", "HEAD")

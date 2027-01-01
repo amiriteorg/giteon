@@ -8,6 +8,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/http/httptrace"
+	"net/url"
 	"os"
 	"os/exec"
 	"path"
@@ -351,6 +353,177 @@ func TestTransferEndsWithAccess(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A proxy sends the requests of many people through one connection. If Giteon ends a transfer there, the others go on.
+func TestOthersOnTheSameConnection(t *testing.T) {
+	w := newWorking(t)
+	stands := make(chan struct{}, 1)
+	w.forge.set(func() {
+		w.forge.git = func(_ http.ResponseWriter, r *http.Request) {
+			_, _ = io.Copy(io.Discard, r.Body)
+			stands <- struct{}{}
+			<-r.Context().Done()
+		}
+	})
+	address, err := url.Parse(w.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unfinished, in := io.Pipe()
+	defer in.Close()
+	go func() { _, _ = io.WriteString(in, w.list+w.pack) }()
+	for name, tc := range map[string]struct {
+		method, path string
+		body         io.Reader
+		same         bool // connection afterwards
+	}{
+		"the list":                    {"GET", "/git/1.git/info/refs?service=git-receive-pack", nil, true},
+		"a fetch":                     {"POST", fetch, strings.NewReader("0000"), true},
+		"a push":                      {"POST", push, strings.NewReader(w.list + w.pack), true},
+		"a push that is still coming": {"POST", push, unfinished, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			plain, one := hurried(t, w.giteond), &http.Transport{MaxConnsPerHost: 1}
+			defer one.CloseIdleConnections()
+			ask := func(method, path string, body io.Reader, change func(*http.Request)) (status int, same bool) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { same = i.Reused }}), method, plain+path, body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				change(req)
+				res, err := one.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				_, _ = io.Copy(io.Discard, res.Body)
+				return res.StatusCode, same
+			}
+			person := func(r *http.Request) {
+				for _, c := range w.alice.Jar.Cookies(address) {
+					r.AddCookie(c)
+				}
+			}
+			if status, _ := ask("GET", "/api/v1/me", nil, person); status != 200 {
+				t.Fatalf("before = %d", status)
+			}
+			w.token, _ = w.lease(t, w.key, 1)
+			w.exec(t, "UPDATE leases SET expires_at = now() + interval '1 second'")
+			if status, same := ask(tc.method, tc.path, tc.body, func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+w.token) }); status != 401 || !same {
+				t.Errorf("the transfer = %d, on the same connection: %v", status, same)
+			}
+			if tc.same {
+				allStand(t, 1, stands) // otherwise it ended before the forge had anything to do with it
+			}
+			for range 3 {
+				if status, same := ask("GET", "/api/v1/me", nil, person); status != 200 || same != tc.same {
+					t.Errorf("somebody else = %d, on the same connection: %v, want %v", status, same, tc.same)
+				}
+				tc.same = true
+			}
+		})
+	}
+}
+
+// The forge answers and doesn't read everything. Then net/http reads the rest before it sends the header, and waits for the next request.
+// If the access ends while the last of the answer goes out, only closing the connection keeps it from others.
+func TestTheAccessEndsWithTheAnswer(t *testing.T) {
+	w := newWorking(t)
+	w.forge.set(func() {
+		w.forge.git = func(rw http.ResponseWriter, _ *http.Request) {
+			_ = http.NewResponseController(rw).EnableFullDuplex() // so that it doesn't read the rest itself
+			rw.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+			rw.Header().Set("Content-Length", "6")
+			_, _ = io.WriteString(rw, "answer")
+		}
+	})
+	address, err := url.Parse(w.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, over := range map[string]bool{"it ends later": false, "it ends then": true} {
+		t.Run(name, func(t *testing.T) {
+			plain := hurried(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == fetch {
+					r.Body = &stuck{ReadCloser: r.Body, over: r.Context().Done()}
+					rw = &lingering{rw, func() {
+						if over {
+							time.Sleep(1500 * time.Millisecond)
+						}
+					}}
+				}
+				w.giteond.ServeHTTP(rw, r)
+			}))
+			one := &http.Transport{MaxConnsPerHost: 1}
+			defer one.CloseIdleConnections()
+			ask := func(method, path string, body io.Reader, change func(*http.Request)) (status int, answer string, same bool, err error) {
+				t.Helper()
+				req, err := http.NewRequestWithContext(httptrace.WithClientTrace(t.Context(), &httptrace.ClientTrace{GotConn: func(i httptrace.GotConnInfo) { same = i.Reused }}), method, plain+path, body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				change(req)
+				res, err := one.RoundTrip(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer res.Body.Close()
+				all, err := io.ReadAll(res.Body)
+				return res.StatusCode, string(all), same, err
+			}
+			w.token, _ = w.lease(t, w.key, 1)
+			if over {
+				w.exec(t, "UPDATE leases SET expires_at = now() + interval '1 second'")
+			}
+			status, answer, _, err := ask("POST", fetch, strings.NewReader("0000more"), func(r *http.Request) { r.Header.Set("Authorization", "Bearer "+w.token) })
+			if status != 200 || answer != "answer" || (err != nil) != over {
+				t.Errorf("the fetch = %d %q, %v", status, answer, err)
+			}
+			for n := range 3 {
+				status, _, same, _ := ask("GET", "/api/v1/me", nil, func(r *http.Request) {
+					for _, c := range w.alice.Jar.Cookies(address) {
+						r.AddCookie(c)
+					}
+				})
+				if status != 200 || same != (n > 0 || !over) {
+					t.Errorf("somebody else = %d, on the same connection: %v", status, same)
+				}
+			}
+		})
+	}
+}
+
+// stuck gives Giteon the first four bytes, and lets it wait for more. net/http doesn't read through this.
+type stuck struct {
+	io.ReadCloser
+	begun bool
+	over  <-chan struct{}
+}
+
+func (s *stuck) Read(b []byte) (int, error) {
+	if s.begun {
+		<-s.over
+		return 0, io.ErrUnexpectedEOF
+	}
+	s.begun = true
+	return io.ReadFull(s.ReadCloser, b[:4])
+}
+
+// lingering takes its time after each part of an answer.
+type lingering struct {
+	http.ResponseWriter
+	wait func()
+}
+
+func (l *lingering) Unwrap() http.ResponseWriter { return l.ResponseWriter }
+
+func (l *lingering) Write(b []byte) (int, error) {
+	n, err := l.ResponseWriter.Write(b)
+	_ = http.NewResponseController(l.ResponseWriter).Flush()
+	l.wait()
+	return n, err
 }
 
 func TestTransferLimits(t *testing.T) {
