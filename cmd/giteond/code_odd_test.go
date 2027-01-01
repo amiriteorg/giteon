@@ -45,16 +45,23 @@ func TestLongAddresses(t *testing.T) {
 	s.want(t, a, "/repositories/1/files/src/deep/er/b.go", 200)
 }
 
-// Giteon remembers who changed a file last, by its path. The path is a part of the address, and that can have much more in it.
+// Giteon remembers who changed a file last, by its path and the commit. Both are parts of the address, and that can have much more in it.
 func TestMemoryHasOnlyNames(t *testing.T) {
 	s := newServer(t)
-	refs, commits := withIDs(map[string]string{"main": "m1"}, []string{"m1 - Begin"})
+	refs, commits := withIDs(map[string]string{"main": "m2"}, []string{"m1 - Begin", "m2 m1 Go on"})
 	s.history(1, refs, commits...)
 	all := map[string]string{}
 	for i := range 300 {
 		all[fmt.Sprint("f", i)] = "x"
 	}
 	s.files(1, oid("m1"), all)
+	s.files(1, oid("m2"), all)
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		one := c.commits[oid("m2")]
+		one.odd = true // so Giteon only knows its name from the address
+		c.commits[oid("m2")] = one
+	})
 	a := s.signIn(t, alice)
 	used := func() int64 {
 		var m runtime.MemStats
@@ -63,11 +70,11 @@ func TestMemoryHasOnlyNames(t *testing.T) {
 		runtime.ReadMemStats(&m)
 		return int64(m.HeapAlloc)
 	}
-	rest := strings.Repeat("x", 30<<10)
-	s.want(t, a, "/repositories/1/files/f0?x="+rest, 200)
+	rest := "?at=" + oid("m2") + "&x=" + strings.Repeat("x", 30<<10)
+	s.want(t, a, "/repositories/1/files/f0"+rest, 200)
 	before := used()
 	for name := range all {
-		s.want(t, a, "/repositories/1/files/"+name+"?x="+rest, 200)
+		s.want(t, a, "/repositories/1/files/"+name+rest, 200)
 	}
 	if more := used() - before; more > 4<<20 { // all of it is 9 MB
 		t.Errorf("after 300 short names in long addresses, Giteon needs %d KB more", more>>10)
@@ -343,6 +350,14 @@ func TestVersionsToChoose(t *testing.T) {
 		_, text, _ := strings.Cut(plainText(body), "Show ")
 		text, _, _ = strings.Cut(text, "Third")
 		return strings.TrimSpace(text), links(body)
+	}
+	for letters, want := range map[int]string{1011: "", 1012: "All 7 branches"} { // nobody can open a longer one here
+		name := strings.Repeat("l", letters)
+		s.forge.set(func() { s.forge.content[1].refs["refs/heads/"+name] = oid("m1") })
+		if got, _ := choice(); got != want || strings.Contains(s.want(t, a, "/repositories/1/files", 200), `<option value="`+name+`"`) != (want == "") {
+			t.Errorf("with a branch of %d letters, the page says %q", letters, got)
+		}
+		s.forge.set(func() { delete(s.forge.content[1].refs, "refs/heads/"+name) })
 	}
 	more := func(kind string, n int) {
 		s.forge.set(func() {
