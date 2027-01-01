@@ -234,12 +234,17 @@ func TestProtectedBranch(t *testing.T) {
 	}
 	env.api(t, alice, "POST", "/repos/"+repo+"/pulls", map[string]any{"title": "feature", "head": "feature", "base": "main"}, http.StatusCreated, &pr)
 	pull := "/api/v1/repos/" + repo + "/pulls/" + itoa(pr.Number)
-	merge := func(u *user, sha string) string {
-		status, body := env.do(t, u, "POST", pull+"/merge", map[string]any{"Do": "merge", "head_commit_id": sha})
-		return itoa(status) + " " + string(body)
+	// The forge checks for conflicts after each push and each refused merge. Until then it refuses everything, which says nothing
+	// about the protection. Asking whether it has finished doesn't help, because it may not even have begun.
+	merge := func(u *user, sha string) (got string) {
+		t.Helper()
+		waitFor(t, "the conflict check", func() bool {
+			status, body := env.do(t, u, "POST", pull+"/merge", map[string]any{"Do": "merge", "head_commit_id": sha})
+			got = itoa(status) + " " + string(body)
+			return !strings.Contains(got, "Please try again later")
+		})
+		return got
 	}
-	// The reason matters: a merge that is refused only because a background check is still running
-	// says nothing about the protection.
 	refused := func(what, got, reason string) {
 		t.Helper()
 		if strings.HasPrefix(got, "2") || !strings.Contains(got, reason) {
@@ -250,15 +255,7 @@ func TestProtectedBranch(t *testing.T) {
 		status, _ := env.do(t, u, "POST", pull+"/reviews", map[string]any{"event": "APPROVED", "commit_id": sha})
 		return status
 	}
-	settled := func() {
-		waitFor(t, "the conflict check", func() bool {
-			var p struct{ Mergeable bool }
-			env.api(t, alice, "GET", strings.TrimPrefix(pull, "/api/v1"), nil, http.StatusOK, &p)
-			return p.Mergeable
-		})
-	}
 
-	settled()
 	refused("merge without an approval", merge(carol, head), "approvals")
 	if s := approve(alice, head); s != http.StatusUnprocessableEntity {
 		t.Fatalf("the author approving their own pull request = %d, want 422", s)
@@ -286,19 +283,16 @@ func TestProtectedBranch(t *testing.T) {
 			env.api(t, alice, "GET", strings.TrimPrefix(pull, "/api/v1")+"/reviews", nil, http.StatusOK, &reviews)
 			return len(reviews) > 0 && reviews[len(reviews)-1].Dismissed
 		})
-		settled()
 		refused("merge on a dismissed approval", merge(carol, head), "approvals")
 		if s := approve(carol, head); s != http.StatusOK {
 			t.Fatalf("round %d: the reviewer could not approve again (%d)", i, s)
 		}
 		// Everything else is in order here, so only the commit id can stop this one.
-		settled()
 		refused("merge that names an older commit", merge(carol, reviewed), "head out of date")
 	}
 
 	refused("merge by the author", merge(alice, head), "User not allowed to merge PR")
 	refused("merge by an outsider", merge(bob, head), "404")
-	settled() // a refused merge starts a new conflict check
 	if got := merge(carol, head); !strings.HasPrefix(got, "200") {
 		t.Fatalf("the approved merge failed: %s", got)
 	}
