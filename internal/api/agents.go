@@ -273,19 +273,23 @@ func failAgent(err error) (status int, code, message string) {
 		{tasks.ErrEnded, http.StatusConflict, "ended", "Somebody has ended the task, its time is over, or its issue is closed."},
 		{tasks.ErrChanged, http.StatusConflict, "changed", "The issue has another text now. Somebody has to read it and give it to agents again."},
 		{tasks.ErrNoPulls, http.StatusConflict, "no_pull_requests", "The repository can't have pull requests at the moment."},
-		{tasks.ErrTitle, http.StatusBadRequest, "invalid_request", "A title is one line with 120 characters at most. It can't have numbers of issues, names of people or addresses in it, such as #1, @name or https://."},
+		{tasks.ErrTitle, http.StatusBadRequest, "invalid_request", "A title is one line with 120 characters at most, and all of them can be seen. It can't have numbers of issues, names of people or addresses in it, such as #1, @name or https://."},
 		{tasks.ErrSummary, http.StatusBadRequest, "invalid_request", "A summary has 8000 characters at most, and none of them is a zero."},
 		{tasks.ErrBranch, http.StatusBadRequest, "invalid_request", "An agent proposes only its own branches, with names of at most 250 letters, digits and . _ / - from ASCII."},
-		{tasks.ErrBusy, http.StatusConflict, "busy", "Another call proposes something for this task at the moment. Try again in a few seconds."},
+		{tasks.ErrBusy, http.StatusConflict, "busy", "Another call proposes something for this task at the moment, or the forge didn't answer the last one. Try again in a few seconds. It can take a minute."},
 		{tasks.ErrMoved, http.StatusConflict, "moved", "The branch isn't at this commit. Push it first, and name its last commit in full."},
 		{tasks.ErrBase, http.StatusConflict, "other_base", "The work doesn't contain the commit at which the task begins."},
 		{tasks.ErrNothingNew, http.StatusConflict, "nothing_new", "Everything up to this commit is merged already."},
-		{tasks.ErrOtherBranch, http.StatusConflict, "other_branch", "The agent has proposed another branch for this task. Push to that one."},
+		{tasks.ErrOtherTask, http.StatusConflict, "other_task", "The agent has used this branch for another task. Make a new one for this task."},
 		{tasks.ErrDecided, http.StatusConflict, "decided", "Somebody has merged or closed this proposal already."},
 	} {
 		if errors.Is(err, known.err) {
 			return known.status, known.code, known.message
 		}
+	}
+	var other *tasks.OtherBranch
+	if errors.As(err, &other) {
+		return http.StatusConflict, "other_branch", "For this task, the agent has begun with the branch " + other.Name + ". Push to that one."
 	}
 	return 0, "", ""
 }

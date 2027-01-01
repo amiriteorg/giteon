@@ -219,7 +219,7 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 		}
 		one.Late, one.Newer = errors.Is(one.Not, tasks.ErrLate), errors.Is(one.Not, tasks.ErrNewer)
 		one.Moved = look.Base.ID != look.Begins
-		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits && !look.Draft
+		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits // which a draft never does
 	})
 	p.compare()
 	return nil
@@ -238,7 +238,7 @@ func (p *proposal) Why() string {
 	case tasks.ErrUnseen:
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:
-		return "Merging it could do more than its lines say, because there are merges in it, or because of how this repository merges. " +
+		return "Merging it could do more than its lines say, because there are merges or many commits in it, or because of how this repository merges. " +
 			"The agent can put its work onto the last commit on " + p.Base.Ref + " as one commit and propose that. Or somebody merges it in the forge."
 	}
 	return ""

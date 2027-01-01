@@ -40,7 +40,17 @@ func (r repository) branch(name string, files map[string]string) []File {
 	r.must("switch", "-q", "-c", name, "first")
 	r.write(files)
 	r.must("commit", "-q", "--allow-empty", "-m", name)
-	return Read(r.must("diff", "-M", "first", name))
+	return r.read(r.must("diff", "-M", "first", name))
+}
+
+// read is for what Git has written, so all of it has to be understood.
+func (r repository) read(diff string) []File {
+	r.Helper()
+	files, whole := Read(diff)
+	if !whole {
+		r.Errorf("not all of this is understood:\n%s", diff)
+	}
+	return files
 }
 
 func (r repository) write(files map[string]string) {
@@ -149,7 +159,7 @@ func TestModes(t *testing.T) {
 	r.must("commit", "-q", "-m", "work")
 	diff := r.must("diff", "-M", "first", "work")
 	var got []string
-	for _, f := range Read(diff) {
+	for _, f := range r.read(diff) {
 		got = append(got, fmt.Sprintf("%s: %s %q to %q, %d parts, unseen %v", f.Name, f.Kind, f.Was, f.Mode, len(f.Parts), f.Unseen))
 	}
 	want := []string{
@@ -170,7 +180,7 @@ func TestModes(t *testing.T) {
 	}
 
 	other := r.branch("other", map[string]string{"to link": lines(20, map[int]string{3: "x\n"}), "end": "x\ny\n"})
-	rows := Together([][]File{Read(diff), other, Read(diff)})
+	rows := Together([][]File{r.read(diff), other, r.read(diff)})
 	if len(rows) != len(want) {
 		t.Errorf("%d rows for %d entries", len(rows), len(want))
 	}
@@ -186,9 +196,54 @@ func TestModes(t *testing.T) {
 }
 
 func TestNothingIsLeftOut(t *testing.T) {
-	files := Read("diff --git a/one b/two\nsimilarity index 100%\nsomething new\ndiff --git a/x b/x\nindex 1234567..89abcde 100644\n")
-	if len(files) != 2 || files[0].Name != "a/one b/two" || files[1].Name != "x" || !files[1].Unseen {
-		t.Errorf("got %+v", files)
+	files, whole := Read("diff --git a/one b/two\nsimilarity index 100%\nsomething new\ndiff --git a/x b/x\nindex 1234567..89abcde 100644\n")
+	if len(files) != 2 || files[0].Name != "a/one b/two" || files[1].Name != "x" || !files[1].Unseen || whole {
+		t.Errorf("got %+v, whole %v", files, whole)
+	}
+	const start, lines = "diff --git a/x b/x\nindex 1234567..89abcde 100644\n--- a/x\n+++ b/x\n", "@@ -1,2 +1,2 @@\n a\n-b\n+c\n"
+	for diff, want := range map[string]bool{
+		"":                              true,
+		start + lines:                   true,
+		start + lines + lines:           true,
+		start + lines + start + lines:   true,
+		start + lines + "\\ No newline": true,
+		"diff --git a/x b/x\nnew file mode 100644\nindex 0000000..e69de29\n": true,
+		"diff --git a/x b/x\nold mode 100644\nnew mode 100755\n":             true,
+		start:                 false,
+		start + start + lines: false,
+		start + strings.TrimSuffix(lines, "+c\n"):                  false,
+		start + strings.TrimSuffix(lines, "-b\n+c\n") + "+c\n+d\n": false, // one line too many
+		start + "@@ -1,2 +1,2 @@\n a\n?b\n":                        false,
+		start + lines + " d\n":                                     false,
+		start + "@@ -1,2 +1,2 @@\n a\n+c\n+d\n-b\n":                false,
+		start + lines + "old mode 100644\n":                        false,
+		start + lines + "index 1234567..89abcde\n":                 false,
+		start + lines + "{}\n":                                     false,
+		"{}\n":                                                     false,
+		"{}\n" + start + lines:                                     false,
+	} {
+		if _, whole := Read(diff); whole != want {
+			t.Errorf("whole = %v, want %v: %q", whole, want, diff)
+		}
+	}
+}
+
+// The names that Git gives to nothing depend on the repository.
+func TestEmptyFiles(t *testing.T) {
+	for _, format := range []string{"sha1", "sha256"} {
+		r := repository{t, t.TempDir()}
+		r.must("init", "-q", "-b", "main", "--object-format="+format)
+		r.must("commit", "-q", "--allow-empty", "-m", "first")
+		if err := os.WriteFile(filepath.Join(r.dir, "empty"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		r.must("add", "-A")
+		r.must("commit", "-q", "-m", "second")
+		for _, diff := range []string{r.must("diff", "HEAD~", "HEAD"), r.must("diff", "HEAD", "HEAD~"), r.must("diff", "--full-index", "HEAD~", "HEAD")} {
+			if files := r.read(diff); len(files) != 1 || files[0].Name != "empty" || files[0].Unseen {
+				t.Errorf("%s: %+v of %s", format, files, diff)
+			}
+		}
 	}
 }
 
@@ -251,6 +306,23 @@ func TestTogether(t *testing.T) {
 	}
 }
 
+// Two changes with the same lines can still differ in what the file is afterwards.
+func TestSameButForTheMode(t *testing.T) {
+	r := newRepository(t, map[string]string{"file": "x\n"})
+	a := r.branch("a", map[string]string{"file": "y\n"})
+	b := r.branch("b", map[string]string{"file": "y\n"})
+	if rows := Together([][]File{a, b}); len(rows) != 1 || !rows[0].Same || rows[0].Meet {
+		t.Errorf("control: %+v", rows)
+	}
+	if err := os.Chmod(filepath.Join(r.dir, "file"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	r.must("commit", "-q", "-a", "--amend", "--no-edit")
+	if rows := Together([][]File{a, r.read(r.must("diff", "first", "b"))}); len(rows) != 1 || rows[0].Same || !rows[0].Meet {
+		t.Errorf("one also makes it a program: %+v", rows)
+	}
+}
+
 // Files can also collide because of their names.
 func TestMeetInNames(t *testing.T) {
 	x, z := lines(20, nil), strings.ReplaceAll(lines(20, nil), "line", "word")
@@ -260,6 +332,7 @@ func TestMeetInNames(t *testing.T) {
 	}{
 		"one renames to a name that the other makes": {[2]map[string]string{{"x": "", "y": x}, {"y": "mine\n"}}, true},
 		"both rename to the same name":               {[2]map[string]string{{"x": "", "y": x}, {"z": "", "y": z}}, true},
+		"one renames to a folder of the other's":     {[2]map[string]string{{"x": "", "n": x}, {"x": "", "n/x": x}}, true},
 		"one makes a file, the other a folder":       {[2]map[string]string{{"n": "file\n"}, {"n/a/b": "in it\n"}}, true},
 		"two files (control)":                        {[2]map[string]string{{"n": "a\n"}, {"na/n": "b\n"}}, false},
 		"the same rename (control)":                  {[2]map[string]string{{"x": "", "y": x}, {"x": "", "y": x}}, false},
@@ -280,7 +353,8 @@ func FuzzRead(f *testing.F) {
 	f.Add("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1,2 +1 @@ f\n a\n-b\n\\ No newline at end of file\n")
 	f.Add("@@ -1 +1 @@\ndiff --git \"a/\\303\" b/\n@@ -0,0 +99999999999999999999 @@\n+\n")
 	f.Fuzz(func(t *testing.T, diff string) {
-		files := Read(diff)
-		Together([][]File{files, Read(diff + "x"), files})
+		files, _ := Read(diff)
+		more, _ := Read(diff + "x")
+		Together([][]File{files, more, files})
 	})
 }

@@ -45,7 +45,7 @@ type content struct {
 	diffs    map[string]string // what a pull request with this last commit changes
 	needs    int               // so many have to approve what goes into a branch
 	unmerged string            // why the forge refuses to merge
-	lost     bool              // it merges, and nobody gets the answer
+	lost     bool              // it merges or opens something, and nobody gets the answer
 	style    string            // how it merges, if not with a merge commit
 }
 
@@ -77,7 +77,9 @@ type pull struct {
 	text    string
 	long    bool // the answer about it is too long, however short each text in it is
 	draft   bool
-	added   int
+
+	added, removed, files int
+	broken                func(diff string) string // the forge sends this instead
 
 	title, from, head, base string // the last two are commits
 	into                    string // main, if not set
@@ -98,6 +100,7 @@ func (c *content) follow(p *pull) {
 		return
 	}
 	p.head, p.base = c.refs["refs/heads/"+p.from], c.refs["refs/heads/"+cmp.Or(p.into, "main")]
+	p.files, p.added, p.removed = numbers(c.diffs[p.head])
 	theirs := c.from(p.base)
 	for id := range c.from(p.head) {
 		if theirs[id] && (p.mergeBase == "" || !theirs[p.mergeBase] || c.commits[id].at.After(c.commits[p.mergeBase].at)) {
@@ -106,11 +109,28 @@ func (c *content) follow(p *pull) {
 	}
 }
 
+// numbers is how the forge counts what a change does. If a file becomes something else, as a link, Git says that as two.
+func numbers(diff string) (files, added, removed int) {
+	names := map[string]bool{}
+	for line := range strings.Lines(diff) {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			names[line] = true
+		case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
+		case line[0] == '+':
+			added++
+		case line[0] == '-':
+			removed++
+		}
+	}
+	return len(names), added, removed
+}
+
 func (p pull) answer() map[string]any {
 	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
 		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
 		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
-		"draft": p.draft, "additions": p.added, "deletions": 0, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}
+		"draft": p.draft, "changed_files": p.files, "additions": p.added, "deletions": p.removed, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
@@ -199,7 +219,11 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		for i := range c.pulls {
 			if p := &c.pulls[i]; !blind(r, c) && strconv.FormatInt(p.number, 10) == number {
 				if c.follow(p); diff {
-					_, _ = w.Write([]byte(c.diffs[cmp.Or(p.lateHead, p.head)]))
+					text := c.diffs[cmp.Or(p.lateHead, p.head)]
+					if p.broken != nil {
+						text = p.broken(text)
+					}
+					_, _ = w.Write([]byte(text))
 					return
 				}
 				answer(w, 200, p.answer())

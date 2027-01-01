@@ -11,20 +11,24 @@ CREATE TABLE tasks (
   given_by      bigint NOT NULL, -- Forgejo's number of the person
   given_at      timestamptz NOT NULL DEFAULT now(),
   expires_at    timestamptz NOT NULL,
-  UNIQUE (repository_id, issue)
+  UNIQUE (repository_id, issue),
+  UNIQUE (id, repository_id)
 );
 
 -- Who works on it, and what each has proposed.
 CREATE TABLE task_agents (
-  task_id     bigint NOT NULL REFERENCES tasks ON DELETE CASCADE,
-  agent_id    bigint NOT NULL REFERENCES agents,
-  read_at     timestamptz, -- when it first got the text
-  branch      text,        -- with the first proposal
-  commit      text,        -- what it proposes
-  pull        bigint,      -- the number of the pull request
-  proposed_at timestamptz,
-  busy_until  timestamptz, -- while a call proposes something, no other can
+  task_id       bigint NOT NULL,
+  repository_id bigint NOT NULL, -- that of the task
+  agent_id      bigint NOT NULL REFERENCES agents,
+  read_at       timestamptz, -- when it first got the text
+  branch        text,        -- since it first began to propose something
+  commit        text,        -- what it proposes
+  pull          bigint,      -- the number of the pull request
+  proposed_at   timestamptz,
+  busy_until    timestamptz, -- while a call proposes something, no other can
   PRIMARY KEY (task_id, agent_id),
+  FOREIGN KEY (task_id, repository_id) REFERENCES tasks (id, repository_id) ON DELETE CASCADE,
+  UNIQUE (repository_id, branch), -- the forge has one open pull request for a branch, so there can't be two tasks on it
   CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL OR commit IS NULL))
 );
 CREATE INDEX ON task_agents (agent_id);

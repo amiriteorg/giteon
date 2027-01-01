@@ -134,6 +134,7 @@ type Work struct {
 		Ref string `json:"ref"`
 		ID  string `json:"sha"`
 	} `json:"base"`
+	Files     int `json:"changed_files"`
 	Additions int `json:"additions"`
 	Deletions int `json:"deletions"`
 }

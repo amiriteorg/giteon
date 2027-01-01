@@ -177,6 +177,38 @@ func TestAProposalUndoesSomething(t *testing.T) {
 	}
 }
 
+// A form is only there if the lines are all that the forge has counted. This has everything in it that lines can say, and a file in
+// which Git finds other lines when it counts than when it writes them.
+func TestAProposalWithEverything(t *testing.T) {
+	const shuffled = `awk -v s=%d 'BEGIN { srand(s); for (i = 0; i < 400; i++) print int(rand() * 12) }' > "shuffled  file"; `
+	r := newTrial(t, func(r *trial) {
+		r.owns(fmt.Sprintf(shuffled, 1) + `seq 40 > moved; seq 9 > gone; seq 9 > "a b"; printf 'x\0' > picture; echo run > run; echo old > becomes; printf end > end
+			git add .; git commit -q -m More; git push -q origin main`)
+	})
+	commit := r.commits(fmt.Sprintf(shuffled, 2) + `git rm -q gone picture; git mv moved $'to "the\tü'; echo 41 >> $'to "the\tü'; echo 10 >> "a b"; chmod +x run
+		ln -sf /etc/passwd becomes; printf END > end; : > empty; echo '--- a' > dashes; echo '{}' >> dashes; git add .; git commit -q -m Everything; ` + counts)
+	lines := func(algorithm string) string {
+		return r.does("git diff --shortstat --diff-algorithm=" + algorithm + " origin/main HEAD")
+	}
+	if one, other := lines("myers"), lines("histogram"); one == other {
+		t.Errorf("control: Git finds as many lines in both ways: %s", one)
+	}
+	numbers := regexp.MustCompile(`(\d+) insertions\(\+\), (\d+) deletions`).FindStringSubmatch(lines("histogram")) // of the lines that the forge sends
+	r.proposes(r.branch, commit, http.StatusCreated)
+	var seen, text string
+	waitFor(t, "a form", func() bool { seen, text = r.form("merge"); return seen != "" })
+	for _, part := range []string{"shuffled file", "calls it to &#34;the‹U+0009›ü", "makes this link to another place", "deletes this file", "lets it run as a program", "It is empty.", "(no newline at the end)", "+--- a",
+		"+" + numbers[1] + " −" + numbers[2] + " Fits onto main"} {
+		if !strings.Contains(strings.ReplaceAll(text, "&#43;", "+"), part) {
+			t.Errorf("the page lacks %q: %s", part, text)
+		}
+	}
+	waitFor(t, "the merge", func() bool { status, _ := r.merges(seen); return status == http.StatusSeeOther })
+	if got, want := r.owns("git fetch -q; git rev-parse origin/main^{tree}"), r.does("git rev-parse HEAD^{tree}"); got != want {
+		t.Errorf("main has the files %s, and the agent proposed %s", got, want)
+	}
+}
+
 // The forge moves a branch at once, but the lines of a pull request later. Whoever pushes a lot can make that take long.
 func TestTheForgeIsLate(t *testing.T) {
 	r := newTrial(t, nil)

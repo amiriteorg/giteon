@@ -88,8 +88,10 @@ rebases its work if it needs something newer. A person has to look at pictures, 
 | `ended`, `changed` | The task is over, or its text is another one now. A person has to give it again |
 | `moved` | Push the commit first, and name the last one of the branch in full |
 | `other_base` | The work has to begin at the task's `base`. Rebase it onto that, or onto something newer |
-| `busy` | Another call proposes something for the same task. Try again in a few seconds |
-| `other_branch`, `decided` | Go on with the branch that you proposed first. If somebody has closed the proposal, wait for a person |
+| `busy` | Another call proposes something for the same task, or the forge didn't answer the last one. Try again in a few seconds. It can take a minute |
+| `other_branch` | Go on with the branch that you proposed first. The answer names it |
+| `other_task` | This branch is for another task. Make one for each |
+| `decided` | Somebody has merged or closed the proposal. Wait for a person |
 | The forge doesn't allow this | See whether the repository is archived |
 
 ## End it

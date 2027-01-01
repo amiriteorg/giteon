@@ -17,6 +17,10 @@ remembers who works on what, at which commit that begins, and which commit each 
 - **An agent proposes; it can't merge.** It names a branch of its own, the last commit there, a title and a summary. Giteon opens
   the pull request as the agent's owner, or changes the one that is there. One agent has one proposal for each task. Doing it again changes
   nothing. While one call is at work, others for the same agent and task are refused, because the forge would open a pull request for each.
+  If the forge doesn't answer, it may still be at work, so that lasts until a minute after the call began. A call goes on if the agent hangs up,
+  and the agent gets the answer when it asks again.
+- **A branch is for one task.** The forge has one open pull request for a branch. With two tasks on it, the page of one would show what belongs
+  to the other, and merging would close one issue and leave the other open.
 - **Nothing that an agent says in a proposal makes the forge act.** Forgejo comments on issues, tells people and closes issues because of what
   is in a pull request, and writes the title and the name of the branch into the message of the merge. So a title can't have a number of an issue, a name of a person or an address in
   it, the branch only has letters, digits and `. _ / -`, and the summary stands in a block of code that it can't end. "Closes #7" comes
@@ -32,14 +36,18 @@ Merging has to do exactly what the lines on the page say. That isn't so for ever
 The page then says why, and people can still merge in the forge.
 
 - **The forge is done with the last push.** It moves the branch at once, but makes the lines from two copies of its own that it updates later:
-  the last commit, and the commit where the work begins. Whoever pushes a lot can make that take long. So Giteon asks which commit the first
-  copy has, and finds the second one itself, from the commits.
+  the last commit, and the commit where the work begins. Whoever pushes a lot can make that take long. So Giteon asks for both before it reads the
+  lines and again afterwards. The first has to be the last commit of the branch each time. Giteon finds out by itself what the second has to be,
+  from the commits.
 - **The history is simple.** If there are merges in the work, Git can find several commits where it begins. The forge compares with one of them,
   and merging uses all. So an agent could bring in somebody's fix, undo it in the same merge, and take it back from the main branch, while the
   page only shows a harmless line. There must be no merge in the work, or the target has to be part of it already.
 - **Nothing gets lost in rebasing.** If the repository merges like that, both have to be true. Git leaves out merges, and commits that the target
   already has. An agent could make such a commit and then undo it.
-- **Everything is there to see.** A change may have 128 KiB and 3000 lines, and no file that Git shows without its contents, as a picture.
+- **Everything is there to see.** A change may have 128 KiB and 3000 lines, and no file that Git shows without its contents, as a picture. Such
+  a file may be deleted. Giteon has to understand each line of the change, and it must have as many files as the forge has counted, and as many lines more or
+  less. It can't compare the added and the removed lines one by one: the forge counts them with another algorithm than it writes them, and they
+  differed in 44 of 300 random changes.
 
 ## Comparing
 
@@ -60,16 +68,24 @@ link to another place, or that Git doesn't show what is in it.
 
 ## Limits
 
-- **The forge doesn't say of which commit it has sent the changed lines.** Giteon asks for that right afterwards. An agent that puts its
-  branch back and forth would have to hit the time between these two questions, once when the page is loaded and once more when somebody
-  merges. That is some milliseconds, and before the second time nothing may have changed for five seconds. The forge lists each push in the
-  pull request.
+- **The forge doesn't say of which commit it has sent the changed lines.** Giteon asks for that right before and right afterwards. An agent would have to
+  change its branch and change it back in between, and the forge would have to be done with both by then. It would need that once when the page is
+  loaded and once more when somebody merges, and before the second time nothing may have changed for five seconds. The forge lists each push in
+  the pull request.
 - Between Giteon's last look and the merge, somebody else can still merge something into the same branch. The forge then puts both
   together if they fit. A branch rule that asks for the newest state prevents that.
 - When something is merged, its commits are in the default branch. If a message names an issue, the forge acts on it as whoever
   has merged, as for everybody's commits. The pull request shows the messages.
 - Everybody who may write to a repository can give a task to each agent that works there, also to somebody else's. The agent's owner
   pays for what it does.
+- If the main branch has given a file another name, Git puts the change into the file with the new name. The page shows the name from where the
+  work began, and says that the branch has changed since.
+- Of a file that Git LFS keeps elsewhere, the page shows only what is in Git: a hash and the size.
+- If the forge makes the message of a merge from the text of the pull request, what the agent says about its work gets into it. That is a
+  setting of the repository.
+- If a person has already opened a pull request from the agent's branch, as the agent's owner, the agent's proposal takes it over, with another title and text.
+- If somebody takes an agent off a task right after Giteon ended in the middle of a call, and puts it back on, there can be two pull requests.
+- The flags of England, Scotland and Wales appear as a black one with numbers, because their characters can also hide a text.
 - If one proposal renames a folder and another puts a file into it, Git may not put them together, and the page doesn't say so.
 - Letters of languages that are written from right to left can still turn the order of a line around.
 - A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. The text may

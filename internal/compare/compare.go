@@ -64,16 +64,22 @@ func (s Span) Meets(o Span) bool { return s.From <= o.To && o.From <= s.To }
 // nothing is how Git names the contents of an empty file, or of none.
 var nothing = regexp.MustCompile(`^(0+|e69de29[0-9a-f]*|473a0f4[0-9a-f]*)$`)
 
-var part = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$`)
+var (
+	part   = regexp.MustCompile(`^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@ ?(.*)$`)
+	header = regexp.MustCompile(`^(old mode|new mode|new file mode|deleted file mode|similarity index|dissimilarity index|rename from|rename to|index|---|\+\+\+|Binary files) (.+)$`)
+)
 
 // Read reads a diff in Git's format. It has an entry for each file in it, also if it doesn't understand what happens there.
-func Read(diff string) (files []File) {
+// Whole says that it has understood every line, and that no file ends too early.
+func Read(diff string) (files []File, whole bool) {
 	var (
 		file          *File
 		now           *Part
-		before, after int // the next lines
-		left, right   int // so many follow in this part
+		before, after int  // the next lines
+		left, right   int  // so many follow in this part
+		waits         bool // for a part, or for the word that Git doesn't show any
 	)
+	whole = true
 	for text := range strings.Lines(diff) {
 		text = strings.TrimSuffix(text, "\n")
 		if now != nil && len(now.Lines) > 0 && strings.HasPrefix(text, `\ `) {
@@ -85,6 +91,7 @@ func Read(diff string) (files []File) {
 			if text != "" { // some programs cut spaces off the end
 				sign, line.Text = text[0], text[1:]
 			}
+			whole = whole && strings.IndexByte(" +-", sign) >= 0
 			if sign != '+' {
 				line.Before, before, left = before, before+1, left-1
 			}
@@ -100,11 +107,13 @@ func Read(diff string) (files []File) {
 				now.change(line.Before, before)
 			}
 			now.Lines = append(now.Lines, line)
+			whole = whole && left >= 0 && right >= 0
 			continue
 		}
 		if names, found := strings.CutPrefix(text, "diff --git "); found {
 			files = append(files, File{Kind: Changed, Name: names, Before: names})
-			file, now = &files[len(files)-1], nil
+			whole = whole && !waits
+			file, now, waits = &files[len(files)-1], nil, false
 			// Only for files without any lines, where nothing else has the name. Without a rename, both are the same.
 			if half := (len(names) - 1) / 2; len(names) > 4 && names[half] == ' ' && name(names[:half]) == name(names[half+1:]) {
 				file.Name = name(names[half+1:])
@@ -113,6 +122,7 @@ func Read(diff string) (files []File) {
 			continue
 		}
 		if file == nil {
+			whole = false
 			continue
 		}
 		if found := part.FindStringSubmatch(text); found != nil {
@@ -130,12 +140,17 @@ func Read(diff string) (files []File) {
 			if right == 0 {
 				after++
 			}
-			file.Unseen = false
+			file.Unseen, waits = false, false
 			file.Parts = append(file.Parts, Part{Heading: found[5]})
 			now = &file.Parts[len(file.Parts)-1]
 			continue
 		}
-		switch what, rest, _ := strings.Cut(text, " "); what {
+		found := header.FindStringSubmatch(text)
+		if found == nil || now != nil {
+			whole = false
+			continue
+		}
+		switch rest := found[2]; found[1] {
 		case "---":
 			if rest != "/dev/null" {
 				file.Before = name(rest)
@@ -146,35 +161,31 @@ func Read(diff string) (files []File) {
 			} else if file.Before != "" {
 				file.Name = file.Before
 			}
-		case "old":
-			file.Was = Mode(strings.TrimPrefix(rest, "mode "))
-		case "new":
-			if mode, found := strings.CutPrefix(rest, "file mode "); found {
-				file.Kind, file.Before, file.Mode = New, "", Mode(mode)
-			} else {
-				file.Mode = Mode(strings.TrimPrefix(rest, "mode "))
-			}
-		case "deleted":
-			file.Kind, file.Was = Gone, Mode(strings.TrimPrefix(rest, "file mode "))
+		case "old mode":
+			file.Was = Mode(rest)
+		case "new mode":
+			file.Mode = Mode(rest)
+		case "new file mode":
+			file.Kind, file.Before, file.Mode = New, "", Mode(rest)
+		case "deleted file mode":
+			file.Kind, file.Was = Gone, Mode(rest)
 		case "index":
-			contents, mode, found := strings.Cut(rest, " ")
-			if found { // it stays the same
+			contents, mode, same := strings.Cut(rest, " ")
+			if same {
 				file.Was, file.Mode = Mode(mode), Mode(mode)
 			}
 			before, after, _ := strings.Cut(contents, "..")
-			file.Unseen = !nothing.MatchString(before) || !nothing.MatchString(after) // until there is a part
-		case "Binary", "GIT":
-			file.Unseen = true
-		case "rename":
-			file.Kind = Renamed
-			if from, found := strings.CutPrefix(rest, "from "); found {
-				file.Before = unquoted(from)
-			} else if to, found := strings.CutPrefix(rest, "to "); found {
-				file.Name = unquoted(to)
-			}
+			waits = !nothing.MatchString(before) || !nothing.MatchString(after)
+			file.Unseen = waits
+		case "Binary files":
+			file.Unseen, waits = true, false
+		case "rename from":
+			file.Kind, file.Before = Renamed, unquoted(rest)
+		case "rename to":
+			file.Kind, file.Name = Renamed, unquoted(rest)
 		}
 	}
-	return files
+	return files, whole && !waits && left <= 0 && right <= 0
 }
 
 // change notes that the lines from from up to to are replaced. Lines that go and come one after the other are one change.
@@ -286,7 +297,7 @@ func collide(rows []Row) {
 		for at := len(name); at > 0; at = strings.LastIndexByte(name[:at], '/') {
 			for _, other := range comers[name[:at]] {
 				for _, one := range here {
-					if one.change != other.change && (one.row != other.row || at < len(name)) {
+					if one.change != other.change && one.row != other.row {
 						rows[one.row].Meet, rows[other.row].Meet = true, true
 					}
 				}
