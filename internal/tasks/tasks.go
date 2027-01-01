@@ -293,12 +293,20 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 
 // find asks the forge whether there is a pull request from a call, whether it is still open or not.
 func (s *Service) find(ctx context.Context, access string, r forge.Repository, t Task, c Call) (pull int64, sure bool, err error) {
-	its := sign(c.Agent, c.Branch, t.Issue)
-	// An agent has one branch for a task, and no other agent or task has the same.
-	if err := s.db.QueryRow(ctx, "SELECT array_agg(pull) FROM task_agents WHERE repository_id = $1 AND pull > $2", r.ID, c.newest).Scan(&its.Others); err != nil {
+	its, err := s.sign(ctx, c.Agent, c.Branch, t, c.newest)
+	if err != nil {
 		return 0, false, err
 	}
 	return s.forge.FindPull(ctx, access, r, c.newest, its)
+}
+
+// sign is how Giteon recognizes an agent's pull request if nobody has told it the number. Everybody who may write to the repository can
+// change its text, and that of others. But an agent has one branch for a task, and no other agent or task has the same. So it is none of
+// those that Giteon knows as proposals already.
+func (s *Service) sign(ctx context.Context, a agents.Agent, branch string, t Task, newest int64) (forge.Sign, error) {
+	its := forge.Sign{Author: a.Owner, Branch: branch, Begins: firstSentence(a, branch, t.Issue)}
+	err := s.db.QueryRow(ctx, "SELECT array_agg(pull) FROM task_agents WHERE repository_id = $1 AND pull > $2", t.Repository, newest).Scan(&its.Others)
+	return its, err
 }
 
 // settle writes down what the forge has said about a call, unless another has begun since then.
@@ -631,7 +639,9 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 			if !errors.Is(err, forge.ErrConflict) {
 				return err
 			}
-			if p.Pull, err = s.forge.Between(ctx, access, l.Repository, t.Target, sign(l.Agent, o.Branch, t.Issue)); err != nil {
+			if its, err := s.sign(ctx, l.Agent, o.Branch, t, 0); err != nil {
+				return err
+			} else if p.Pull, err = s.forge.Between(ctx, access, l.Repository, t.Target, its); err != nil {
 				return err
 			}
 		}
@@ -667,17 +677,16 @@ func (s *Service) know(ctx context.Context, t *turn, p *Proposal) error {
 	return err
 }
 
-// sign is how Giteon recognizes an agent's pull request if the forge's answer got lost. Only the agent's owner could write the same into
-// another one, as Giteon looks at who has opened it.
-func sign(a agents.Agent, branch string, issue int64) forge.Sign {
-	return forge.Sign{Author: a.Owner, Branch: branch, Begins: fmt.Sprintf("The agent `%s` proposes `%s` for #%d.", a.Name, branch, issue)}
+// firstSentence is that of a pull request's text.
+func firstSentence(a agents.Agent, branch string, issue int64) string {
+	return fmt.Sprintf("The agent `%s` proposes `%s` for #%d.", a.Name, branch, issue)
 }
 
 // text is that of the pull request. Everything that the agent has written is in a block of code, where the forge doesn't
 // act on it.
 func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s It began at %s.\n\n", sign(l.Agent, o.Branch, i.Number).Begins, t.Base)
+	fmt.Fprintf(&b, "%s It began at %s.\n\n", firstSentence(l.Agent, o.Branch, i.Number), t.Base)
 	fmt.Fprintf(&b, "[See it in Giteon, next to the proposals of other agents](%s)\n\n", s.url.JoinPath("repositories", strconv.FormatInt(t.Repository, 10), "tasks", strconv.FormatInt(i.Number, 10)))
 	if summary := strings.TrimSpace(strings.ToValidUTF8(strings.ReplaceAll(o.Summary, "\r", ""), "")); summary != "" {
 		longest, run := 2, 0

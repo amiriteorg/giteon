@@ -62,7 +62,7 @@ type Sign struct {
 	Author int64
 	Branch string
 	Begins string  // what its text begins with
-	Others []int64 // the numbers of those that are certainly from another branch
+	Others []int64 // the numbers of those that are certainly from another branch, whatever their text says
 }
 
 // pulls reads a page of the pull requests, the last that somebody has opened first. The forge doesn't count their lines for that.
@@ -93,10 +93,10 @@ func (c *Client) FindPull(ctx context.Context, access string, r Repository, newe
 			switch {
 			case i.Number <= newest:
 				sure = true
-			case i.User.ID != s.Author:
+			case i.User.ID != s.Author || slices.Contains(s.Others, i.Number):
 			case strings.HasPrefix(i.Text, s.Begins):
 				return i.Number, true, nil
-			case i.State == "open" && !slices.Contains(s.Others, i.Number):
+			case i.State == "open":
 				others = append(others, i.Number)
 			}
 		}
@@ -183,7 +183,7 @@ func (c *Client) Between(ctx context.Context, access string, r Repository, into 
 			return 0, err
 		}
 		for _, i := range list {
-			if i.User.ID == s.Author && strings.HasPrefix(i.Text, s.Begins) {
+			if i.User.ID == s.Author && strings.HasPrefix(i.Text, s.Begins) && !slices.Contains(s.Others, i.Number) {
 				return i.Number, nil
 			}
 		}

@@ -1552,6 +1552,83 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			}
 		}
 	})
+	t.Run("the agent asks for something invalid", func(t *testing.T) {
+		w, one := begin(t, true)
+		if w.propose(t, "fixer", strings.Replace(one, "One", "See #1", 1), 400); !strings.Contains(page(w), unknown) {
+			t.Errorf("= %s", page(w))
+		}
+	})
+	// Scout works on another issue. Somebody writes the first sentence of its pull request into one of fixer's.
+	t.Run("another one has its sentence", func(t *testing.T) {
+		const page8 = "/repositories/1/tasks/8"
+		both := func(t *testing.T) (w *taskWork, two string) {
+			w = newWork(t)
+			w.give(t, "fixer")
+			form := url.Values{"seen": {hidden(w.want(t, w.alice, page8, 200), page8+"/give", "seen")}, "agent": {w.ids["scout"]}}
+			if status, answer := w.post(t, w.alice, page8+"/give", form); status != 303 {
+				t.Fatalf("giving = %d %s", status, problemOf(answer))
+			}
+			return w, offer("agents/scout/two", w.commits("agents/scout/two", "b1", "m2", "few"), "Two", "")
+		}
+		scouts := func(w *taskWork, two string, status int) string {
+			return field(t, w.call(t, w.browser(t), "POST", "/api/v1/tasks/"+w.taskOf(t, "scout", 8)+"/proposals", two, status, cmp.Or(map[int]string{503: apitest.Error}[status], apitest.Proposal), withKey(w.leases["scout"])), "pull_request")
+		}
+		fixers := func(w *taskWork, status int) {
+			w.propose(t, "fixer", offer("agents/fixer/one", w.commits("agents/fixer/one", "a1", "m2", "many"), "One", ""), status)
+		}
+		swap := func(w *taskWork, at int) {
+			w.change(func(c *content) { c.pulls[at].text = "The agent `scout` proposes `agents/scout/two` for #8. It began" })
+		}
+		pages := func(w *taskWork, seven, eight string) {
+			t.Helper()
+			if one, two := page(w), plainText(w.want(t, w.alice, page8, 200)); !strings.Contains(one, seven) || !strings.Contains(two, eight) {
+				t.Errorf("want %q and %q: %s\n%s", seven, eight, one, two)
+			}
+		}
+
+		// Scout's own is older, and the answer about it got lost.
+		w, two := both(t)
+		w.change(func(c *content) { c.lost = true })
+		scouts(w, two, 503)
+		w.change(func(c *content) { c.lost = false })
+		fixers(w, 201)
+		over(w)
+		swap(w, 1)
+		if got := scouts(w, two, 200); got != "100" {
+			t.Errorf("scout's is #%s", got)
+		}
+		pages(w, "#101", "#100")
+
+		// A person has opened the one from scout's branch.
+		w, two = both(t)
+		w.change(func(c *content) {
+			c.pulls = []pull{{number: 90, state: "open", title: "Mine", text: "Mine", from: "agents/scout/two", source: 1, by: alice, updated: time.Now()}}
+		})
+		fixers(w, 201)
+		swap(w, 1)
+		if got := scouts(w, two, 200); got != "90" || w.pull(1).title != "One" {
+			t.Errorf("scout's is #%s, and fixer's is %+v", got, w.pull(1))
+		}
+		pages(w, "#100", "#90")
+
+		// Giteon doesn't know fixer's. It can't see that it isn't scout's, but nobody can merge it.
+		w, two = both(t)
+		w.forge.set(func() { w.forge.refuse = func(call string) bool { return call == "POST "+pulls } })
+		scouts(w, two, 503)
+		w.forge.set(func() { w.forge.refuse = nil })
+		w.change(func(c *content) { c.lost = true })
+		fixers(w, 503)
+		w.change(func(c *content) { c.lost = false })
+		over(w)
+		swap(w, 0)
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, page8, 200), page8+"/give", "seen")}, "agent": {w.ids["scout"], w.ids["fixer"]}}
+		if status, answer := w.post(t, w.alice, page8+"/give", form); status != 303 {
+			t.Fatalf("giving again = %d %s", status, problemOf(answer))
+		}
+		if pages(w, unknown, "scout has pushed something newer"); strings.Contains(w.want(t, w.alice, page8, 200), page8+"/merge") {
+			t.Error("somebody can merge what scout hasn't proposed")
+		}
+	})
 	t.Run("the forge refuses the next one", func(t *testing.T) {
 		for _, sure := range []bool{false, true} {
 			w, one := begin(t, false)

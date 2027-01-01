@@ -21,10 +21,11 @@ remembers who works on what, at which commit that begins, and which commit each 
   and the agent gets the answer when it asks again.
 - **There is no open pull request from a task that its page doesn't mention.** The forge can open one and not say so, for instance if it counts the
   lines of a large change for too long. Before Giteon asks the forge for one, it writes down for which commit, and which pull request is the last one
-  so far. From then on, the page says that the agent is proposing something, or that Giteon doesn't know how that ended. Giteon looks for it as soon as
-  the agent proposes anything again for the open task, and when somebody gives the issue again. It goes through all that are newer, open or not, and
+  so far. From then on, the page says that the agent is proposing something, or that Giteon doesn't know how that ended. Giteon looks for it when
+  the agent proposes something valid again, as long as the task is open and the issue has the same text, and when somebody gives the issue again. It goes through all that are newer, open or not, and
   knows the one by who has opened it and by the first sentence of its text. For that, the forge doesn't have to count anything. Somebody may have
-  changed the text, so if Giteon doesn't find it like that, it asks for the branch of each open one that isn't another agent's proposal. What it finds appears as a proposal of the commit that the agent had named, and not of what it has pushed since
+  changed the text, so if Giteon doesn't find it like that, it asks for the branch of each open one by the agent's owner. It leaves out those that it
+  knows as proposals already, whatever their text says. What it finds appears as a proposal of the commit that the agent had named, and not of what it has pushed since
   then. If it has been closed meanwhile, somebody has decided, as with any other proposal.
 - **Nobody can take back what the forge has been asked for.** So if somebody takes the agent off in this moment, its proposal appears all the same, as
   if it had been quicker, and the beginning of the task stays. A call that hasn't come that far yet proposes nothing any more.
@@ -97,11 +98,13 @@ link to another place, or that Git doesn't show what is in it.
   can be somebody who may only read. They can still change both, and close it. The page then shows the new title, and nobody can merge what they
   haven't seen.
 - Giteon may not be sure whether the forge has opened a pull request: if there are more than 500 newer ones, if the forge says too much about one of
-  the last, or if the agent's owner has opened one with a text of their own and the forge needs more than three seconds to count its lines. The page goes
+  the last, or if the agent's owner has opened some that Giteon doesn't know, and the forge needs more than three seconds to count the lines in all of them. The page goes
   on saying so, and the task keeps its beginning, until the agent proposes something again, or until Giteon can be sure when somebody gives the issue
   again. If there was one after all, and somebody has changed the branch that it goes into, the page may then only have the new one.
-- If somebody changes the text of a pull request that Giteon doesn't know yet, and closes it too, Giteon doesn't recognize it. The agent can open another
-  one then, although a person has decided.
+- If somebody changes the text of a pull request that Giteon doesn't know yet, and also closes it or gives its branch another name, Giteon doesn't
+  recognize it. The page doesn't mention it then, and the agent can open another one, although a person may have decided.
+- Whoever writes the first sentence of another agent into a pull request that Giteon doesn't know yet can make it appear as the proposal of that agent.
+  Nobody can merge it on the page, as it isn't at the commit that the agent has named.
 - If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it.
 - An organization can let somebody write who may not see pull requests. If they give an issue again, a proposal that somebody has closed
   stays on the page until somebody gives the issue who may see it.
