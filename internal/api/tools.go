@@ -73,7 +73,7 @@ var writing = append(slices.Clone(reading), makeTool("propose", "Propose a commi
 		"branch":{"type":"string","pattern":"^agents/[0-9A-Za-z._/-]+$","maxLength":250,"description":"Without refs/heads/"},
 		"commit":{"type":"string","pattern":"^([0-9a-f]{40}|[0-9a-f]{64})$"},
 		"title":{"type":"string","minLength":1,"maxLength":120,"description":"One line of printable characters, without spaces around it, and without numbers of issues, names of people or addresses, such as #1, @name or https://"},
-		"summary":{"type":"string","maxLength":8000,"description":"What the agent did and how it checked that. People see it as plain text."}
+		"summary":{"type":"string","maxLength":8000,"description":"What the agent did and how it checked that. People see it as plain text. It has to be shorter if many characters are long in JSON, as < and emoji are."}
 	},"required":["task","branch","commit","title"],"additionalProperties":false}`, false,
 	func(a *api, r *http.Request, arguments json.RawMessage) (any, error) {
 		var of struct{ Task, Branch, Commit, Title, Summary string }
