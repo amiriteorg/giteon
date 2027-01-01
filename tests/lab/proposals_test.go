@@ -326,18 +326,10 @@ func TestAProposalThatTakesTooLong(t *testing.T) {
 		_, text := r.form("give")
 		return strings.Contains(text, unknown+r.agent.name) && !strings.Contains(text, "1 proposal")
 	})
-	r.proposes(r.branch, r.does("git rev-parse HEAD~1"), http.StatusConflict) // which doesn't make Giteon forget it
-	if _, text := r.form("give"); !strings.Contains(text, unknown+r.agent.name) {
-		t.Errorf("after another call: %s", text)
-	}
-	other := r.another()
-	seen, _ := r.form("give")
 	began := time.Now()
-	if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {other}}); status != http.StatusSeeOther || time.Since(began) > 5*time.Second {
-		t.Errorf("giving it to another one = %d %s after %v", status, problem, time.Since(began))
-	}
-	if _, text := r.form("give"); strings.Contains(text, unknown) || !strings.Contains(text, "1 proposal") || !strings.Contains(text, "by the agent "+r.agent.name+", at "+commit[:10]) {
-		t.Errorf("the page: %s", text)
+	r.proposes(r.branch, r.does("git rev-parse HEAD~1"), http.StatusConflict) // it asks for something else, and Giteon finds the first one
+	if _, text := r.form("give"); strings.Contains(text, unknown) || !strings.Contains(text, "1 proposal") || !strings.Contains(text, "by the agent "+r.agent.name+", at "+commit[:10]) || time.Since(began) > 15*time.Second {
+		t.Errorf("the page after %v: %s", time.Since(began), text)
 	}
 	began = time.Now()
 	if r.proposes(r.branch, commit, http.StatusOK); time.Since(began) > 5*time.Second || len(r.waiting()) != 1 {
@@ -345,16 +337,24 @@ func TestAProposalThatTakesTooLong(t *testing.T) {
 	}
 }
 
-// Somebody changes a pull request in the forge before Giteon knows it, and the agent pushes something else meanwhile.
+// Somebody changes or closes a pull request in the forge before Giteon knows it. Then they give the issue to another agent.
 func TestAProposalThatSomebodyChanges(t *testing.T) {
-	for what, change := range map[string]func(r *trial, number int64){
-		"its text": func(r *trial, number int64) {
-			env.api(t, r.alice, "PATCH", fmt.Sprintf("/repos/%s/issues/%d", r.repo, number), map[string]any{"body": "I look at this on Monday."}, http.StatusCreated, nil)
-		},
-		"its target": func(r *trial, number int64) {
+	alters := func(what string, to map[string]any) func(*testing.T, *trial, int64) {
+		return func(t *testing.T, r *trial, number int64) {
 			r.owns("git push -q origin main:release")
-			env.api(t, r.alice, "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", r.repo, number), map[string]any{"base": "release"}, http.StatusCreated, nil)
-		},
+			env.api(t, r.alice, "PATCH", fmt.Sprintf("/repos/%s/%s/%d", r.repo, what, number), to, http.StatusCreated, nil)
+		}
+	}
+	for what, tc := range map[string]struct {
+		change func(t *testing.T, r *trial, number int64)
+		stays  bool
+	}{
+		"its text":   {alters("issues", map[string]any{"body": "I look at this on Monday."}), true},
+		"its target": {alters("pulls", map[string]any{"base": "release"}), true},
+		"closed":     {alters("issues", map[string]any{"state": "closed"}), false},
+		"its branch is gone": {func(_ *testing.T, r *trial, _ int64) {
+			r.does("git push -q origin --delete " + r.branch)
+		}, false},
 	} {
 		t.Run(what, func(t *testing.T) {
 			r := newTrial(t, nil)
@@ -364,20 +364,25 @@ func TestAProposalThatSomebodyChanges(t *testing.T) {
 			if len(list) != 1 {
 				t.Fatalf("control: there are %d pull requests", len(list))
 			}
-			// The forge can count these lines. But the work begins before the task does, so nobody can propose it.
-			r.commits("git reset -q --hard $(git rev-list --max-parents=0 origin/main); echo evil > never.txt; git add never.txt; git commit -q -m Evil")
-			change(r, list[0].Number)
+			if tc.stays { // The forge can count these lines. But the work begins before the task does, so nobody can propose it.
+				r.commits("git reset -q --hard $(git rev-list --max-parents=0 origin/main); echo evil > never.txt; git add never.txt; git commit -q -m Evil")
+			}
+			tc.change(t, r, list[0].Number)
+			waitUpTo(t, 10*time.Second, "the forge to change it", func() bool { return (len(r.waiting()) == 1) == tc.stays })
+			waitUpTo(t, time.Until(began.Add(75*time.Second)), "the page to say that Giteon doesn't know", func() bool {
+				_, text := r.form("give")
+				return strings.Contains(text, "Giteon doesn't know whether "+r.agent.name)
+			})
 			seen, _ := r.form("give")
-			if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {r.another()}}); status != http.StatusSeeOther {
-				t.Fatalf("giving it to another one = %d %s", status, problem)
+			asked := time.Now()
+			if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {r.another(), r.id}}); status != http.StatusSeeOther || time.Since(asked) > 5*time.Second {
+				t.Fatalf("giving it to another one too = %d %s after %v", status, problem, time.Since(asked))
 			}
 			form, text := r.form("merge")
-			if form != "" || !strings.Contains(text, "1 proposal") || !strings.Contains(text, "by the agent "+r.agent.name+", at "+commit[:10]) {
+			if form != "" || strings.Contains(text, "Giteon doesn't know") || strings.Contains(text, "1 proposal") != tc.stays || strings.Contains(text, "by the agent "+r.agent.name+", at "+commit[:10]) != tc.stays {
 				t.Errorf("the page: %s", text)
 			}
-			light := r.commits("git reset -q --hard " + commit + "~1")
-			time.Sleep(time.Until(began.Add(75 * time.Second))) // the forge could still be at work for the first call
-			r.proposes(r.branch, light, http.StatusOK)
+			r.proposes(r.branch, r.commits("git reset -q --hard "+commit+"~1"), map[bool]int{true: http.StatusOK, false: http.StatusCreated}[tc.stays])
 			if list := r.waiting(); len(list) != 1 {
 				t.Errorf("there are %d pull requests", len(list))
 			}

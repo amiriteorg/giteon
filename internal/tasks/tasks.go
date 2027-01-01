@@ -166,6 +166,7 @@ type Call struct {
 	Branch string
 	AtWork bool // or another call for the same agent is
 	until  time.Time
+	newest int64
 }
 
 // hash is what the database keeps of an issue's text. Nobody can find out from it what the text may be.
@@ -219,25 +220,32 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 		return ErrAgents
 	}
 	decided := []int64{} // the numbers of pull requests
-	if before, err := s.Of(ctx, r.ID, issue); err == nil {
-		for _, m := range before.Members {
-			if m.Proposal == nil {
-				continue
-			} else if over, err := s.forge.IsDecided(ctx, access, r, m.Proposal.Pull); errors.Is(err, forge.ErrNotFound) {
-				continue // this person may not see pull requests. So it stays until somebody gives the issue who may
-			} else if err != nil {
-				return err
-			} else if over {
-				decided = append(decided, m.Proposal.Pull)
-			}
-		}
+	before, err := s.Of(ctx, r.ID, issue)
+	if err == nil && len(before.Unclear) > 0 {
 		for _, c := range before.Unclear {
-			if err := s.settle(ctx, access, r, before, c); err != nil {
+			if c.AtWork {
+				continue // it asks the forge itself
+			} else if pull, sure, err := s.find(ctx, access, r, before, c); err != nil {
+				continue // the forge can't say, or not to this person
+			} else if err := s.settle(ctx, before, c, pull, sure); err != nil {
 				return err
 			}
 		}
-	} else if !errors.Is(err, ErrNoTask) {
+		before, err = s.Of(ctx, r.ID, issue)
+	}
+	if err != nil && !errors.Is(err, ErrNoTask) {
 		return err
+	}
+	for _, m := range before.Members {
+		if m.Proposal == nil {
+			continue
+		} else if over, err := s.forge.IsDecided(ctx, access, r, m.Proposal.Pull); errors.Is(err, forge.ErrNotFound) {
+			continue // this person may not see pull requests. So it stays until somebody gives the issue who may
+		} else if err != nil {
+			return err
+		} else if over {
+			decided = append(decided, m.Proposal.Pull)
+		}
 	}
 	tip, err := s.forge.Tip(ctx, access, r, r.DefaultBranch)
 	if err != nil {
@@ -282,17 +290,18 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 	})
 }
 
-// settle finds out whether there is a pull request from a call. If the forge can't say, or not to this person, it stays unclear.
-func (s *Service) settle(ctx context.Context, access string, r forge.Repository, t Task, c Call) error {
-	pull, sure, err := s.forge.FindPull(ctx, access, r, c.Branch, t.Target, c.Agent.Owner, opening(c.Agent, c.Branch, t.Issue))
-	switch {
-	case err != nil:
-		return nil
-	case pull > 0: // also if a call is at work, as that can only change this one
-		_, err = s.db.Exec(ctx, `UPDATE task_agents SET commit = offered, offered = NULL, pull = $4, proposed_at = now(), off = false
-			WHERE task_id = $1 AND agent_id = $2 AND branch = $3 AND offered IS NOT NULL`, t.ID, c.Agent.ID, c.Branch, pull)
-	case sure && !c.AtWork: // and none has begun since then
-		_, err = s.db.Exec(ctx, "UPDATE task_agents SET offered = NULL WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3", t.ID, c.Agent.ID, c.until)
+// find asks the forge whether there is a pull request from a call, whether it is still open or not.
+func (s *Service) find(ctx context.Context, access string, r forge.Repository, t Task, c Call) (pull int64, sure bool, err error) {
+	return s.forge.FindPull(ctx, access, r, c.newest, sign(c.Agent, c.Branch, t.Issue))
+}
+
+// settle writes down what the forge has said about a call, unless another has begun since then.
+func (s *Service) settle(ctx context.Context, t Task, c Call, pull int64, sure bool) (err error) {
+	const its = " WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3 AND offered IS NOT NULL"
+	if pull > 0 {
+		_, err = s.db.Exec(ctx, "UPDATE task_agents SET commit = offered, pull = $4, proposed_at = now(), offered = NULL, newest = NULL, off = false"+its, t.ID, c.Agent.ID, c.until, pull)
+	} else if sure {
+		_, err = s.db.Exec(ctx, "UPDATE task_agents SET offered = NULL, newest = NULL"+its, t.ID, c.Agent.ID, c.until)
 	}
 	return err
 }
@@ -325,7 +334,7 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 	for i, t := range list {
 		ids[i] = t.ID
 	}
-	rows, err = s.db.Query(ctx, `SELECT m.task_id, m.read_at, m.branch, m.commit, m.pull, m.proposed_at, m.off, m.offered IS NOT NULL, m.busy_until,
+	rows, err = s.db.Query(ctx, `SELECT m.task_id, m.read_at, m.branch, m.commit, m.pull, m.proposed_at, m.off, m.newest, m.busy_until,
 		coalesce(m.busy_until > now(), false), a.id, a.name, a.owner_id, a.created_at, a.used_at
 		FROM task_agents m JOIN agents a ON a.id = m.agent_id WHERE m.task_id = ANY($1) ORDER BY m.proposed_at, a.name`, ids)
 	if err != nil {
@@ -337,20 +346,19 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 			task           int64
 			m              Member
 			branch, commit *string
-			pull           *int64
+			pull, newest   *int64
 			at, until      *time.Time
-			off, unclear   bool
-			busy           bool
+			off, busy      bool
 		)
-		if err := rows.Scan(&task, &m.ReadAt, &branch, &commit, &pull, &at, &off, &unclear, &until, &busy, &m.Agent.ID, &m.Agent.Name, &m.Agent.Owner, &m.Agent.CreatedAt, &m.Agent.UsedAt); err != nil {
+		if err := rows.Scan(&task, &m.ReadAt, &branch, &commit, &pull, &at, &off, &newest, &until, &busy, &m.Agent.ID, &m.Agent.Name, &m.Agent.Owner, &m.Agent.CreatedAt, &m.Agent.UsedAt); err != nil {
 			return nil, err
 		}
 		if commit != nil {
 			m.Proposal = &Proposal{*branch, *commit, *pull, *at}
 		}
 		t := &list[slices.Index(ids, task)]
-		if unclear {
-			t.Unclear = append(t.Unclear, Call{m.Agent, *branch, busy, *until})
+		if newest != nil {
+			t.Unclear = append(t.Unclear, Call{m.Agent, *branch, busy, *until, *newest})
 		}
 		if !off {
 			t.Members = append(t.Members, m)
@@ -488,23 +496,28 @@ func (s *Service) release(ctx context.Context, t *turn) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = s.db.Exec(ctx, `UPDATE task_agents SET busy_until = CASE WHEN $4 THEN now() END, offered = CASE WHEN $4 THEN offered END
+	_, _ = s.db.Exec(ctx, `UPDATE task_agents SET busy_until = CASE WHEN $4 THEN now() END, offered = CASE WHEN $4 THEN offered END, newest = CASE WHEN $4 THEN newest END
 		WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3`, t.task, t.agent, t.until, t.unclear)
 	// If somebody has taken the agent off meanwhile, it can use the branch for another task now.
 	_, _ = s.db.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id = $2 AND off AND offered IS NULL", t.task, t.agent)
 }
 
 // claim makes a branch the one that an agent proposes for a task, before the forge hears of it. It can't have another for the same
-// one, or this one for two. The work has been compared with a commit at which the task began, and that has to be true still.
-func (s *Service) claim(ctx context.Context, t *turn, branch, commit, base string) error {
+// one, or this one for two. The work has been compared with a commit at which the task began, and that has to be true still. Newest is
+// from before this call asks the forge for a pull request.
+func (s *Service) claim(ctx context.Context, t *turn, branch, commit, base string, newest int64) error {
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		// Whoever gives the issue in this moment waits for this, or this waits for them and sees what they did.
+		// Whoever gives or ends the task in this moment waits for this, or this waits for them and sees what they did.
 		var begins, has string
-		if err := tx.QueryRow(ctx, "SELECT base FROM tasks WHERE id = $1 FOR SHARE", t.task).Scan(&begins); err != nil {
+		var open bool
+		if err := tx.QueryRow(ctx, "SELECT base, expires_at > clock_timestamp() FROM tasks WHERE id = $1 FOR SHARE", t.task).Scan(&begins, &open); err != nil {
 			return err
+		} else if !open {
+			return ErrEnded
 		}
-		err := tx.QueryRow(ctx, `UPDATE task_agents SET branch = coalesce(branch, $4), offered = CASE WHEN commit IS NULL THEN $5 END
-			WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3 RETURNING branch`, t.task, t.agent, t.until, branch, commit).Scan(&has)
+		err := tx.QueryRow(ctx, `UPDATE task_agents SET branch = coalesce(branch, $4),
+			offered = CASE WHEN commit IS NULL THEN $5 END, newest = CASE WHEN commit IS NULL THEN least(newest, $6) END
+			WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3 AND NOT off RETURNING branch`, t.task, t.agent, t.until, branch, commit, newest).Scan(&has)
 		if err == nil && has != branch {
 			err = &OtherBranch{has}
 		} else if err == nil && begins != base {
@@ -540,15 +553,33 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longestCall)
 	defer cancel()
 	defer s.release(ctx, turn)
-	if t, err = one(s.list(ctx, "id = $1", id)); err != nil { // again, as another call may have proposed something meanwhile
+	var before *Proposal
+	read := func() error { // another call may have proposed something meanwhile
+		if t, err = one(s.list(ctx, "id = $1", id)); err != nil {
+			return err
+		}
+		at := slices.IndexFunc(t.Members, func(m Member) bool { return m.Agent.ID == l.Agent.ID })
+		if at < 0 {
+			return ErrNoTask
+		}
+		before = t.Members[at].Proposal
+		return nil
+	}
+	if err := read(); err != nil {
 		return p, false, err
 	}
-	at := slices.IndexFunc(t.Members, func(m Member) bool { return m.Agent.ID == l.Agent.ID })
-	if at < 0 {
-		return p, false, ErrNoTask
-	}
-	before := t.Members[at].Proposal
 	err = s.agents.As(ctx, l.Agent, func(ctx context.Context, access string) error {
+		if at := slices.IndexFunc(t.Unclear, func(c Call) bool { return c.Agent.ID == l.Agent.ID }); at >= 0 {
+			pull, sure, err := s.find(ctx, access, l.Repository, t, t.Unclear[at])
+			if err != nil {
+				return err
+			} else if err := s.settle(ctx, t, t.Unclear[at], pull, sure); err != nil {
+				return err
+			} else if err := read(); err != nil {
+				return err
+			}
+			turn.unclear = pull == 0 && !sure
+		}
 		if tip, err := s.forge.Tip(ctx, access, l.Repository, o.Branch); errors.Is(err, forge.ErrNotFound) || err == nil && tip.Commit.ID != o.Commit {
 			return ErrMoved
 		} else if err != nil {
@@ -564,49 +595,46 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 		} else if n == 0 && before == nil {
 			return ErrNothingNew
 		}
+		var newest int64
+		if before == nil {
+			var err error
+			if newest, err = s.forge.NewestPull(ctx, access, l.Repository); err != nil {
+				return err
+			}
+		}
 		// From now on, this is the agent's branch for the task.
-		if err := s.claim(ctx, turn, o.Branch, o.Commit, t.Base); err != nil {
+		if err := s.claim(ctx, turn, o.Branch, o.Commit, t.Base, newest); err != nil {
 			return err
 		}
 		text := s.text(l, t, i, o)
 		p = Proposal{Branch: o.Branch, Commit: o.Commit}
-		find := func() (sure bool, err error) {
-			p.Pull, sure, err = s.forge.FindPull(ctx, access, l.Repository, o.Branch, t.Target, l.Agent.Owner, opening(l.Agent, o.Branch, t.Issue))
-			return sure, err
-		}
 		if before != nil {
 			p.Pull = before.Pull
-		} else if !turn.unclear {
-			// The forge will say whether there is one.
-		} else if sure, err := find(); err != nil { // there can be one that goes into another branch now. The forge would open a second one
-			return err
-		} else if sure {
-			turn.unclear = false
-		}
-		if p.Pull == 0 {
+		} else {
 			was := turn.unclear
 			turn.unclear = true // until the database has its number
 			var err error
 			if p.Pull, err = s.forge.OpenNewPull(ctx, access, l.Repository, forge.NewPull{Head: o.Branch, Base: t.Target, Title: o.Title, Text: text}); err == nil {
 				isNew = true
-				return nil
-			} else if !errors.Is(err, forge.ErrConflict) {
-				turn.goesOn = errors.Is(err, forge.ErrUnavailable)
-				turn.unclear = was || turn.goesOn
+				return s.know(ctx, turn, &p)
+			}
+			turn.goesOn = errors.Is(err, forge.ErrUnavailable)
+			turn.unclear = was || turn.goesOn
+			if !errors.Is(err, forge.ErrConflict) {
 				return err
 			}
-			if _, err = find(); p.Pull == 0 { // it isn't from an agent
-				p.Pull, err = s.forge.Between(ctx, access, l.Repository, o.Branch, t.Target)
-			}
-			if err != nil {
+			if p.Pull, err = s.forge.Between(ctx, access, l.Repository, t.Target, sign(l.Agent, o.Branch, t.Issue)); err != nil {
 				return err
 			}
 		}
 		// It is there already: from the agent's last proposal, from a person, or from a call that didn't end.
-		if now, err := s.forge.PullIssue(ctx, access, l.Repository, p.Pull); err != nil {
+		now, err := s.forge.PullIssue(ctx, access, l.Repository, p.Pull)
+		if err != nil {
 			return err
 		} else if now.State != "open" {
 			return ErrDecided
+		} else if err := s.know(ctx, turn, &p); err != nil {
+			return err
 		} else if now.Title == o.Title && now.Text == text { // changing it would begin the wait before a merge again
 			return nil
 		}
@@ -615,27 +643,34 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 	if err != nil {
 		return Proposal{}, false, err
 	}
-	err = s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, offered = NULL, off = false, proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
-		WHERE task_id = $1 AND agent_id = $2 AND branch = $3 RETURNING proposed_at`, id, l.Agent.ID, o.Branch, o.Commit, p.Pull).Scan(&p.At)
+	return p, isNew, nil
+}
+
+// know writes down what an agent proposes, and when.
+func (s *Service) know(ctx context.Context, t *turn, p *Proposal) error {
+	err := s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, offered = NULL, newest = NULL, off = false,
+		proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
+		WHERE task_id = $1 AND agent_id = $2 AND branch = $3 RETURNING proposed_at`, t.task, t.agent, p.Branch, p.Commit, p.Pull).Scan(&p.At)
 	if errors.Is(err, pgx.ErrNoRows) { // somebody has decided about the last one and given the task again in this moment
 		err = ErrNoTask
 	} else if err == nil {
-		turn.unclear = false
+		t.unclear = false
 	}
-	return p, isNew, err
+	return err
 }
 
-// opening is how the text of an agent's pull request begins. Giteon finds it by that if the forge's answer got lost. Only the
-// agent's owner could write the same into another one, as Giteon looks at who has opened it.
-func opening(a agents.Agent, branch string, issue int64) string {
-	return fmt.Sprintf("The agent `%s` proposes `%s` for #%d.", a.Name, branch, issue)
+// sign is how Giteon recognizes an agent's pull request if the forge's answer got lost. Only the agent's owner could write the same into
+// another one, as Giteon looks at who has opened it.
+func sign(a agents.Agent, branch string, issue int64) forge.Sign {
+	const all = "The agent `"
+	return forge.Sign{Author: a.Owner, Branch: branch, Begins: fmt.Sprintf(all+"%s` proposes `%s` for #%d.", a.Name, branch, issue), Agents: all}
 }
 
 // text is that of the pull request. Everything that the agent has written is in a block of code, where the forge doesn't
 // act on it.
 func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s It began at %s.\n\n", opening(l.Agent, o.Branch, i.Number), t.Base)
+	fmt.Fprintf(&b, "%s It began at %s.\n\n", sign(l.Agent, o.Branch, i.Number).Begins, t.Base)
 	fmt.Fprintf(&b, "[See it in Giteon, next to the proposals of other agents](%s)\n\n", s.url.JoinPath("repositories", strconv.FormatInt(t.Repository, 10), "tasks", strconv.FormatInt(i.Number, 10)))
 	if summary := strings.TrimSpace(strings.ToValidUTF8(strings.ReplaceAll(o.Summary, "\r", ""), "")); summary != "" {
 		longest, run := 2, 0
@@ -648,8 +683,20 @@ func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 		fence := strings.Repeat("`", longest+1)
 		fmt.Fprintf(&b, "What the agent says about it. Nobody has checked that:\n\n%stext\n%s\n%s\n\n", fence, summary, fence)
 	}
-	fmt.Fprintf(&b, "Closes #%d\n", i.Number)
+	b.WriteString(closing(i.Number) + "\n")
 	return b.String()
+}
+
+func closing(issue int64) string { return "Closes #" + strconv.FormatInt(issue, 10) }
+
+// Closes says whether the text of a pull request still has the line in it that closes the issue.
+func Closes(text string, issue int64) bool {
+	for line := range strings.Lines(text) {
+		if strings.TrimSpace(line) == closing(issue) {
+			return true
+		}
+	}
+	return false
 }
 
 // So much of a change can people see here. Whoever wants to merge a longer one has to look at it in the forge.

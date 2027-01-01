@@ -52,6 +52,7 @@ type proposal struct {
 	Newer     bool   // the agent has pushed something that it hasn't proposed
 	Moved     bool   // the branch that it is for has changed since the work began
 	Mergeable bool   // this person may try it, here
+	Closes    bool   // the issue, when somebody merges it
 }
 
 // group is some proposals that begin at the same commit, so that people can compare them.
@@ -218,7 +219,7 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 			one.Files, one.Cut, one.Not, one.Look.Seen = nil, true, tasks.ErrLong, ""
 		}
 		one.Late, one.Newer = errors.Is(one.Not, tasks.ErrLate), errors.Is(one.Not, tasks.ErrNewer)
-		one.Moved = look.Base.ID != look.Begins
+		one.Moved, one.Closes = look.Base.ID != look.Begins, tasks.Closes(look.Text, issue)
 		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits // which a draft never does
 	})
 	p.compare()
