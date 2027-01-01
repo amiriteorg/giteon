@@ -970,7 +970,8 @@ func TestProposingAfterACrash(t *testing.T) {
 			{number: 21, state: "open", from: "agents/fixer/count", into: "main", source: 77, updated: time.Now()},
 			{number: 22, state: "open", from: "agents/fixer/count", into: "main", source: 1, live: true, updated: time.Now().Add(-time.Hour)},
 			{number: 23, state: "open", from: "agents/fixer/count", into: "release", source: 1, live: true, updated: time.Now()},
-			{number: 24, state: "open", from: "elsewhere", into: "main", source: 1, updated: time.Now()}}
+			{number: 24, state: "open", from: "elsewhere", into: "main", source: 1, updated: time.Now()},
+			{number: 25, state: "open", from: "agents/fixer/other", into: "main", source: 1, updated: time.Now()}}
 	})
 	w.forge.set(func() { // the forge takes too long to count the lines of one that has nothing to do with this
 		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/pulls/24" }
@@ -1433,6 +1434,7 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 		}
 	})
 	t.Run("Giteon can't be sure that there is none", func(t *testing.T) {
+		var given chan struct{}
 		for what, tc := range map[string]struct {
 			change func(w *taskWork, c *content)
 			sure   bool
@@ -1444,11 +1446,22 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			"the forge doesn't name it": {func(w *taskWork, _ *content) {
 				w.forge.refuse = func(call string) bool { return call == "GET "+pulls+"/main/agents/fixer/one" }
 			}, false},
+			"the forge counts its lines for too long": {func(w *taskWork, _ *content) {
+				w.forge.refuse = func(call string) bool {
+					if call == "GET "+pulls+"/main/agents/fixer/one" {
+						<-given
+					}
+					return false
+				}
+			}, false},
 		} {
 			w, _ := begin(t, false)
+			given = make(chan struct{})
 			w.forge.set(func() { tc.change(w, w.forge.content[1]) })
-			if w.give(t, "scout"); strings.Contains(page(w), unknown) == tc.sure {
-				t.Errorf("%s: %s", what, page(w))
+			began := time.Now()
+			w.give(t, "scout")
+			if close(given); strings.Contains(page(w), unknown) == tc.sure || time.Since(began) > 6*time.Second {
+				t.Errorf("%s, after %s: %s", what, time.Since(began), page(w))
 			}
 		}
 	})
@@ -1465,11 +1478,23 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 		}
 	})
 	t.Run("the list changes while Giteon reads it", func(t *testing.T) {
-		for what, closes := range map[string]func(asked int) int{
-			"nothing happens":       func(int) int { return -1 },
-			"somebody closes one":   func(asked int) int { return map[bool]int{true: 5, false: -1}[asked == 2] },
-			"somebody closes many":  func(asked int) int { return asked },
-			"the last one is there": func(asked int) int { return map[bool]int{true: 5, false: -1}[asked == 2] },
+		closing := func(c *content, asked int) {
+			if asked == 2 {
+				c.pulls[5].state = "closed"
+			}
+		}
+		for what, change := range map[string]func(c *content, asked int){
+			"nothing happens":       func(*content, int) {},
+			"somebody closes one":   closing,
+			"the last one is there": closing,
+			"somebody closes many":  func(c *content, asked int) { c.pulls[asked].state = "closed" },
+			"it is never on the page that Giteon reads": func(c *content, asked int) {
+				if asked%2 == 0 {
+					c.pulls[asked].state = "closed"
+				} else if asked > 1 {
+					c.pulls = append(c.pulls, pull{number: 9000 + int64(asked), state: "open", from: "x", source: 1, by: alice, updated: time.Now()})
+				}
+			},
 		} {
 			w, _ := begin(t, true)
 			w.change(func(c *content) {
@@ -1485,15 +1510,13 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 				w.forge.refuse = func(call string) bool {
 					if call == "GET /api/v1/repos/owner/repo-1/issues" {
 						asked++
-						if n := closes(asked); n > 0 {
-							w.change(func(c *content) { c.pulls[n].state = "closed" })
-						}
+						w.change(func(c *content) { change(c, asked) })
 					}
 					return false
 				}
 			})
 			w.give(t, "scout")
-			if text := page(w); !strings.Contains(text, "A One by the agent fixer") && !strings.Contains(text, unknown) || what != "somebody closes many" && strings.Contains(text, unknown) {
+			if text := page(w); strings.Contains(text, "A One by the agent fixer") == strings.Contains(text, unknown) || strings.Contains(text, unknown) != (what == "it is never on the page that Giteon reads") {
 				t.Errorf("%s, asked %d times: %s", what, asked, text)
 			}
 		}
@@ -1512,6 +1535,35 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 		w.give(t, "fixer")
 		if text := page(w); !strings.Contains(text, "by the agent fixer, at "+offered.Commit[:10]) || !strings.Contains(text, "fixer has pushed something newer") || w.seen(t, "fixer") != "" {
 			t.Errorf("the page: %s", text)
+		}
+	})
+	t.Run("the agent finds it while Giteon looks for it", func(t *testing.T) {
+		w, _ := begin(t, true)
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if call == "GET /api/v1/repos/owner/repo-1/issues" {
+					w.exec(t, "UPDATE task_agents SET commit = offered, pull = 100, proposed_at = now(), offered = NULL, busy_until = NULL")
+				}
+				return false
+			}
+		})
+		if w.give(t, "scout"); !strings.Contains(page(w), "A One by the agent fixer") {
+			t.Errorf("= %s", page(w))
+		}
+	})
+	t.Run("there is one that Giteon has forgotten, and the forge can't count its lines", func(t *testing.T) {
+		w := newWork(t)
+		w.give(t, "fixer")
+		one := offer("agents/fixer/one", w.commits("agents/fixer/one", "a1", "m2", "many"), "One", "")
+		w.change(func(c *content) {
+			c.pulls = []pull{{number: 20, state: "closed", from: "agents/fixer/one", source: 1, by: alice, updated: time.Now()},
+				{number: 21, state: "open", text: "The agent `fixer` proposes `agents/fixer/one` for #7.", from: "agents/fixer/one", source: 1, by: alice, updated: time.Now()}}
+		})
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool { return strings.HasPrefix(call, "GET "+pulls+"/") }
+		})
+		if got := w.propose(t, "fixer", one, 200); field(t, got, "pull_request") != "21" {
+			t.Errorf("= %s", got)
 		}
 	})
 	t.Run("another call begins while Giteon looks for it", func(t *testing.T) {
@@ -1634,6 +1686,42 @@ func TestGivingAfterTheAgentHasLooked(t *testing.T) {
 	}
 }
 
+// Somebody gives the issue in the same moment in which a call is about to ask the forge. The call waits, and sees what they did.
+func TestGivingInTheSameMoment(t *testing.T) {
+	for _, moved := range []bool{false, true} {
+		w := newWork(t)
+		w.give(t, "fixer")
+		one := offer("agents/fixer/one", w.commits("agents/fixer/one", "a1", "m2", "many"), "One", "")
+		giving, err := w.pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := giving.Exec(t.Context(), "UPDATE tasks SET given_at = now(), base = CASE WHEN $1 THEN $2 ELSE base END", moved, name("m3")); err != nil {
+			t.Fatal(err)
+		}
+		id, answer := w.task(t, "fixer"), make(chan string)
+		go func() {
+			res, got := w.request(t, w.browser(t), "POST", "/api/v1/tasks/"+id+"/proposals", withKey(w.leases["fixer"]), withBody(one))
+			answer <- fmt.Sprint(res.StatusCode, " ", field(t, got, "error.code"))
+		}()
+		waits := false
+		for range 500 {
+			if err := w.pool.QueryRow(t.Context(), "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database())").Scan(&waits); err != nil {
+				t.Fatal(err)
+			} else if waits {
+				break
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		if err := giving.Commit(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := <-answer, map[bool]string{false: "201 <nil>", true: "409 other_base"}[moved]; got != want || !waits || (w.pull(0).number == 0) != moved {
+			t.Errorf("another beginning: %v, the call waited: %v. It got %s, %+v", moved, waits, got, w.pull(0))
+		}
+	}
+}
+
 // withBody sends this as JSON.
 func withBody(body string) func(*http.Request) {
 	return func(r *http.Request) {
@@ -1681,9 +1769,11 @@ func TestProposingMeanwhile(t *testing.T) {
 		code   string
 		after  string // what is true then
 	}{
-		"nothing (control)":                            {"", "", 201, "", "commit IS NOT NULL AND busy_until IS NULL"},
-		"another call was quicker":                     {"GET /api/v1/repos/owner/repo-1/issues/7", "branch = 'agents/fixer/count', commit = $1, pull = 20, proposed_at = now()", 409, "decided", "pull = 20 AND busy_until IS NULL"},
-		"somebody gives it to it again":                {"POST " + pulls, "branch = NULL, offered = NULL, commit = $1 || NULL", 404, "not_found", "commit IS NULL AND branch IS NULL"},
+		"nothing (control)":             {"", "", 201, "", "commit IS NOT NULL AND busy_until IS NULL"},
+		"another call was quicker":      {"GET /api/v1/repos/owner/repo-1/issues/7", "branch = 'agents/fixer/count', commit = $1, pull = 20, proposed_at = now()", 409, "decided", "pull = 20 AND busy_until IS NULL"},
+		"somebody gives it to it again": {"POST " + pulls, "branch = NULL, offered = NULL, commit = $1 || NULL", 404, "not_found", "commit IS NULL AND branch IS NULL"},
+		"its time is over before it asks the forge": {"GET /api/v1/repos/owner/repo-1/branches/agents/fixer/count",
+			"busy_until = now() + interval '9 minutes', read_at = coalesce(read_at, now() + length($1::text) * interval '0')", 404, "not_found", "busy_until > now() + interval '8 minutes' AND branch IS NULL"},
 		"its time is over, and another call has begun": {"POST " + pulls, "busy_until = now() + interval '9 minutes', read_at = coalesce(read_at, now() + length($1::text) * interval '0')", 201, "", "busy_until > now() + interval '8 minutes'"},
 	} {
 		t.Run(name_, func(t *testing.T) {
@@ -1726,7 +1816,15 @@ func TestTheBeginningStays(t *testing.T) {
 	if got := base("fixer"); got != name("m2") {
 		t.Errorf("at first: %s", got)
 	}
-	w.give(t, "fixer")
+	has := func() bool {
+		return !strings.Contains(plainText(w.want(t, w.alice, page7, 200)), "fixer hasn't read it yet")
+	}
+	if !has() {
+		t.Error("control: it has read the task, and the page doesn't say so")
+	}
+	if w.give(t, "fixer"); has() {
+		t.Error("given again, it still counts as read")
+	}
 	if got := base("fixer"); got != name("m3") {
 		t.Errorf("control: given again without a proposal, it is %s", got)
 	}
