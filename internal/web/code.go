@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"path"
@@ -251,17 +250,15 @@ func (s *site) readVersion(ctx context.Context, access string, p *codePage) erro
 		}
 	}
 	list, all, err := s.forge.Commits(ctx, access, p.Repository, from, "", 1)
+	if errors.Is(err, forge.ErrNotFound) && commitID.MatchString(p.At) && !p.isID(p.At) { // no branch, but it can be the beginning of a commit's name
+		one, problem := s.forge.Commit(ctx, access, p.Repository, p.At)
+		if problem != nil {
+			return problem
+		}
+		p.At, p.Branch, from = one.ID, "", one.ID
+		list, all, err = s.forge.Commits(ctx, access, p.Repository, from, "", 1)
+	}
 	switch {
-	case errors.Is(err, forge.ErrNotFound) && commitID.MatchString(p.At) && !p.isID(p.At): // no branch, but it can be the beginning of a commit's name
-		one, err := s.forge.Commit(ctx, access, p.Repository, p.At)
-		if err != nil {
-			return err
-		}
-		if !p.isID(one.ID) {
-			return fmt.Errorf("%w: a commit without a whole name", forge.ErrUnavailable)
-		}
-		p.At, p.Branch = one.ID, ""
-		return s.readVersion(ctx, access, p)
 	case errors.Is(err, forge.ErrUnavailable): // whatever somebody has written into a commit, its files are there
 		if p.Commit.ID = from; !p.isID(from) {
 			p.Commit.ID, err = s.forge.PointsTo(ctx, access, p.Repository, from)

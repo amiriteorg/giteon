@@ -73,6 +73,8 @@ func (c *Client) Commit(ctx context.Context, access string, r Repository, id str
 		return one, err
 	} else if err := json.Unmarshal([]byte(text), &one); err != nil {
 		return one, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	} else if one.ID == "" {
+		return one, fmt.Errorf("%w: a commit without a name", ErrUnavailable)
 	} else if !strings.HasPrefix(one.ID, id) { // there is a branch with this name
 		return one, ErrNotFound
 	}
