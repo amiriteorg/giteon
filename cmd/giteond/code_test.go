@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
@@ -143,10 +144,27 @@ func (f *fakeForge) registerCode(in func(pattern string, write bool, next func(w
 				_, _ = w.Write([]byte(c.diffs[id]))
 				return
 			}
+			if one.odd {
+				_, _ = w.Write([]byte(`{"created":,`))
+				return
+			}
 			answer(w, 200, one.answer(id))
 			return
 		}
 		answer(w, 404, map[string]any{"message": "secret detail"})
+	})
+	in("GET git/refs/{ref...}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		list := []any{}
+		for _, name := range slices.Backward(slices.Sorted(maps.Keys(c.refs))) {
+			if strings.HasPrefix(name, "refs/"+r.PathValue("ref")) {
+				list = append(list, map[string]any{"ref": name, "object": map[string]string{"type": "commit", "sha": c.refs[name]}})
+			}
+		}
+		if len(list) == 0 {
+			answer(w, 404, map[string]any{"message": "secret detail"})
+			return
+		}
+		answer(w, 200, list)
 	})
 	in("GET tags", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		var names []string
@@ -284,8 +302,9 @@ func TestFiles(t *testing.T) {
 		"commits?at=nothing":                 "no such branch, tag or commit",
 		"commits?path=nothing":               "main doesn't have it",
 		"commits?page=2":                     "main doesn't have it",
-		"commits?page=0":                     "no such branch, tag or commit",
-		"commits?page=x":                     "no such branch, tag or commit",
+		"commits?page=0":                     "main doesn't have it",
+		"commits?page=x":                     "main doesn't have it",
+		"commits?page=1048577":               "main doesn't have it",
 		"commits/" + oid("nothing"):          "no such commit",
 		"commits/main":                       "no such commit",
 		"commits/" + strings.Repeat("a", 40): "no such commit", // is a branch
@@ -312,7 +331,7 @@ func TestOddNamesOfVersions(t *testing.T) {
 		}
 	})
 	calls := func() int { mu.Lock(); defer mu.Unlock(); return asked }
-	for _, name := range []string{"main^", "main~1", "main:src", "a b", "@{u}", "a..b", "a/", "/a", "a//b", ".a", "a/.b", "a.lock", "a.", "a*", "a?", "[a", "a\\b", "a\x00", "a\n", "\x7f", "\xff", strings.Repeat("x", 1001), "refs/tags/", "refs/heads/"} {
+	for _, name := range []string{"main^", "main~1", "main:src", "a b", "@{u}", "a..b", "a/", "/a", "a//b", ".a", "a/.b", "a.lock", "a.", "a*", "a?", "[a", "a\\b", "a\x00", "a\n", "\x7f", "\xff", strings.Repeat("x", 1012), "refs/tags/", "refs/heads/"} {
 		for _, page := range []string{"files", "commits"} {
 			s.want(t, a, "/repositories/1/"+page+"?at="+url.QueryEscape(name), 404)
 			s.want(t, a, "/repositories/1/"+page+"?at="+url.QueryEscape("refs/tags/"+name), 404)
@@ -336,7 +355,8 @@ func TestKindsOfFiles(t *testing.T) {
 		"empty": "", "picture": "\x89PNG\x00\x01", "latin": "gr\xfc\xdfe\n", "windows": "a\r\nb\r\n", "both": "a\r\nb\n", "tabs": "\ta <script>alert(1)</script>\n\n\nb",
 		"hidden": "a\u202eb\u200b\nc\n", "flood": strings.Repeat("\u200b", 5001), "large": "version https://git-lfs.github.com/spec/v1\noid sha256:" + strings.Repeat("0", 64) + "\nsize 3145728\n",
 		"long": many, "longer": strings.Repeat("x", 512<<10+1), "as long as possible": strings.Repeat("x", 512<<10),
-		"120000:in/link": "../tabs", "120000:out": "../../etc/passwd", "120000:root": "/etc/passwd", "160000:module": oid("elsewhere"), "120000:in/up": "..", "120000:in/dots": "../.dots",
+		"120000:in/link": "../tabs", "120000:out": "../../etc/passwd", "120000:root": "/etc/passwd", "160000:module": oid("elsewhere"), "120000:in/up": "..", "120000:long link": strings.Repeat("y", 4097), "120000:as long as a link": strings.Repeat("y", 4096),
+		"latin windows": "\xfc\r\n", "like large": "version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 3\nand more\n", "120000:in/dots": "../.dots",
 	})
 	a := s.signIn(t, alice)
 	for name, want := range map[string]struct{ text, says string }{
@@ -357,6 +377,10 @@ func TestKindsOfFiles(t *testing.T) {
 		"root":                {"", "It leads to /etc/passwd , which isn't in this repository."},
 		"module":              {"", "This is another repository, at commit " + oid("elsewhere")[:10]},
 		"in/up":               {"", "It leads to .."},
+		"long link":           {"", "It is too long to show it here."},
+		"as long as a link":   {"", "It leads to " + strings.Repeat("y", 4096)},
+		"latin windows":       {"ü\n", "some letters may be wrong. Its lines end as on Windows"},
+		"like large":          {"version https://git-lfs.github.com/spec/v1\noid sha256:0\nsize 3\nand more\n", "4 lines"},
 		"in/dots":             {"", "It leads to ../.dots"},
 	} {
 		body := s.want(t, a, "/repositories/1/files/"+strings.ReplaceAll(name, " ", "%20"), 200)
@@ -370,7 +394,7 @@ func TestKindsOfFiles(t *testing.T) {
 		if name == "in/link" && to["../tabs"] != "/repositories/1/files/tabs" || name == "in/up" && to[".."] != "/repositories/1/files" || name == "in/dots" && to["../.dots"] != "/repositories/1/files/.dots" {
 			t.Errorf("%s leads to %q", name, to)
 		}
-		if edit := to["Edit"] != ""; edit != slices.Contains([]string{"latin", "windows", "both", "tabs", "hidden", "as long as possible"}, name) {
+		if edit := to["Edit"] != ""; edit != slices.Contains([]string{"latin", "windows", "both", "tabs", "hidden", "as long as possible", "latin windows", "like large"}, name) {
 			t.Errorf("somebody can change %s: %t", name, edit)
 		}
 		if media := strings.Contains(to["Raw"], "/media/commit/"); media != (name == "large") {
@@ -502,6 +526,24 @@ func TestCommits(t *testing.T) {
 		t.Errorf("control: the first page now has %q", got[0])
 	}
 
+	// Nobody has so many, and the forge would go through all of them.
+	n := 0
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, "/commits") {
+				s.forge.set(func() { n++ })
+			}
+			return false
+		}
+	})
+	for number, asked := range map[int]int{1<<20 + 1: 1, 1 << 20: 2, 0: 1} {
+		s.want(t, a, fmt.Sprintf("/repositories/1/commits?page=%d", number), 404)
+		if got := s.forge.get(func() int { defer func() { n = 0 }(); return n }); got != asked {
+			t.Errorf("for page %d, Giteon asked the forge %d times for commits, want %d", number, got, asked)
+		}
+	}
+	s.forge.set(func() { s.forge.refuse = nil })
+
 	// Only what changes something at a path.
 	page = s.want(t, a, "/repositories/1/commits?path=a&at=old", 200)
 	if got := listed(page); len(got) != 2 || !strings.HasPrefix(got[0], "Number 40 ") || !strings.HasPrefix(got[1], "Number 0 ") || !strings.Contains(plainText(page), "Only those that change a . See all") {
@@ -543,6 +585,9 @@ func TestCommitPage(t *testing.T) {
 	if !strings.Contains(html.UnescapeString(body), "<del>−gone\n</del><ins>+come\n</ins>") {
 		t.Errorf("the lines of a commit: %s", body)
 	}
+	if n := strings.Count(body, ">Open the file<"); n != 1 {
+		t.Errorf("%d links to files that are still there, want 1", n)
+	}
 	if to := links(body); to[oid("m1")[:10]] != "/repositories/1/commits/"+oid("m1") || to["Open the file"] != "/repositories/1/files/new?at="+oid("m2") || to["The files as they were then"] != "/repositories/1/files?at="+oid("m2") {
 		t.Errorf("a commit leads to %q", to)
 	}
@@ -566,9 +611,12 @@ func TestCommitPage(t *testing.T) {
 	}{
 		"short":               {part("a", 3) + part("b", 3), "2 files +6 −0", 2, 2},
 		"with long files":     {part("a", 1500) + part("b", 1500) + part("c", 3), "3 files +3003 −0", 3, 2},
-		"with too many lines": {part("a", 3) + part("b", 7000), "The first 2 files", 2, 1},
+		"with too many lines": {part("a", 3) + part("b", 7000), "The first 2 files a +3 −0 Open the file Line 1 +<i>x</i> +<i>x</i> +<i>x</i> b the beginning Open the file Line 1", 2, 1},
+		"a long new file":     {strings.Replace(part("b", 7000), "index 1", "new file mode 100644\nindex 1", 1), "b the beginning This commit makes this file. Open the file", 1, 0},
+		"without its end":     {"diff --git a/a b/a\nnew file mode 100644\n" + strings.Repeat("\n", 7000), "a the beginning What changes in it isn't here.", 1, 1},
 		"too long":            {part("a", 3) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n--- a/b\n+++ b/b\n@@ -1,0 +1,2 @@\n+1\n+" + strings.Repeat("x", 600<<10) + "\n", "Only the beginning is here", 2, 2},
 		"broken":              {part("a", 3) + "@@ what @@\n", "Giteon doesn't understand all of it", 1, 1},
+		"cut above a file":    {part("a", 3) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n" + strings.Repeat("\n", 7000), "b the beginning What changes in it isn't here.", 2, 2},
 		"odd":                 {part("a", 1) + "diff --git a/b b/b\nindex 1111111..2222222 100644\n--- a/b\n+++ b/b\n@@ -1,0 +1,1 @@\n+" + strings.Repeat("\u200b", 9000) + "\n", "It is too long to show it here", 0, 0},
 	} {
 		s.forge.set(func() { s.forge.content[1].diffs[oid("x1")] = c.diff })
@@ -578,6 +626,12 @@ func TestCommitPage(t *testing.T) {
 		}
 		if strings.Contains(body, "xxx") {
 			t.Errorf("a change that is %s shows a part of a line as if it were all of it", name)
+		}
+		// Nobody has read the end, so nobody knows what else the last file has, or how many lines there are.
+		for _, part := range []string{"Its text stays the same", "It is empty", "Git doesn't show what is in it", "+7000", "+6003", "+5990", "+4 −0"} {
+			if text := plainText(body); strings.Contains(text, part) && strings.Contains(text, "See all of it in the forge") {
+				t.Errorf("a change that is %s says %q, which isn't true: %.800s", name, part, text)
+			}
 		}
 	}
 	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m2"), 200)); strings.Contains(text, "nobody would see") {

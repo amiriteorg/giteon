@@ -68,10 +68,34 @@ func (c *Client) text(ctx context.Context, access, path string, query url.Values
 // Commit returns one with everything that its author has written. id can also be the beginning of its name.
 func (c *Client) Commit(ctx context.Context, access string, r Repository, id string) (one Commit, err error) {
 	query := url.Values{"stat": {"false"}, "verification": {"false"}, "files": {"false"}}
-	if _, err = c.get(ctx, access, "repos/"+r.FullName+"/git/commits/"+url.PathEscape(id), query, &one); err == nil && !strings.HasPrefix(one.ID, id) { // there is a branch with this name
-		err = ErrNotFound
+	text, _, err := c.text(ctx, access, "repos/"+r.FullName+"/git/commits/"+url.PathEscape(id), query, maxAnswer) // get would shorten what the author has written
+	if err != nil {
+		return one, err
+	} else if err := json.Unmarshal([]byte(text), &one); err != nil {
+		return one, fmt.Errorf("%w: %w", ErrUnavailable, err)
+	} else if !strings.HasPrefix(one.ID, id) { // there is a branch with this name
+		return one, ErrNotFound
 	}
-	return one, err
+	return one, nil
+}
+
+// PointsTo returns what a branch or a tag names, as "refs/heads/main". It is the same as in the list of its commits. But this works as well if
+// the forge can't tell what somebody has written into the last one. For a tag, it can be the tag itself.
+func (c *Client) PointsTo(ctx context.Context, access string, r Repository, ref string) (string, error) {
+	var refs []Ref
+	parts := strings.Split(ref, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/git/"+strings.Join(parts, "/"), nil, &refs); err != nil {
+		return "", err
+	}
+	for _, one := range refs { // all that begin like this
+		if one.Name == ref && one.Object.ID != "" {
+			return one.Object.ID, nil
+		}
+	}
+	return "", ErrNotFound
 }
 
 // DiffOf returns what a commit changes, as Git writes it, compared with its first parent. If that is longer than most, the end is missing.
@@ -92,7 +116,7 @@ const PageOfHistory = 50
 func (c *Client) History(ctx context.Context, access string, r Repository, from, path string, page int) (list []Commit, total int, err error) {
 	query := url.Values{"sha": {from}, "stat": {"false"}, "files": {"false"}, "verification": {"false"}, "page": {strconv.Itoa(page)}, "limit": {strconv.Itoa(PageOfHistory)}}
 	if path != "" {
-		query.Set("path", path)
+		query.Set("path", ":(literal)"+path) // otherwise, Git takes some names for a pattern, such as app/[slug]
 	}
 	header, err := c.do(ctx, access, http.MethodGet, "repos/"+r.FullName+"/commits", query, nil, &list, size{maxPage, maxAnswer})
 	if err != nil {

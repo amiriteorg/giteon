@@ -26,6 +26,7 @@ type commit struct {
 	message, author string
 	at, began       time.Time // the forge has two dates, and people choose both
 	odd             bool      // the forge's answer about it can't be read
+	how             string    // what else is odd about that answer: it is "long", the commit is "nameless", or it is "gone" from all lists
 }
 
 // from returns the ids of a commit and of all that it is made on.
@@ -88,8 +89,14 @@ func (c *content) history(w http.ResponseWriter, r *http.Request) {
 	for not := range c.from(without) {
 		delete(all, not)
 	}
+	maps.DeleteFunc(all, func(id string, _ bool) bool { return c.commits[id].how == "gone" })
 	list := slices.SortedFunc(maps.Keys(all), func(a, b string) int { return c.commits[b].at.Compare(c.commits[a].at) })
 	if path := r.FormValue("path"); path != "" {
+		path, plain := strings.CutPrefix(path, ":(literal)")
+		if !plain { // Git would take some names for a pattern
+			answer(w, 422, nil)
+			return
+		}
 		list = slices.DeleteFunc(list, func(id string) bool { return !c.changes(id, path) })
 		if r.Form.Set("limit", "50"); len(list) == 0 { // whatever somebody asks for
 			answer(w, 404, map[string]any{"message": "secret detail"})
@@ -97,7 +104,8 @@ func (c *content) history(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	limit, _ := strconv.Atoi(r.FormValue("limit"))
-	if slices.ContainsFunc(list[:min(len(list), limit)], func(id string) bool { return c.commits[id].odd }) {
+	number, _ := strconv.Atoi(r.FormValue("page"))
+	if slices.ContainsFunc(list[min(len(list), (number-1)*limit):min(len(list), number*limit)], func(id string) bool { return c.commits[id].odd }) {
 		w.Header().Set("X-Total-Count", strconv.Itoa(len(list)))
 		_, _ = w.Write([]byte(`[{"created":,`))
 		return
@@ -110,7 +118,10 @@ func (c commit) answer(id string) map[string]any {
 	for _, parent := range c.parents {
 		parents = append(parents, map[string]string{"sha": parent})
 	}
-	return map[string]any{"sha": id, "html_url": "https://forge.example/commit/" + id, "parents": parents,
+	if c.how == "nameless" {
+		id = ""
+	}
+	return map[string]any{"sha": id, "html_url": "https://forge.example/commit/" + id, "parents": parents, "labels": tooMuch(c.how == "long"),
 		"commit": map[string]any{"message": c.message, "author": map[string]any{"name": c.author, "date": c.began}, "committer": map[string]any{"date": c.at}}}
 }
 
@@ -695,6 +706,9 @@ func TestPagesAtOnce(t *testing.T) {
 	if res.StatusCode != 429 || res.Header.Get("Retry-After") == "" || !strings.Contains(body, "Too many pages at once") || !strings.Contains(body, `href="/repositories/1"`) {
 		t.Errorf("a fourth page of Alice = %d %s", res.StatusCode, body)
 	}
+	if _, body := s.request(t, a, "GET", "/repositories/1/files/a%20b?at=c%26d"); !strings.Contains(body, `href="/repositories/1/files/a%20b?at=c%26d"`) {
+		t.Errorf("to try a page of a file again, Alice gets %s", body)
+	}
 	s.want(t, b, "/repositories/6", 200)
 	web.LongestLook = longest
 	pages.Go(func() { s.want(t, a, "/repositories/1", 200) }) // waits for a place, and gets one
@@ -774,7 +788,7 @@ func TestSignInForARepository(t *testing.T) {
 	}
 
 	// Nobody can use this to send people elsewhere.
-	for _, value := range []string{"//evil.example", "https://evil.example", "1/../../evil", "-1", "0", "", "1/files/../../../evil", "1/files/%2e%2e/%2e%2e/evil", "1/commits/%252e%252e/%252e%252e/%252e%252e/evil", "1/other", "1/files%0d%0aX-Evil:1", "1/files evil", "1.2", "%zz"} {
+	for _, value := range []string{"//evil.example", "https://evil.example", "1/../../evil", "-1", "0", "", "1/files/../../../evil", "1/files/%2e%2e/%2e%2e/evil", "1/commits/%252e%252e/%252e%252e/%252e%252e/evil", "1/other", "1/files%0d%0aX-Evil:1", "1/files evil", "1.2", "%zz", "1/files/%23/a", "1/files/%5c%5cevil.example", "1/files?%5c%5cevil.example"} {
 		c := s.browser(t)
 		back := s.start(t, c, alice)
 		res, _ := s.request(t, c, "GET", back, func(r *http.Request) {

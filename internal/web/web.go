@@ -186,7 +186,7 @@ const (
 	repositories = "/repositories/"
 )
 
-var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/tasks/[1-9][0-9]*|/(files|commits)([/?][!-~]*)?)?$`)
+var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/tasks/[1-9][0-9]*|/(files|commits)([/?][!"$-\[\]-~]*)?)?$`) // without # and \
 
 // wantedAddress is that of a page about a repository, or the first page for anything else. So nobody can use this to send people elsewhere.
 func wantedAddress(value string) string {

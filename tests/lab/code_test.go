@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,7 @@ func TestCode(t *testing.T) {
 		"README.md": "# almanac\n", "tides/neap & spring.txt": "seven days\nand <b>seven</b> more\n", "tides/#1?.txt": "odd\n", "tides/100%.txt": "percent\n", "tides/%2e%2e": "dots\n",
 		"tides/wíth ünïcode/潮.txt": "潮\n", "tides/a\\b": "backslash\n", "tides/ spaces  here ": "spaces\n", "-dash": "dash\n", "refs/heads/main": "a name like a branch\n",
 		"deep/er/and/deep/er/still.go": "package still\n", "+plus&amp;.txt": "plus\n", "tides/\"quoted\".txt": "quoted\n", "'single'.txt": "single\n",
+		"app/[slug]/page.go": "package page\n", "app/s/page.go": "package s\n", "app/*.go": "package star\n", ":(top)x": "top\n",
 	}
 	for name, text := range files {
 		if name == "README.md" {
@@ -100,6 +102,9 @@ func TestCode(t *testing.T) {
 	}
 	// Each link to the forge leads to something, such as who wrote a line, the bare file, and an editor.
 	for to := range toForge {
+		if strings.HasSuffix(to, "/:%28top%29x") { // the forge itself can't show a file with this name
+			continue
+		}
 		if status, _, _ := a.visit(t, "GET", to, nil); status != http.StatusOK {
 			t.Errorf("%s = %d", to, status)
 		}
@@ -145,6 +150,19 @@ func TestCode(t *testing.T) {
 	page = a.giteon(t, code+"commits?path=moon.txt", http.StatusOK)
 	if n := len(row.FindAllString(inside(page, `<ol class="rows commits">`, "</ol>"), -1)); n != 1 || !strings.Contains(page, "add moon.txt") {
 		t.Errorf("%d commits of one file: %s", n, words(page))
+	}
+	// Git would take these names for a pattern, and the second one for all files.
+	env.mustGit(t, alice, dir, "checkout", "-q", "-b", "patterns", "main")
+	env.commit(t, alice, dir, "app/s/page.go", "package s // again\n")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "patterns")
+	waitFor(t, "the forge to know the branch", func() bool {
+		return strings.Contains(a.giteon(t, code+"commits?at=patterns&path=app%2Fs%2Fpage.go", http.StatusOK), "add app/s/page.go")
+	})
+	for name, want := range map[string]int{"app/s/page.go": 2, "app/[slug]/page.go": 1, "app/[slug]": 1, "app/*.go": 1, ":(top)x": 1, "app": 2} {
+		page = a.giteon(t, code+"commits?at=patterns&path="+url.QueryEscape(name), http.StatusOK)
+		if n := len(row.FindAllString(inside(page, `<ol class="rows commits">`, "</ol>"), -1)); n != want {
+			t.Errorf("%d commits change %s, want %d: %s", n, name, want, words(page))
+		}
 	}
 	page = a.giteon(t, code+"commits/"+id("main^1"), http.StatusOK)
 	for _, part := range []string{"Write the almanac", "For <all> harbours.", "made on " + id("first")[:10], fmt.Sprintf("%d files", len(files)), "+seven days +and <b>seven</b> more", "tides/neap & spring.txt", "tides/wíth ünïcode/潮.txt",
