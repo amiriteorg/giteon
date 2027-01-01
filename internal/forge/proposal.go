@@ -35,17 +35,49 @@ func (c *Client) Issue(ctx context.Context, access string, r Repository, number 
 	return i, err
 }
 
-// IsOpen says whether a pull request is still there, and nobody has merged or closed it. This asks for the issue that it is
-// too. For the pull request, the forge would count all lines in it, and whoever can push there decides how long that takes.
-func (c *Client) IsOpen(ctx context.Context, access string, r Repository, number int64) (bool, error) {
-	var i struct {
-		State string `json:"state"`
+// PullIssue returns the issue that a pull request is too. For the pull request itself, the forge would count all lines in it,
+// and whoever can push there decides how long that takes.
+func (c *Client) PullIssue(ctx context.Context, access string, r Repository, number int64) (i Issue, err error) {
+	_, err = c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, &i)
+	if err == nil && (i.Number != number || i.PullRequest == nil || i.State != "open" && i.State != "closed") {
+		err = fmt.Errorf("%w: no pull request where there should be one", ErrUnavailable)
 	}
-	_, err := c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, &i)
+	return i, err
+}
+
+// IsDecided says whether somebody has merged, closed or deleted a pull request. It returns ErrNotFound to whoever may not see any.
+func (c *Client) IsDecided(ctx context.Context, access string, r Repository, number int64) (bool, error) {
+	i, err := c.PullIssue(ctx, access, r, number)
 	if errors.Is(err, ErrNotFound) {
-		return false, nil
+		_, _, _, err = c.OpenPulls(ctx, access, r, 1)
+		return err == nil, err
 	}
-	return i.State == "open", err
+	return i.State != "open", err
+}
+
+const mostPages = 10 // of 50 pull requests
+
+// FindPull returns the number of the open pull request that this person has opened, and whose text begins like this. If there is
+// certainly none, it returns 0. The forge counts no lines for this either.
+func (c *Client) FindPull(ctx context.Context, access string, r Repository, author int64, begins string) (number int64, err error) {
+	for page := 1; page <= mostPages; page++ {
+		list, skipped, total, err := readPage[Issue](ctx, c, access, "repos/"+r.FullName+"/issues",
+			url.Values{"type": {"pulls"}, "state": {"open"}, "sort": {"recentupdate"}}, page, 50, maxAnswer)
+		if err != nil {
+			return 0, err
+		}
+		for _, i := range list {
+			if i.Number > 0 && i.User.ID == author && strings.HasPrefix(i.Text, begins) {
+				return i.Number, nil
+			}
+		}
+		if skipped > 0 {
+			break
+		} else if page*50 >= total {
+			return 0, nil
+		}
+	}
+	return 0, fmt.Errorf("%w: too much to find a pull request in", ErrUnavailable)
 }
 
 // OpenIssues returns those that changed last, and whether there are more.
@@ -89,31 +121,28 @@ type NewPull struct {
 	Text  string `json:"body"`
 }
 
-// OpenNewPull opens one and returns its number. If there is an open one between these branches, it returns that with ErrConflict.
+// OpenNewPull opens one and returns its number, or ErrConflict if there is an open one between these branches.
 func (c *Client) OpenNewPull(ctx context.Context, access string, r Repository, p NewPull) (number int64, err error) {
 	var made struct {
 		Number int64 `json:"number"`
 	}
 	_, err = c.do(ctx, access, http.MethodPost, "repos/"+r.FullName+"/pulls", nil, p, &made, size{maxSent, maxAnswer})
-	if errors.Is(err, ErrConflict) {
-		return c.between(ctx, access, r, p)
-	}
 	if err == nil && made.Number <= 0 {
 		err = fmt.Errorf("%w: a pull request without a number", ErrUnavailable)
 	}
 	return made.Number, err
 }
 
-// between finds the open pull request between two branches. The forge has an address for those inside a repository, but there
+// Between finds the open pull request between two branches. The forge has an address for those inside a repository, but there
 // it may name one that somebody has closed long ago. Then this looks at those that changed last.
-func (c *Client) between(ctx context.Context, access string, r Repository, p NewPull) (int64, error) {
+func (c *Client) Between(ctx context.Context, access string, r Repository, from, into string) (int64, error) {
 	var named struct {
 		Number int64  `json:"number"`
 		State  string `json:"state"`
 	}
-	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+url.PathEscape(p.Base)+"/"+url.PathEscape(p.Head), nil, &named); err == nil &&
+	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+url.PathEscape(into)+"/"+url.PathEscape(from), nil, &named); err == nil &&
 		named.Number > 0 && named.State == "open" {
-		return named.Number, ErrConflict
+		return named.Number, nil
 	}
 	list, _, _, err := c.OpenPulls(ctx, access, r, 50) // the last changed first
 	if err != nil {
@@ -123,21 +152,16 @@ func (c *Client) between(ctx context.Context, access string, r Repository, p New
 		// The forge counts the lines of each. If that takes long for one of them, it must not keep this from the others.
 		quick, cancel := context.WithTimeout(ctx, 3*time.Second)
 		work, err := c.OpenPull(quick, access, r, one.Number)
-		if cancel(); err == nil && work.Head.Ref == p.Head && work.Head.Repository == r.ID && work.Base.Ref == p.Base {
-			return one.Number, ErrConflict
+		if cancel(); err == nil && work.Head.Ref == from && work.Head.Repository == r.ID && work.Base.Ref == into {
+			return one.Number, nil
 		}
 	}
 	return 0, fmt.Errorf("%w: no open pull request where there should be one", ErrUnavailable)
 }
 
-// RewritePull gives a pull request another title and text.
+// RewritePull gives a pull request another title and text. It changes the issue that it is too, see PullIssue.
 func (c *Client) RewritePull(ctx context.Context, access string, r Repository, number int64, title, text string) error {
-	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), NewPull{Title: title, Text: text})
-}
-
-// ClosePull closes a pull request without merging it.
-func (c *Client) ClosePull(ctx context.Context, access string, r Repository, number int64) error {
-	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), map[string]string{"state": "closed"})
+	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), NewPull{Title: title, Text: text})
 }
 
 // Approvals counts the people whose approval of exactly this commit still counts.

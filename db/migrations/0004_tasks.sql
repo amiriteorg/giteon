@@ -25,10 +25,11 @@ CREATE TABLE task_agents (
   commit        text,        -- what it proposes
   pull          bigint,      -- the number of the pull request
   proposed_at   timestamptz,
-  busy_until    timestamptz, -- while a call proposes something, no other can
+  busy_until    timestamptz, -- while a call proposes something, no other can. If this is over, nobody knows how the call ended
+  off           boolean NOT NULL DEFAULT false, -- somebody has taken it off the task, but there may be a pull request
   PRIMARY KEY (task_id, agent_id),
   FOREIGN KEY (task_id, repository_id) REFERENCES tasks (id, repository_id) ON DELETE CASCADE,
   UNIQUE (repository_id, branch), -- for the same target, the forge has one open pull request for a branch, so there can't be two tasks on it
-  CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL OR commit IS NULL))
+  CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL AND NOT off OR commit IS NULL))
 );
 CREATE INDEX ON task_agents (agent_id);

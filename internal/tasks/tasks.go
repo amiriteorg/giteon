@@ -134,6 +134,7 @@ type Task struct {
 	GivenAt    time.Time
 	Until      time.Time
 	Members    []Member
+	Unclear    []Call
 
 	hash []byte
 }
@@ -156,6 +157,14 @@ type Proposal struct {
 	Branch, Commit string
 	Pull           int64
 	At             time.Time
+}
+
+// Call is an agent's attempt to propose a branch of which nobody knows how it ended, because the forge didn't answer or Giteon
+// ended. There may be a pull request. Somebody may have taken the agent off the task since then.
+type Call struct {
+	Agent  agents.Agent
+	Branch string
+	until  time.Time
 }
 
 // hash is what the database keeps of an issue's text. Nobody can find out from it what the text may be.
@@ -213,10 +222,17 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 		for _, m := range before.Members {
 			if m.Proposal == nil {
 				continue
-			} else if open, err := s.forge.IsOpen(ctx, access, r, m.Proposal.Pull); err != nil {
+			} else if over, err := s.forge.IsDecided(ctx, access, r, m.Proposal.Pull); errors.Is(err, forge.ErrNotFound) {
+				continue // this person may not see pull requests. So it stays until somebody gives the issue who may
+			} else if err != nil {
 				return err
-			} else if !open {
+			} else if over {
 				decided = append(decided, m.Proposal.Pull)
+			}
+		}
+		for _, c := range before.Unclear {
+			if err := s.settle(ctx, access, r, before, c); err != nil {
+				return err
 			}
 		}
 	} else if !errors.Is(err, ErrNoTask) {
@@ -235,32 +251,55 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 			RETURNING id`, r.ID, issue, s.hash(i), r.DefaultBranch, tip.Commit.ID, person, Life).Scan(&id); err != nil {
 			return err
 		}
-		// A branch without a commit is from a call that never ended. There may be a pull request already, so the next one
-		// has to go on with it.
+		// A branch without a commit is from a call that is at work, that proposed nothing in the end, or of which nobody knows how
+		// it ended. If Giteon ended in the middle of any other, there is nothing to find out.
 		if _, err := tx.Exec(ctx, `UPDATE task_agents SET branch = CASE WHEN commit IS NULL THEN branch END,
-			commit = NULL, pull = NULL, proposed_at = NULL, read_at = NULL
+			busy_until = CASE WHEN busy_until > now() OR commit IS NULL AND branch IS NOT NULL THEN busy_until END, commit = NULL, pull = NULL, proposed_at = NULL, read_at = NULL
 			WHERE task_id = $1 AND (pull = ANY($2) OR commit IS NULL)`, id, decided); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tasks SET target = $2, base = $3 WHERE id = $1
-			AND NOT EXISTS (SELECT FROM task_agents WHERE task_id = $1 AND commit IS NOT NULL)`, id, r.DefaultBranch, tip.Commit.ID); err != nil {
+			AND NOT EXISTS (SELECT FROM task_agents WHERE task_id = $1 AND (commit IS NOT NULL OR busy_until IS NOT NULL))`, id, r.DefaultBranch, tip.Commit.ID); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id <> ALL($2) AND commit IS NULL", id, chosen); err != nil {
+		// What a call at work does can't be stopped. If it proposes something, that counts as if it had been quicker.
+		if _, err := tx.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id <> ALL($2) AND commit IS NULL AND busy_until IS NULL", id, chosen); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, "UPDATE task_agents SET off = true WHERE task_id = $1 AND agent_id <> ALL($2) AND commit IS NULL", id, chosen); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO task_agents (task_id, repository_id, agent_id) SELECT $1, $2, unnest($3::bigint[])
-			ON CONFLICT (task_id, agent_id) DO NOTHING`, id, r.ID, chosen); err != nil {
+			ON CONFLICT (task_id, agent_id) DO UPDATE SET off = false`, id, r.ID, chosen); err != nil {
 			return err
 		}
 		var all int // with those that stay because they have proposed something
-		if err := tx.QueryRow(ctx, "SELECT count(*) FROM task_agents WHERE task_id = $1", id).Scan(&all); err != nil {
+		if err := tx.QueryRow(ctx, "SELECT count(*) FROM task_agents WHERE task_id = $1 AND NOT off", id).Scan(&all); err != nil {
 			return err
 		} else if all > MostAgents {
 			return ErrAgents
 		}
 		return nil
 	})
+}
+
+// settle finds out whether there is a pull request from a call of which nobody knows how it ended. If the forge can't say, or not
+// to this person, it stays unclear.
+func (s *Service) settle(ctx context.Context, access string, r forge.Repository, t Task, c Call) error {
+	var commit *string
+	pull, err := s.forge.FindPull(ctx, access, r, c.Agent.Owner, opening(c.Agent, c.Branch, t.Issue))
+	if err == nil && pull > 0 {
+		var last string
+		last, err = s.forge.LastOf(ctx, access, r, pull)
+		commit = &last
+	}
+	if err != nil || commit != nil && *commit == "" {
+		return nil
+	}
+	_, err = s.db.Exec(ctx, `UPDATE task_agents SET busy_until = NULL, commit = $4, pull = CASE WHEN $4::text IS NOT NULL THEN $5::bigint END,
+		proposed_at = CASE WHEN $4::text IS NOT NULL THEN now() END, off = off AND $4::text IS NULL
+		WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3 AND commit IS NULL`, t.ID, c.Agent.ID, c.until, commit, pull)
+	return err
 }
 
 // End lets agents propose nothing more. What they have proposed stays open.
@@ -291,7 +330,8 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 	for i, t := range list {
 		ids[i] = t.ID
 	}
-	rows, err = s.db.Query(ctx, `SELECT m.task_id, m.read_at, m.branch, m.commit, m.pull, m.proposed_at, a.id, a.name, a.owner_id, a.created_at, a.used_at
+	rows, err = s.db.Query(ctx, `SELECT m.task_id, m.read_at, m.branch, m.commit, m.pull, m.proposed_at, m.off, m.busy_until,
+		m.commit IS NULL AND m.branch IS NOT NULL AND coalesce(m.busy_until <= now(), false), a.id, a.name, a.owner_id, a.created_at, a.used_at
 		FROM task_agents m JOIN agents a ON a.id = m.agent_id WHERE m.task_id = ANY($1) ORDER BY m.proposed_at, a.name`, ids)
 	if err != nil {
 		return nil, err
@@ -303,16 +343,22 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 			m              Member
 			branch, commit *string
 			pull           *int64
-			at             *time.Time
+			at, until      *time.Time
+			off, unclear   bool
 		)
-		if err := rows.Scan(&task, &m.ReadAt, &branch, &commit, &pull, &at, &m.Agent.ID, &m.Agent.Name, &m.Agent.Owner, &m.Agent.CreatedAt, &m.Agent.UsedAt); err != nil {
+		if err := rows.Scan(&task, &m.ReadAt, &branch, &commit, &pull, &at, &off, &until, &unclear, &m.Agent.ID, &m.Agent.Name, &m.Agent.Owner, &m.Agent.CreatedAt, &m.Agent.UsedAt); err != nil {
 			return nil, err
 		}
 		if commit != nil {
 			m.Proposal = &Proposal{*branch, *commit, *pull, *at}
 		}
 		t := &list[slices.Index(ids, task)]
-		t.Members = append(t.Members, m)
+		if unclear {
+			t.Unclear = append(t.Unclear, Call{m.Agent, *branch, *until})
+		}
+		if !off {
+			t.Members = append(t.Members, m)
+		}
 	}
 	return list, rows.Err()
 }
@@ -346,7 +392,7 @@ func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []T
 	for _, x := range places {
 		here = append(here, x.Repository)
 	}
-	list, err = s.list(ctx, "expires_at > now() AND repository_id = ANY($1) AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND agent_id = $2)", here, a.ID)
+	list, err = s.list(ctx, "expires_at > now() AND repository_id = ANY($1) AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND agent_id = $2 AND NOT off)", here, a.ID)
 	return a, list, err
 }
 
@@ -418,23 +464,38 @@ func (o Offer) check(a agents.Agent) error {
 	return nil
 }
 
+// turn is the time in which one call proposes something.
+type turn struct {
+	task, agent int64
+	until       time.Time
+	unclear     bool // there may be a pull request that Giteon doesn't know, from this call or from one before
+	goesOn      bool // the forge may still be at work
+}
+
 // hold lets only one call at a time propose something for an agent and a task. The forge would open a pull request for each
 // otherwise. This doesn't keep a connection to the database, because then many agents could take all of them.
-func (s *Service) hold(ctx context.Context, task, agent int64) (release func(), err error) {
-	var until time.Time
-	err = s.db.QueryRow(ctx, `UPDATE task_agents SET busy_until = now() + $3 WHERE task_id = $1 AND agent_id = $2
-		AND (busy_until IS NULL OR busy_until < now()) RETURNING busy_until`, task, agent, longestHold).Scan(&until)
+func (s *Service) hold(ctx context.Context, task, agent int64) (*turn, error) {
+	t := turn{task: task, agent: agent}
+	err := s.db.QueryRow(ctx, `UPDATE task_agents SET busy_until = now() + $3 WHERE task_id = $1 AND agent_id = $2
+		AND (busy_until IS NULL OR busy_until <= now()) RETURNING new.busy_until, old.busy_until IS NOT NULL AND old.branch IS NOT NULL`,
+		task, agent, longestHold).Scan(&t.until, &t.unclear)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, ErrBusy
-	} else if err != nil {
-		return nil, err
+		err = ErrBusy
 	}
-	return func() {
-		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		// If this fails, the next call has to wait until the time is over.
-		_, _ = s.db.Exec(ctx, "UPDATE task_agents SET busy_until = NULL WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3", task, agent, until)
-	}, nil
+	return &t, err
+}
+
+// release lets the next call begin. If this fails, that one has to wait until the time is over.
+func (s *Service) release(ctx context.Context, t *turn) {
+	if t.goesOn {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	_, _ = s.db.Exec(ctx, "UPDATE task_agents SET busy_until = CASE WHEN $4 THEN now() END WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3",
+		t.task, t.agent, t.until, t.unclear)
+	// If somebody has taken the agent off meanwhile, it can use the branch for another task now.
+	_, _ = s.db.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id = $2 AND off AND busy_until IS NULL", t.task, t.agent)
 }
 
 // claim makes a branch the one that an agent proposes for a task. It can't have another for the same one, or this one for two.
@@ -464,19 +525,14 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 	} else if !Usable(l.Repository) {
 		return p, false, ErrNoPulls
 	}
-	release, err := s.hold(ctx, id, l.Agent.ID)
+	turn, err := s.hold(ctx, id, l.Agent.ID)
 	if err != nil {
 		return p, false, err
 	}
 	// It goes on if the agent hangs up. Otherwise nobody would know what the forge has done.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), longestCall)
 	defer cancel()
-	unsure := false
-	defer func() {
-		if !unsure { // otherwise it stays until its time is over, because the forge may still be at work
-			release()
-		}
-	}()
+	defer s.release(ctx, turn)
 	if t, err = one(s.list(ctx, "id = $1", id)); err != nil { // again, as another call may have proposed something meanwhile
 		return p, false, err
 	}
@@ -508,17 +564,28 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 		text := s.text(l, t, i, o)
 		p = Proposal{Branch: o.Branch, Commit: o.Commit}
 		if before == nil {
+			was := turn.unclear
+			turn.unclear = true // until the database has its number
 			var err error
-			p.Pull, err = s.forge.OpenNewPull(ctx, access, l.Repository, forge.NewPull{Head: o.Branch, Base: t.Target, Title: o.Title, Text: text})
-			unsure = errors.Is(err, forge.ErrUnavailable)
-			if isNew = err == nil; !errors.Is(err, forge.ErrConflict) {
+			if p.Pull, err = s.forge.OpenNewPull(ctx, access, l.Repository, forge.NewPull{Head: o.Branch, Base: t.Target, Title: o.Title, Text: text}); err == nil {
+				isNew = true
+				return nil
+			} else if !errors.Is(err, forge.ErrConflict) {
+				turn.goesOn = errors.Is(err, forge.ErrUnavailable)
+				turn.unclear = was || turn.goesOn
+				return err
+			}
+			if p.Pull, err = s.forge.FindPull(ctx, access, l.Repository, l.Agent.Owner, opening(l.Agent, o.Branch, t.Issue)); p.Pull == 0 { // it isn't from an agent
+				p.Pull, err = s.forge.Between(ctx, access, l.Repository, o.Branch, t.Target)
+			}
+			if err != nil {
 				return err
 			}
 		} else {
 			p.Pull = before.Pull
 		}
-		// It is there already: from the agent's last proposal, from a person, or because Giteon ended in the middle.
-		if now, err := s.forge.Pull(ctx, access, l.Repository, p.Pull); err != nil {
+		// It is there already: from the agent's last proposal, from a person, or from a call that didn't end.
+		if now, err := s.forge.PullIssue(ctx, access, l.Repository, p.Pull); err != nil {
 			return err
 		} else if now.State != "open" {
 			return ErrDecided
@@ -530,23 +597,27 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 	if err != nil {
 		return Proposal{}, false, err
 	}
-	err = s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
+	err = s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, off = false, proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
 		WHERE task_id = $1 AND agent_id = $2 AND branch = $3 RETURNING proposed_at`, id, l.Agent.ID, o.Branch, o.Commit, p.Pull).Scan(&p.At)
-	if errors.Is(err, pgx.ErrNoRows) { // somebody has given the task to others, or again, in this moment
-		if err = ErrNoTask; isNew { // no page would show it. If this fails, people only see it in the forge
-			_ = s.agents.As(ctx, l.Agent, func(ctx context.Context, access string) error {
-				return s.forge.ClosePull(ctx, access, l.Repository, p.Pull)
-			})
-		}
+	if errors.Is(err, pgx.ErrNoRows) { // somebody has decided about the last one and given the task again in this moment
+		err = ErrNoTask
+	} else if err == nil {
+		turn.unclear = false
 	}
 	return p, isNew, err
+}
+
+// opening is how the text of an agent's pull request begins. Giteon finds it by that if the forge's answer got lost. Only the
+// agent's owner could write the same into another one, as Giteon looks at who has opened it.
+func opening(a agents.Agent, branch string, issue int64) string {
+	return fmt.Sprintf("The agent `%s` proposes `%s` for #%d.", a.Name, branch, issue)
 }
 
 // text is that of the pull request. Everything that the agent has written is in a block of code, where the forge doesn't
 // act on it.
 func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "The agent `%s` proposes this for #%d. It began at %s.\n\n", l.Agent.Name, i.Number, t.Base)
+	fmt.Fprintf(&b, "%s It began at %s.\n\n", opening(l.Agent, o.Branch, i.Number), t.Base)
 	fmt.Fprintf(&b, "[See it in Giteon, next to the proposals of other agents](%s)\n\n", s.url.JoinPath("repositories", strconv.FormatInt(t.Repository, 10), "tasks", strconv.FormatInt(i.Number, 10)))
 	if summary := strings.TrimSpace(strings.ToValidUTF8(strings.ReplaceAll(o.Summary, "\r", ""), "")); summary != "" {
 		longest, run := 2, 0

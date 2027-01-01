@@ -290,3 +290,89 @@ func TestProposingAgain(t *testing.T) {
 		t.Errorf("merging after that = %d %s", status, problem)
 	}
 }
+
+// An agent can push a change for which the forge counts the lines for minutes. Then the forge opens the pull request, but doesn't
+// answer in time. The page says so, and Giteon finds it without counting anything.
+func TestAProposalThatTakesTooLong(t *testing.T) {
+	r := newTrial(t, nil)
+	commit := r.commits(counts + `
+		h=$(awk 'BEGIN { for (i = 0; i < 240000; i++) print "a line of some eighty characters, so that there are many of them in this big file" }' | git hash-object -w --stdin)
+		for i in $(seq 1500); do printf '100644 %s\theavy/%d\n' $h $i; done | git update-index --add --index-info; git commit -q -m Heavy`)
+	r.proposes(r.branch, commit, http.StatusServiceUnavailable)
+	open := func() (list []opened) {
+		env.api(t, r.alice, "GET", "/repos/"+r.repo+"/issues?type=pulls&state=open", nil, http.StatusOK, &list)
+		return list
+	}
+	if list := open(); len(list) != 1 {
+		t.Fatalf("control: there are %d pull requests", len(list))
+	}
+	const unknown = "Giteon doesn't know whether "
+	waitUpTo(t, 75*time.Second, "the page to say that", func() bool {
+		_, text := r.form("give")
+		return strings.Contains(text, unknown+r.agent.name) && !strings.Contains(text, "1 proposal")
+	})
+	other := r.a.ask(t, "", "POST", "/agents", map[string]string{"name": "agent-" + randomHex(4)}, http.StatusCreated, apitest.Key)["agent"].(map[string]any)["id"].(string)
+	r.a.ask(t, "", "PUT", fmt.Sprintf("/repos/%d/agents/%s", r.agent.repository, other), map[string]any{"until": time.Now().Add(time.Hour)}, http.StatusOK, apitest.Access)
+	seen, _ := r.form("give")
+	began := time.Now()
+	if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {other}}); status != http.StatusSeeOther || time.Since(began) > 5*time.Second {
+		t.Errorf("giving it to another one = %d %s after %v", status, problem, time.Since(began))
+	}
+	if _, text := r.form("give"); strings.Contains(text, unknown) || !strings.Contains(text, "1 proposal") || !strings.Contains(text, "by the agent "+r.agent.name+", at "+commit[:10]) {
+		t.Errorf("the page: %s", text)
+	}
+	began = time.Now()
+	if r.proposes(r.branch, commit, http.StatusOK); time.Since(began) > 5*time.Second || len(open()) != 1 {
+		t.Errorf("proposing again took %v, and there are %d pull requests", time.Since(began), len(open()))
+	}
+}
+
+// An organization can let somebody write without letting them see pull requests. They can give issues to agents, but that doesn't
+// make a proposal disappear.
+func TestAWriterWhoSeesNoPulls(t *testing.T) {
+	r := newTrial(t, nil)
+	r.proposes(r.branch, r.commits(counts), http.StatusCreated)
+	owner := &user{name: r.alice.name, token: strings.TrimSpace(env.forgejo(t, "admin", "user", "generate-access-token", "--raw",
+		"--username", r.alice.name, "--token-name", "organizations", "--scopes", "write:organization,write:repository,write:issue"))}
+	org := "org-" + randomHex(4)
+	env.api(t, owner, "POST", "/orgs", map[string]any{"username": org, "visibility": "private"}, http.StatusCreated, nil)
+	env.api(t, owner, "POST", "/repos/"+r.repo+"/transfer", map[string]any{"new_owner": org}, http.StatusAccepted, nil)
+	r.repo = org + strings.TrimPrefix(r.repo, r.alice.name)
+	env.api(t, owner, "DELETE", "/repos/"+r.repo+"/collaborators/"+r.bob.name, nil, http.StatusNoContent, nil)
+	var team struct{ ID int64 }
+	helpers := func(units map[string]string) map[string]any {
+		return map[string]any{"name": "helpers", "includes_all_repositories": true, "permission": "write", "units_map": units}
+	}
+	env.api(t, owner, "POST", "/orgs/"+org+"/teams", helpers(map[string]string{"repo.code": "write", "repo.issues": "write"}), http.StatusCreated, &team)
+	env.api(t, owner, "PUT", fmt.Sprintf("/teams/%d/members/%s", team.ID, r.bob.name), nil, http.StatusNoContent, nil)
+	hers, his := r.a, env.giteonBrowser(t, r.bob)
+	give := func(sees bool) {
+		t.Helper()
+		if status, _ := env.do(t, r.bob, "GET", "/api/v1/repos/"+r.repo+"/pulls/2", nil); (status == http.StatusOK) != sees {
+			t.Fatalf("control: the forge answers Bob with %d", status)
+		}
+		r.a = his
+		defer func() { r.a = hers }()
+		seen, text := r.form("give")
+		if strings.Contains(text, "Giteon couldn't read it") == sees {
+			t.Errorf("Bob's page: %s", text)
+		}
+		if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {r.id}}); status != http.StatusSeeOther {
+			t.Fatalf("giving = %d %s", status, problem)
+		}
+	}
+	has := func(proposals bool) {
+		t.Helper()
+		if _, text := r.form("give"); strings.Contains(text, "1 proposal") != proposals {
+			t.Errorf("Alice's page: %s", text)
+		}
+	}
+	give(false)
+	has(true)
+	env.api(t, owner, "PATCH", "/repos/"+r.repo+"/pulls/2", map[string]any{"state": "closed"}, http.StatusCreated, nil)
+	give(false)
+	has(true)
+	env.api(t, owner, "PATCH", fmt.Sprintf("/teams/%d", team.ID), helpers(map[string]string{"repo.code": "write", "repo.issues": "write", "repo.pulls": "read"}), http.StatusOK, nil)
+	give(true)
+	has(false)
+}

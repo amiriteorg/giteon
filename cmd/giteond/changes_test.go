@@ -84,6 +84,7 @@ type pull struct {
 	title, from, head, base string // the last two are commits
 	into                    string // main, if not set
 	source                  int64  // the repository of the branch from
+	by                      int64  // who has opened it: Carol, if not set
 
 	live               bool // it follows its branches
 	conflicts          bool
@@ -92,6 +93,7 @@ type pull struct {
 
 	// The forge isn't done with the last push: its copy of the branch, and where it believes that the work begins.
 	lateHead, lateBase string
+	odd                map[string]any // what the forge says about the issue that it is too, instead of the truth
 }
 
 // follow brings a pull request up to date with its branches.
@@ -128,7 +130,7 @@ func numbers(diff string) (files, added, removed int) {
 
 func (p pull) answer() map[string]any {
 	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
-		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
+		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": cmp.Or(p.by, 9), "login": "carol"},
 		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
 		"draft": p.draft, "changed_files": p.files, "additions": p.added, "deletions": p.removed, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}
 }
@@ -232,7 +234,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		}
 		answer(w, 404, map[string]any{"message": "secret detail"})
 	})
-	f.registerProposals(in)
+	f.registerProposals(in, blind)
 	in("PUT collaborators/{who}", true, func(w http.ResponseWriter, r *http.Request, id int64, _ *content) {
 		var body struct{ Permission string }
 		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Permission != "read" || r.PathValue("who") != "giteon" {

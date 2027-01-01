@@ -19,6 +19,11 @@ remembers who works on what, at which commit that begins, and which commit each 
   nothing. While one call is at work, others for the same agent and task are refused, because the forge would open a pull request for each.
   If the forge doesn't answer, it may still be at work, so that lasts until a minute after the call began. A call goes on if the agent hangs up,
   and the agent gets the answer when it asks again.
+- **There is no open pull request from a task that its page doesn't mention.** The forge can open one and not say so, for instance if it counts the
+  lines of a large change for too long. The page then says that Giteon doesn't know. Giteon looks for it when the agent asks again, and when somebody
+  gives the issue again. It knows it by who has opened it and by the first sentence of its text, and for that the forge doesn't have to count anything.
+  Nobody can take back what a call does that is at work. So if somebody takes the agent off in this moment, its proposal appears all the same, as
+  if it had been quicker.
 - **A branch is for one task.** For the same target, the forge has one open pull request for a branch. With two tasks on it, the page of one
   would show what belongs to the other, and merging would close one issue and leave the other open.
 - **Nothing that an agent says in a proposal makes the forge act.** Forgejo comments on issues, tells people and closes issues because of what
@@ -86,14 +91,17 @@ link to another place, or that Git doesn't show what is in it.
   setting of the repository.
 - If a person has already opened a pull request from the agent's branch, as the agent's owner, the agent's proposal takes it over, with
   another title and text.
-- If somebody takes an agent off a task while it proposes something, Giteon closes the new pull request again. If that fails, or Giteon ends in
-  the middle, it stays open, and only the forge shows it. The same happens if the default branch changes right after Giteon ended in the middle.
+- With more than 500 open pull requests, Giteon may not find one whose number it doesn't know. The page goes on saying so.
+- An organization can let somebody write who may not see pull requests. If they give an issue again, a proposal that somebody has closed
+  stays on the page until somebody gives the issue who may see it.
+- If a picture becomes a link, and the forge's answer ended exactly between the two without any error, the page would only say that the picture is gone.
+  A reviewer found no way to get such an answer.
 - A change whose last line looks like a message of the forge about an error has no form.
 - The flags of England, Scotland and Wales appear as a black one with numbers, because their characters can also hide a text.
 - If one proposal renames a folder and another puts a file into it, Git may not put them together, and the page doesn't say so.
 - Letters of languages that are written from right to left can still turn the order of a line around.
-- A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. The text may
-  have about 28 KB.
+- A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. There can be
+  more for a while, if some were taken off while they proposed something. The text may have about 28 KB.
 - Giving again an issue with proposals keeps their beginning and those that are open. An agent whose proposal was closed can make a new one.
 - People can do all of this only on the page, not through the API yet. That comes with GIT-042.
 - Whoever owns the agent can change the pull request in the forge, as they have opened it.

@@ -37,7 +37,7 @@ func (c *content) mergeStyle() string {
 }
 
 // registerProposals adds what Forgejo does with issues, new pull requests and merging.
-func (f *fakeForge) registerProposals(in func(pattern string, write bool, next func(w http.ResponseWriter, r *http.Request, id int64, c *content))) {
+func (f *fakeForge) registerProposals(in func(pattern string, write bool, next func(w http.ResponseWriter, r *http.Request, id int64, c *content)), blind func(r *http.Request, c *content) bool) {
 	who := func(r *http.Request) int64 {
 		return f.access[strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")]
 	}
@@ -50,8 +50,10 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			}
 		}
 		for _, p := range c.pulls { // they are issues too
-			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {
-				answer(w, 200, map[string]any{"number": p.number, "title": p.title, "state": p.state, "pull_request": map[string]any{}})
+			if strconv.FormatInt(p.number, 10) == r.PathValue("number") && !blind(r, c) {
+				all := map[string]any{"number": p.number, "title": p.title, "body": p.text, "state": p.state, "pull_request": map[string]any{}}
+				maps.Copy(all, p.odd)
+				answer(w, 200, all)
 				return
 			}
 		}
@@ -75,7 +77,7 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			answer(w, 409, map[string]any{"message": "pull request already exists for these targets"})
 			return
 		}
-		p := pull{number: int64(100 + len(c.pulls)), state: "open", title: body.Title, text: body.Body, from: body.Head, into: body.Base, source: id, live: true, updated: time.Now().Add(-time.Minute)}
+		p := pull{number: int64(100 + len(c.pulls)), state: "open", title: body.Title, text: body.Body, from: body.Head, into: body.Base, source: id, by: who(r), live: true, updated: time.Now().Add(-time.Minute)}
 		c.follow(&p)
 		c.pulls = append(c.pulls, p)
 		if c.lost {
@@ -94,10 +96,11 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 		missing(w)
 		return nil
 	}
-	in("PATCH pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+	// For a change of the pull request itself, Forgejo counts its lines. So Giteon must not ask for that.
+	in("PATCH issues/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		var body map[string]string
 		if p := find(w, r, c); p != nil && json.NewDecoder(r.Body).Decode(&body) == nil {
-			p.title, p.text, p.state, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), cmp.Or(body["state"], p.state), time.Now()
+			p.title, p.text, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), time.Now()
 			answer(w, 201, p.answer())
 		}
 	})
@@ -357,7 +360,7 @@ func TestTask(t *testing.T) {
 	if other := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 200, apitest.Task, withKey(w.leases["scout"])); field(t, other, "proposal.commit") != b {
 		t.Errorf("the task for the other agent: %s", other)
 	}
-	if p := w.pull(0); p.title != "Count them" || p.into != "main" || !strings.HasPrefix(p.text, "The agent `fixer` proposes this for #7. It began at "+name("m2")) ||
+	if p := w.pull(0); p.title != "Count them" || p.into != "main" || !strings.HasPrefix(p.text, "The agent `fixer` proposes `agents/fixer/count` for #7. It began at "+name("m2")) ||
 		!strings.Contains(p.text, "]("+w.URL+page7+")") || !strings.Contains(p.text, "```text\nI counted.\n```") || !strings.HasSuffix(p.text, "\nCloses #7\n") {
 		t.Errorf("the pull request: %+v", p)
 	}
@@ -1011,8 +1014,8 @@ func TestProposingWithoutAnAnswer(t *testing.T) {
 	}
 	w.change(func(c *content) { c.issues[0].text = "Something else." })
 	w.give(t, "fixer")
-	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "fixer hasn't read it yet") {
-		t.Errorf("with another text: %s", text)
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "A Count them by the agent fixer") {
+		t.Errorf("given again, Giteon has found it: %s", text)
 	}
 	if got := w.propose(t, "fixer", other, 409); field(t, got, "error.code") != "other_branch" || !strings.Contains(got, "agents/fixer/count.") {
 		t.Errorf("another branch: %s", got)
@@ -1126,42 +1129,337 @@ func TestGivingMeanwhile(t *testing.T) {
 			t.Errorf("open are %v, and the page says %s", open(w), text)
 		}
 	})
-	t.Run("somebody takes the agent off while it proposes", func(t *testing.T) {
+	t.Run("somebody who may not see pull requests gives it again", func(t *testing.T) {
 		w, one := begin(t)
-		w.forge.set(func() {
-			w.forge.refuse = func(call string) bool {
-				if call == "POST "+pulls {
-					w.give(t, "scout")
-				}
-				return false
-			}
-		})
-		if got := w.propose(t, "fixer", one, 404); field(t, got, "error.code") != "not_found" || w.pull(0).number != 100 || len(open(w)) != 0 {
-			t.Errorf("= %s, and open are %v", got, open(w))
+		w.propose(t, "fixer", one, 201)
+		w.change(func(c *content) { c.blind = alice })
+		w.give(t, "scout")
+		w.change(func(c *content) { c.blind = 0 })
+		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "A One by the agent fixer") || w.count(t, "task_agents") != 2 {
+			t.Errorf("the proposal is gone: %s", text)
 		}
-		w.forge.set(func() { w.forge.refuse = nil })
-		w.give(t, "fixer")
-		w.propose(t, "fixer", two(w), 201)
-		if !slices.Equal(open(w), []int64{101}) {
-			t.Errorf("afterwards, open are %v", open(w))
-		}
-		// But nobody closes what a person has opened.
-		w, one = begin(t)
-		w.change(func(c *content) {
-			c.pulls = []pull{{number: 20, state: "open", from: "agents/fixer/one", into: "main", source: 1, live: true, updated: time.Now()}}
-		})
-		w.forge.set(func() {
-			w.forge.refuse = func(call string) bool {
-				if call == "POST "+pulls {
-					w.give(t, "scout")
-				}
-				return false
-			}
-		})
-		if w.propose(t, "fixer", one, 404); !slices.Equal(open(w), []int64{20}) {
-			t.Errorf("a person's pull request: open are %v", open(w))
+		w.change(func(c *content) { c.pulls = nil }) // control: an administrator has deleted it
+		w.give(t, "scout")
+		if n := w.count(t, "task_agents"); n != 1 {
+			t.Errorf("deleted: %d agents", n)
 		}
 	})
+	t.Run("the forge says something odd about a proposal", func(t *testing.T) {
+		w, one := begin(t)
+		w.propose(t, "fixer", one, 201)
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")}, "agent": {w.ids["scout"]}}
+		for _, odd := range []map[string]any{{"state": ""}, {"state": "closed", "number": 5}, {"state": "closed", "pull_request": nil}, nil} {
+			w.change(func(c *content) { c.pulls[0].odd = odd })
+			if status, _ := w.post(t, w.alice, page7+"/give", form); (status == 303) != (odd == nil) || w.count(t, "task_agents WHERE pull = 100") != 1 {
+				t.Errorf("%v = %d", odd, status)
+			}
+		}
+	})
+	t.Run("Giteon ended after it had written everything down", func(t *testing.T) {
+		w, one := begin(t)
+		ended := func() { w.exec(t, "UPDATE task_agents SET busy_until = now() - interval '1 second'") }
+		base := func() string {
+			return field(t, w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+w.task(t, "fixer"), "", 200, apitest.Task, withKey(w.leases["fixer"])), "base")
+		}
+		certain := func(what string) {
+			t.Helper()
+			if text := plainText(w.want(t, w.alice, page7, 200)); strings.Contains(text, "doesn't know") {
+				t.Errorf("%s: %s", what, text)
+			}
+		}
+		ended() // before it asked the forge
+		certain("at the beginning")
+		w.forge.set(func() { w.forge.forbid = func(call string) bool { return call == "POST "+pulls } })
+		w.propose(t, "fixer", one, 403)
+		certain("the forge has refused")
+		w.forge.set(func() { w.forge.forbid = nil })
+		w.exec(t, "UPDATE task_agents SET branch = NULL")
+		ended()
+		w.commits("main", "m3", "m2", "")
+		if w.give(t, "fixer"); base() != name("m3") {
+			t.Errorf("given again, the agent begins at %s", base())
+		}
+		one = offer("agents/fixer/one", w.commits("agents/fixer/one", "a3", "m3", "many"), "One", "")
+		w.propose(t, "fixer", one, 201)
+		ended()
+		certain("with a proposal")
+		if w.propose(t, "fixer", one, 200); w.count(t, "task_agents WHERE busy_until IS NULL") != 1 {
+			t.Error("the call has ended")
+		}
+		ended()
+		w.change(func(c *content) { c.pulls[0].state = "closed" })
+		w.commits("main", "m4", "m3", "")
+		if w.give(t, "fixer"); base() != name("m4") {
+			t.Errorf("after somebody has closed it, the agent begins at %s", base())
+		}
+	})
+	// What the agent does counts as if it had been quicker, so nobody has to close anything.
+	t.Run("somebody takes the agent off while it proposes", func(t *testing.T) {
+		for _, back := range []bool{false, true} {
+			w, one := begin(t)
+			asked := false
+			id := w.task(t, "fixer")
+			call := func() (int, string) {
+				res, body := w.request(t, w.browser(t), "POST", "/api/v1/tasks/"+id+"/proposals", withKey(w.leases["fixer"]), withBody(one))
+				return res.StatusCode, body
+			}
+			w.forge.set(func() {
+				w.forge.refuse = func(call_ string) bool {
+					if call_ == "POST "+pulls && !asked {
+						asked = true
+						w.commits("main", "m3", "m2", "")
+						w.give(t, "scout")
+						if status, body := call(); status != 404 || w.count(t, "task_agents") != 2 {
+							t.Errorf("off, but its call goes on: another = %d %s", status, body)
+						}
+						if list := w.call(t, w.browser(t), "GET", "/api/v1/tasks", "", 200, apitest.Tasks, withKey(w.keys["fixer"])); strings.Contains(list, `"id"`) {
+							t.Errorf("off, but it has the task: %s", list)
+						}
+						if back {
+							w.give(t, "scout", "fixer")
+							if status, body := call(); status != 409 || field(t, body, "error.code") != "busy" {
+								t.Errorf("back on, and its call goes on: another = %d %s", status, body)
+							}
+						}
+					}
+					return false
+				}
+			})
+			if status, got := call(); status != 201 || field(t, got, "pull_request") != "100" || !slices.Equal(open(w), []int64{100}) || !asked {
+				t.Errorf("= %d %s, and open are %v", status, got, open(w))
+			}
+			if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "A One by the agent fixer") || strings.Contains(text, "doesn't know") {
+				t.Errorf("the page: %s", text)
+			}
+			if got := field(t, w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+w.task(t, "scout"), "", 200, apitest.Task, withKey(w.leases["scout"])), "base"); got != name("m2") {
+				t.Errorf("the others begin at %s", got)
+			}
+			if status, got := call(); status != 200 || !slices.Equal(open(w), []int64{100}) {
+				t.Errorf("again = %d %s, and open are %v", status, got, open(w))
+			}
+		}
+	})
+	t.Run("somebody takes the agent off, and its call fails", func(t *testing.T) {
+		w, one := begin(t)
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, "/repositories/1/tasks/8", 200), "/repositories/1/tasks/8/give", "seen")}, "agent": {w.ids["fixer"]}}
+		if status, answer := w.post(t, w.alice, "/repositories/1/tasks/8/give", form); status != 303 {
+			t.Fatalf("giving = %d %s", status, problemOf(answer))
+		}
+		w.forge.set(func() {
+			w.forge.forbid = func(call string) bool {
+				if call == "POST "+pulls {
+					w.give(t, "scout")
+				}
+				return call == "POST "+pulls
+			}
+		})
+		if w.propose(t, "fixer", one, 403); w.count(t, "task_agents WHERE off") != 0 {
+			t.Error("its place is still there")
+		}
+		w.forge.set(func() { w.forge.forbid = nil })
+		w.call(t, w.browser(t), "POST", "/api/v1/tasks/"+w.taskOf(t, "fixer", 8)+"/proposals", one, 201, apitest.Proposal, withKey(w.leases["fixer"])) // the branch is free
+	})
+}
+
+// The forge may open a pull request and not say so. Then the page tells people, and Giteon finds it as soon as it can.
+func TestNobodyKnowsHowItEnded(t *testing.T) {
+	const pulls = "/api/v1/repos/owner/repo-1/pulls"
+	const unknown = "Giteon doesn't know whether fixer has proposed something"
+	over := func(w *taskWork) { w.exec(t, "UPDATE task_agents SET busy_until = busy_until - interval '1 minute'") }
+	page := func(w *taskWork) string { return plainText(w.want(t, w.alice, page7, 200)) }
+	// begin lets the answer get lost. Made says that there is a pull request all the same.
+	begin := func(t *testing.T, made bool) (*taskWork, string) {
+		w := newWork(t)
+		w.give(t, "fixer")
+		one := offer("agents/fixer/one", w.commits("agents/fixer/one", "a1", "m2", "many"), "One", "")
+		if w.change(func(c *content) { c.lost = true }); !made {
+			w.forge.set(func() { w.forge.refuse = func(call string) bool { return call == "POST "+pulls } })
+		}
+		w.propose(t, "fixer", one, 503)
+		w.change(func(c *content) { c.lost = false })
+		w.forge.set(func() { w.forge.refuse = nil })
+		if text := page(w); strings.Contains(text, unknown) || (w.pull(0).number == 100) != made {
+			t.Errorf("the forge may still be at work: %s", text)
+		}
+		over(w)
+		if text := page(w); !strings.Contains(text, unknown) || !strings.Contains(text, "and Giteon looks for it") || strings.Contains(text, "1 proposal") {
+			t.Errorf("afterwards: %s", text)
+		}
+		return w, one
+	}
+	t.Run("the agent asks again", func(t *testing.T) {
+		w, one := begin(t, true)
+		if text := plainText(w.want(t, w.bob, page7, 200)); !strings.Contains(text, unknown) || strings.Contains(text, "looks for it") {
+			t.Errorf("for somebody who may only read: %s", text)
+		}
+		w.propose(t, "fixer", offer("agents/fixer/one", name("m2"), "One", ""), 409) // this says nothing about the one before
+		if text := page(w); !strings.Contains(text, unknown) {
+			t.Errorf("after another call: %s", text)
+		}
+		w.forge.set(func() { w.forge.forbid = func(call string) bool { return call == "POST "+pulls } })
+		w.propose(t, "fixer", one, 403)
+		w.forge.set(func() { w.forge.forbid = nil })
+		if text := page(w); !strings.Contains(text, unknown) {
+			t.Errorf("after one that the forge has refused: %s", text)
+		}
+		// The forge can't count its lines, and others have written the same.
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool { return strings.HasPrefix(call, "GET "+pulls+"/") }
+		})
+		w.change(func(c *content) {
+			c.pulls[0].updated = time.Now().Add(-time.Hour)
+			c.pulls = append(c.pulls, pull{number: 7001, state: "open", text: c.pulls[0].text, from: "x", source: 77, updated: time.Now()},
+				pull{number: 7002, state: "closed", text: c.pulls[0].text, from: "agents/fixer/one", source: 1, by: alice, updated: time.Now()},
+				pull{number: 7003, state: "open", text: "Mine. " + c.pulls[0].text, from: "y", source: 1, by: alice, updated: time.Now()})
+			for i := range int64(60) {
+				c.pulls = append(c.pulls, pull{number: 8000 + i, state: "open", from: fmt.Sprint(i), source: 1, by: alice, updated: time.Now()})
+			}
+		})
+		if got := w.propose(t, "fixer", strings.Replace(one, "One", "Another title", 1), 200); field(t, got, "pull_request") != "100" || w.pull(0).title != "Another title" {
+			t.Errorf("= %s, %+v", got, w.pull(0))
+		}
+		w.forge.set(func() { w.forge.refuse = nil })
+		if text := page(w); strings.Contains(text, unknown) || !strings.Contains(text, "1 proposal") {
+			t.Errorf("afterwards: %s", text)
+		}
+	})
+	t.Run("Giteon can't write the number down", func(t *testing.T) {
+		w := newWork(t)
+		w.give(t, "fixer")
+		one := offer("agents/fixer/one", w.commits("agents/fixer/one", "a1", "m2", "many"), "One", "")
+		alter := func(how string) {
+			if _, err := w.pool.Exec(t.Context(), "ALTER TABLE task_agents "+how); err != nil {
+				t.Fatal(err)
+			}
+		}
+		alter("ADD CONSTRAINT broken CHECK (commit IS NULL)")
+		if w.propose(t, "fixer", one, 500); !strings.Contains(page(w), unknown) {
+			t.Errorf("= %s", page(w))
+		}
+		alter("DROP CONSTRAINT broken")
+		if got := w.propose(t, "fixer", one, 200); field(t, got, "pull_request") != "100" || strings.Contains(page(w), unknown) {
+			t.Errorf("again: %s, and %s", got, page(w))
+		}
+	})
+	t.Run("somebody takes the agent off, and the next call doesn't find it either", func(t *testing.T) {
+		w, one := begin(t, true)
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if call == "POST "+pulls {
+					w.give(t, "scout")
+				}
+				return (call == "GET /api/v1/repos/owner/repo-1/issues" || strings.HasPrefix(call, "GET "+pulls+"/main/")) && w.count(t, "task_agents WHERE off") == 1
+			}
+		})
+		w.propose(t, "fixer", one, 503)
+		w.forge.set(func() { w.forge.refuse = nil })
+		if text := page(w); !strings.Contains(text, unknown) || w.count(t, "task_agents WHERE off") != 1 {
+			t.Errorf("= %s", text)
+		}
+		if w.give(t, "scout"); !strings.Contains(page(w), "A One by the agent fixer") {
+			t.Errorf("control: %s", page(w))
+		}
+	})
+	t.Run("another call begins while Giteon looks for it", func(t *testing.T) {
+		w, _ := begin(t, true)
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if call == "GET /api/v1/repos/owner/repo-1/issues" {
+					w.exec(t, "UPDATE task_agents SET busy_until = now() + interval '9 minutes'")
+				}
+				return false
+			}
+		})
+		if w.give(t, "scout"); w.count(t, "task_agents WHERE off AND commit IS NULL AND busy_until > now() + interval '8 minutes'") != 1 {
+			t.Error("the other call has lost its place")
+		}
+	})
+	t.Run("the forge doesn't know its commit yet", func(t *testing.T) {
+		w, _ := begin(t, true)
+		w.change(func(c *content) { c.pulls[0].live = false })
+		if w.give(t, "scout"); !strings.Contains(page(w), unknown) {
+			t.Errorf("= %s", page(w))
+		}
+		w.change(func(c *content) { c.pulls[0].live = true })
+		if w.give(t, "scout"); !strings.Contains(page(w), "A One by the agent fixer") {
+			t.Errorf("control: %s", page(w))
+		}
+	})
+	t.Run("there is none, and giving it fails after that", func(t *testing.T) {
+		w, _ := begin(t, false)
+		w.change(func(c *content) { c.blind = alice })
+		w.give(t, "scout")
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, page7, 200), page7+"/give", "seen")}, "agent": {w.ids["scout"]}}
+		w.change(func(c *content) { c.blind = 0 })
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/branches/main" }
+		})
+		if status, _ := w.post(t, w.alice, page7+"/give", form); status < 500 || w.count(t, "task_agents WHERE off AND busy_until IS NULL") != 1 {
+			t.Errorf("= %d, and the agent is back", status)
+		}
+		w.forge.set(func() { w.forge.refuse = nil })
+		if w.give(t, "scout"); w.count(t, "task_agents") != 1 {
+			t.Error("control: it is still there")
+		}
+	})
+	t.Run("somebody gives it to others", func(t *testing.T) {
+		w, _ := begin(t, true)
+		w.change(func(c *content) { c.blind = alice })
+		w.commits("main", "m3", "m2", "")
+		w.give(t, "scout")
+		if got := field(t, w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+w.task(t, "scout"), "", 200, apitest.Task, withKey(w.leases["scout"])), "base"); got != name("m2") {
+			t.Errorf("the other begins at %s", got)
+		}
+		if text := page(w); !strings.Contains(text, unknown) || strings.Contains(text, "fixer hasn't read it") {
+			t.Errorf("given by somebody who may not see pull requests: %s", text)
+		}
+		w.change(func(c *content) { c.blind = 0 })
+		w.give(t, "scout")
+		if text := page(w); strings.Contains(text, unknown) || !strings.Contains(text, "A One by the agent fixer") || w.seen(t, "fixer") == "" {
+			t.Errorf("given by somebody who may: %s", text)
+		}
+	})
+	t.Run("there is none", func(t *testing.T) {
+		w, _ := begin(t, false)
+		w.change(func(c *content) { // somebody else writes the same
+			c.pulls = []pull{{number: 20, state: "open", text: "The agent `fixer` proposes `agents/fixer/one` for #7.", from: "x", source: 77, updated: time.Now()}}
+		})
+		w.give(t, "scout")
+		if text := page(w); strings.Contains(text, unknown) || strings.Contains(text, "proposal") || w.count(t, "task_agents") != 1 {
+			t.Errorf("= %s", text)
+		}
+	})
+	t.Run("there are too many", func(t *testing.T) {
+		w, _ := begin(t, true)
+		w.change(func(c *content) {
+			c.pulls[0].updated = time.Now().Add(-time.Hour)
+			for i := range int64(500) {
+				c.pulls = append(c.pulls, pull{number: 8000 + i, state: "open", from: fmt.Sprint(i), source: 1, by: alice, updated: time.Now()})
+			}
+		})
+		if w.give(t, "scout"); !strings.Contains(page(w), unknown) {
+			t.Errorf("= %s", page(w))
+		}
+		w.change(func(c *content) {
+			c.pulls = append(c.pulls[1:2], c.pulls[0])
+			c.pulls[0].long, c.pulls[1].by = true, 9
+		})
+		if w.give(t, "scout"); !strings.Contains(page(w), unknown) {
+			t.Errorf("the forge says too much about one: %s", page(w))
+		}
+		w.change(func(c *content) { c.pulls[0].long, c.pulls[1].by = false, alice })
+		if w.give(t, "scout"); strings.Contains(page(w), unknown) || !strings.Contains(page(w), "1 proposal") {
+			t.Errorf("control: %s", page(w))
+		}
+	})
+}
+
+// withBody sends this as JSON.
+func withBody(body string) func(*http.Request) {
+	return func(r *http.Request) {
+		r.Body, r.ContentLength = io.NopCloser(strings.NewReader(body)), int64(len(body))
+		r.Header.Set("Content-Type", "application/json")
+	}
 }
 
 // The forge has one pull request for a branch. If it were for two tasks, one would show what belongs to the other.
@@ -1373,6 +1671,12 @@ func TestFiveAgents(t *testing.T) {
 	if why := give(names[5]); why != "" || w.count(t, "task_agents") != 1 {
 		t.Errorf("another one instead of them: %q", why)
 	}
+	w.give(t, names[:5]...)
+	w.exec(t, "UPDATE task_agents SET busy_until = now() + interval '1 minute' WHERE agent_id = $1", w.ids["fixer"])
+	if why := give(names[1:]...); why != "" || w.count(t, "task_agents") != 6 {
+		t.Errorf("five others, while the call of one goes on: %q", why)
+	}
+	w.exec(t, "UPDATE task_agents SET busy_until = NULL")
 	w.give(t, names[:5]...)
 	w.propose(t, "fixer", offer("agents/fixer/x", w.commits("agents/fixer/x", "a1", "m2", "many"), "Mine", ""), 201)
 	if why := give(names[1:]...); !strings.HasPrefix(why, "Choose one to five") || w.count(t, "task_agents") != 5 {
