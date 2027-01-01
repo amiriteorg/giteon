@@ -96,7 +96,7 @@
   {{- if .Missing}}
   <div class="empty">
     <h2>There is nothing here</h2>
-    <p>{{if .Commit.ID}}{{.Version}} doesn't have it. It may be in another branch, or somebody has moved it. <a href="{{.Files}}">See all files</a>{{else}}This repository has no such branch, tag or commit. <a href="/repositories/{{.ID}}/files">See the files on {{line .DefaultBranch}}</a>{{end}}</p>
+    <p>{{if .Commit.ID}}{{.Version}} doesn't have it. It may be in another branch, or somebody has moved it. <a href="{{.Files}}">See all files</a>{{else}}Giteon finds no branch, tag or commit of this name that has files. <a href="/repositories/{{.ID}}/files">See the files on {{line .DefaultBranch}}</a>{{end}}</p>
   </div>
   {{- else if .Folder}}
   {{template "folder" .}}

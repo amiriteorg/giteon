@@ -13,8 +13,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/amiriteorg/giteon/internal/web"
 )
 
 // Everybody who can push, or make a link, decides what these pages get. Here are the odd things that they can send.
@@ -114,6 +112,21 @@ func TestUnreadableCommits(t *testing.T) {
 			t.Errorf("at %q, the commits: %s", at, text)
 		}
 	}
+	// The forge can also fail without saying how many there are. It has said that for the version already.
+	asked := 0
+	s.forge.set(func() {
+		s.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, "/commits") {
+				asked++
+			}
+			return asked == 2 && strings.HasSuffix(call, "/commits")
+		}
+	})
+	body := s.want(t, a, "/repositories/1/commits", 200)
+	if text := plainText(body); !strings.Contains(text, "Giteon can't read all of these commits.") || !strings.Contains(text, "120 commits") || !strings.Contains(links(body)["Older"], "page=2") || asked != 2 {
+		t.Errorf("without a total, after %d questions: %s", asked, text)
+	}
+	s.forge.set(func() { s.forge.refuse = nil })
 	older := links(s.want(t, a, "/repositories/1/commits", 200))["Older"]
 	if got := listed(s.want(t, a, older, 200)); len(got) != 50 || !strings.HasPrefix(got[0], "Number 69 ") {
 		t.Errorf("after a page with a commit that can't be read: %q", got)
@@ -122,7 +135,7 @@ func TestUnreadableCommits(t *testing.T) {
 	for _, at := range []string{"mai", "main/2", "refs/tags/v", oid("c")} {
 		s.want(t, a, "/repositories/1/files?at="+url.QueryEscape(at), 404)
 	}
-	body := s.want(t, a, "/repositories/1/commits/"+oid("c119"), 200)
+	body = s.want(t, a, "/repositories/1/commits/"+oid("c119"), 200)
 	if text := plainText(body); !strings.Contains(text, "Giteon can't read what this commit says") || !strings.Contains(text, "1 file +1 −1 a") || !strings.Contains(html.UnescapeString(body), "+119") || strings.Contains(text, "0001") || !strings.Contains(text, "Commit "+oid("c119")[:10]) {
 		t.Errorf("the page of such a commit: %s", text)
 	}
@@ -154,7 +167,7 @@ func TestUnreadableCommits(t *testing.T) {
 	}
 	how("c119", "")
 	how("c0", "gone")
-	if text := plainText(s.want(t, a, "/repositories/1/files?at="+oid("c0"), 404)); !strings.Contains(text, "no such branch, tag or commit") {
+	if text := plainText(s.want(t, a, "/repositories/1/files?at="+oid("c0"), 404)); !strings.Contains(text, "finds no branch, tag or commit of this name") {
 		t.Errorf("a commit that isn't in its own history: %s", text)
 	}
 	how("c0", "")
@@ -465,7 +478,7 @@ func TestCommitThatGoesAway(t *testing.T) {
 
 // Who pushes decides how long names are, and many of them are on one page. Each of these letters takes 12 bytes where Giteon says that it is there.
 func TestLongNamesOnOnePage(t *testing.T) {
-	const zero, most = "\u200b", 1600 << 10
+	const zero, most = "\u200b", 1400 << 10
 	s, a := newCode(t)
 	folder := strings.Repeat(zero, 333)
 	s.forge.set(func() {
@@ -485,7 +498,12 @@ func TestLongNamesOnOnePage(t *testing.T) {
 			hidden = append(hidden, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(zero, 560), "100644", oid("file x"), 1})
 			quotes = append(quotes, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(`"`, 900), "100644", oid("file x"), 1})
 		}
+		quotes = append(quotes[:999], treeEntry{"zoo", "100644", oid("file x"), 1})
 		c.trees[oid("m1")] = []treeEntry{{folder, "040000", oid("hidden"), 0}, {"quotes", "040000", oid("quotes"), 0}}
+		for i := range 40 {
+			c.refs[fmt.Sprintf("refs/tags/%02d", i)+strings.Repeat("&", 900)] = oid("m1")
+			c.refs[fmt.Sprintf("refs/tags/a%02d", i)+strings.Repeat("&", 1000)] = oid("m1")
+		}
 		c.trees[oid("hidden")], c.trees[oid("quotes")] = hidden, quotes
 		c.refs["refs/heads/"+folder] = oid("m1")
 	})
@@ -506,6 +524,12 @@ func TestLongNamesOnOnePage(t *testing.T) {
 		} else if said := fmt.Sprintf("There are 1000 in this folder, and the first %d are here.", n); address != "commits" && rows > 0 && !strings.Contains(plainText(body), said) {
 			t.Errorf("%.40s… has %d rows and doesn't say that", address, n)
 		}
+		if strings.Contains(body, ">zoo<") {
+			t.Errorf("%.40s… has the last row, and not those before it", address)
+		}
+		if n := strings.Count(body, `<option value="refs/tags/`); !strings.HasPrefix(address, "commits/") && (n < 5 || n > 10 || !strings.Contains(plainText(body), "ll 80 tags")) {
+			t.Errorf("%.40s… has %d tags to choose", address, n)
+		}
 	}
 	if body := s.want(t, a, "/repositories/1", 200); len(body) > most {
 		t.Errorf("the page about the repository has %d KB", len(body)>>10)
@@ -525,53 +549,123 @@ func (s stalled) Write(text []byte) (int, error) {
 	return s.ResponseRecorder.Write(text)
 }
 
-// whileOthersRead asks for the same page again while somebody has it three times, and hasn't read it yet.
-func (s *server) whileOthersRead(t *testing.T, c *http.Client, address string) int {
+// stall opens a page, reads the beginning, and the rest only after goOn.
+func (s *server) stall(t *testing.T, c *http.Client, address string, goOn chan struct{}, all *sync.WaitGroup) (status int) {
 	t.Helper()
-	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
-	web.LongestLook = time.Second
 	site, _ := url.Parse(s.URL)
-	began, goOn := make(chan struct{}, 10), make(chan struct{})
-	var all sync.WaitGroup
-	for range 3 {
-		all.Go(func() {
-			r := httptest.NewRequestWithContext(t.Context(), "GET", address, nil)
-			for _, one := range c.Jar.Cookies(site) {
-				r.AddCookie(one)
-			}
-			w := stalled{httptest.NewRecorder(), began, goOn}
-			if s.giteond.ServeHTTP(w, r); w.Code != 200 {
-				t.Errorf("%s, read slowly = %d %.300s", address, w.Code, w.Body)
-			}
-		})
+	r := httptest.NewRequestWithContext(t.Context(), "GET", address, nil)
+	for _, one := range c.Jar.Cookies(site) {
+		r.AddCookie(one)
 	}
-	for range 3 {
-		<-began
-	}
-	res, _ := s.request(t, c, "GET", address)
-	close(goOn)
-	all.Wait()
-	s.want(t, c, address, 200)
-	return res.StatusCode
+	w := stalled{httptest.NewRecorder(), make(chan struct{}, 1), goOn}
+	all.Go(func() { s.giteond.ServeHTTP(w, r) })
+	<-w.began
+	return w.Code
 }
 
-// A page is in the memory until somebody has all of it. So a long one keeps its place in the line.
-func TestLongPagesKeepTheirPlace(t *testing.T) {
+// A page is in the memory until somebody has all of it. Who reads nothing gets only so much, and others don't wait for them.
+func TestSlowReaders(t *testing.T) {
 	s, a := newCode(t)
 	s.forge.set(func() {
+		s.forge.members[1] = []int64{alice, bob}
 		c := s.forge.content[1]
-		text := strings.Repeat("x\n", 9000)
+		text := strings.Repeat("&&&&\n", 9000)
 		c.blobs[oid("long")] = text
 		c.trees[oid("m1")] = []treeEntry{{"long", "100644", oid("long"), len(text)}, {"short", "100644", oid("file z"), 1}}
 	})
-	for name, then := range map[string]int{"short": 200, "long": 429} {
+	b := s.signIn(t, bob)
+	for name, most := range map[string]int{"short": 100, "long": 16} { // of 7 KB and of 1 MB
 		address := "/repositories/1/files/" + name + "?at=old"
-		if n := len(s.want(t, a, address, 200)); (n > 256<<10) != (name == "long") {
+		if n := len(s.want(t, a, address, 200)); (n > 1<<20) != (name == "long") {
 			t.Errorf("the %s page has %d KB", name, n>>10)
 		}
-		if got := s.whileOthersRead(t, a, address); got != then {
-			t.Errorf("while somebody reads three %s pages, another is %d, want %d", name, got, then)
+		goOn := make(chan struct{})
+		var all sync.WaitGroup
+		got := 0
+		for range most {
+			if status := s.stall(t, a, address, goOn, &all); status == 200 {
+				got++
+			} else if status != 429 {
+				t.Errorf("a %s page that nobody reads = %d", name, status)
+			}
 		}
+		if name == "short" && got != most || name == "long" && (got < 7 || got == most) {
+			t.Errorf("somebody gets %d %s pages and reads none", got, name)
+		}
+		if name == "long" {
+			if text := plainText(s.want(t, a, address, 429)); !strings.Contains(text, "Others that you have opened are still on their way to you.") {
+				t.Errorf("one more: %s", text)
+			}
+		}
+		began := time.Now()
+		for range 5 {
+			s.want(t, b, address, 200)
+		}
+		if took := time.Since(began); took > 2*time.Second {
+			t.Errorf("meanwhile, others need %v for five pages", took)
+		}
+		close(goOn)
+		all.Wait()
+		s.want(t, a, address, 200)
+	}
+}
+
+// What people call something has the spaces of their language. What can lead others astray still stands there as its number.
+func TestTitlesKeepTheirSpaces(t *testing.T) {
+	const french, persian = "Corriger\u00a0: le port", "می\u200cخواهم"
+	s := newServer(t)
+	refs, commits := withIDs(map[string]string{"main": "m2", "asked": "p1", "plain": "p2"}, []string{"m1 - Begin", "m2 m1 " + french, "p1 m1 Other", "p2 m1 " + persian})
+	s.history(1, refs, commits...)
+	s.files(1, oid("m2"), map[string]string{"a": "a"})
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.pulls = []pull{{number: 1, state: "open", updated: time.Now(), title: french + " 1\u202e", from: "asked", head: oid("p1"), base: oid("m1")}}
+		c.issues = []issue{{number: 7, title: french + " 7", state: "open"}}
+	})
+	a := s.signIn(t, alice)
+	for page, parts := range map[string][]string{
+		"":         {french + " 1‹U+202E›", french + " 7", persian, french + "</a>"},
+		"/commits": {french + "</a>"},
+		"/files":   {french + "</a>"},
+	} {
+		body := html.UnescapeString(s.want(t, a, "/repositories/1"+page, 200))
+		for _, part := range parts {
+			if !strings.Contains(body, part) {
+				t.Errorf("%q lacks %q: %s", page, part, plainText(body))
+			}
+		}
+		if strings.Contains(body, "‹U+00A0›") || strings.Contains(body, "‹U+200C›") {
+			t.Errorf("%q has the number of a space: %s", page, plainText(body))
+		}
+	}
+}
+
+// The forge replaces what isn't UTF-8 when it tells a name, so Giteon can't ask for that.
+func TestNamesThatAreNotUTF8(t *testing.T) {
+	s, a := newCode(t)
+	const told = "gr\ufffdn"
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		c.trees[oid("m3")] = append(c.trees[oid("m3")], treeEntry{"gr\xfcn", "100644", oid("file z"), 1})
+		c.refs["refs/heads/gr\xfcn"], c.refs["refs/tags/gr\xfcn"], c.refs["refs/tags/file"] = oid("m1"), oid("m1"), oid("file z")
+	})
+	body := s.want(t, a, "/repositories/1/files", 200)
+	if to := links(body); strings.Contains(body, `<option value="`+told) || to["All 5 branches"] == "" || to["all 3 tags"] == "" {
+		t.Errorf("the versions to choose: %s", body)
+	}
+	page := links(body)[told]
+	body = s.want(t, a, page, 200)
+	if written(body) != "z" {
+		t.Errorf("the file %s: %s", page, body)
+	}
+	if text := plainText(s.want(t, a, strings.Replace(page, "/files", "/commits", 1), 404)); !strings.Contains(text, "Its name isn't UTF-8") {
+		t.Errorf("its commits: %s", text)
+	}
+	if text := plainText(s.want(t, a, "/repositories/1/commits?path=nothing", 404)); strings.Contains(text, "UTF-8") {
+		t.Errorf("control: the commits of another name: %s", text)
+	}
+	if text := plainText(s.want(t, a, "/repositories/1/files?at=refs/tags/file", 404)); !strings.Contains(text, "Giteon finds no branch, tag or commit of this name that has files.") {
+		t.Errorf("a tag for a file: %s", text)
 	}
 }
 
@@ -671,7 +765,7 @@ func TestSignInEndsInTheMiddle(t *testing.T) {
 func TestUnseenInOpenWork(t *testing.T) {
 	const zero, shown = "\u200b", "‹U+200B›"
 	s := newServer(t)
-	refs, commits := withIDs(map[string]string{"main": "m2", "fea" + zero + "ture": "f1", "asked": "p1"}, []string{"m1 - Begin", "m2 m1 Go" + zero + "on", "f1 m1 Bra" + zero + "nch", "p1 m1 Other"})
+	refs, commits := withIDs(map[string]string{"ma" + zero + "in": "m2", "fea" + zero + "ture": "f1", "asked": "p1", "new": "n1"}, []string{"m1 - Begin", "m2 m1 Go" + zero + "on", "f1 m1 Bra" + zero + "nch", "p1 m1 Other", "n1 m2 New"})
 	s.history(1, refs, commits...)
 	s.forge.set(func() {
 		c := s.forge.content[1]
@@ -679,12 +773,14 @@ func TestUnseenInOpenWork(t *testing.T) {
 			one.author = "ca" + zero + "rol"
 			c.commits[id] = one
 		}
-		c.pulls = []pull{{number: 1, state: "open", updated: time.Now(), title: "Pu" + zero + "ll", from: "asked", head: oid("p1"), base: oid("m1")}}
+		c.pulls = []pull{{number: 1, state: "open", updated: time.Now(), title: "Pu" + zero + "ll", from: "asked", head: oid("p1"), base: oid("m1")},
+			{number: 2, state: "open", updated: time.Now(), title: "Left", from: "left", head: oid("p1"), into: "go" + zero + "ne"}}
+		s.forge.main = map[int64]string{1: "ma" + zero + "in"}
 		c.issues = []issue{{number: 7, title: "Iss" + zero + "ue", state: "open"}}
 	})
 	body := s.want(t, s.signIn(t, alice), "/repositories/1", 200)
 	text := plainText(body)
-	for _, part := range []string{"fea|ture , last commit by “ca|rol”", "Bra|nch fea|ture", "Pu|ll asked", "Iss|ue #7", "Go|on ca|rol"} {
+	for _, part := range []string{"fea|ture , last commit by “ca|rol”", "Bra|nch fea|ture", "Pu|ll asked", "Iss|ue #7", "Go|on ca|rol", "Last on ma|in", "1 commit behind ma|in", "Up to date with ma|in", "Compare fea|ture and open", "go|ne is gone"} {
 		if want := strings.ReplaceAll(part, "|", shown); !strings.Contains(text, want) {
 			t.Errorf("the page doesn't say %q: %s", want, text)
 		}

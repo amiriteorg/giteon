@@ -129,7 +129,7 @@ func (f *fakeForge) registerCode(in func(pattern string, write bool, next func(w
 	})
 	in("GET git/commits/{id}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		name, diff := strings.CutSuffix(r.PathValue("id"), ".diff")
-		if !diff && r.FormValue("stat") != "false" {
+		if !diff && (r.FormValue("stat") != "false" || r.FormValue("files") != "false" || r.FormValue("verification") != "false") {
 			answer(w, 422, nil)
 			return
 		}
@@ -296,10 +296,10 @@ func TestFiles(t *testing.T) {
 		"files/nothing":                      "main doesn't have it",
 		"files/src/a.go/b":                   "main doesn't have it",
 		"files/zoo.txt?at=old":               "old doesn't have it",
-		"files?at=nothing":                   "no such branch, tag or commit",
-		"files?at=refs%2Ftags%2Fnothing":     "no such branch, tag or commit",
-		"files?at=" + oid("nothing"):         "no such branch, tag or commit",
-		"commits?at=nothing":                 "no such branch, tag or commit",
+		"files?at=nothing":                   "finds no branch, tag or commit of this name",
+		"files?at=refs%2Ftags%2Fnothing":     "finds no branch, tag or commit of this name",
+		"files?at=" + oid("nothing"):         "finds no branch, tag or commit of this name",
+		"commits?at=nothing":                 "finds no branch, tag or commit of this name",
 		"commits?path=nothing":               "main doesn't have it",
 		"commits?page=2":                     "main doesn't have it",
 		"commits?page=0":                     "main doesn't have it",

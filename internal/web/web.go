@@ -31,7 +31,8 @@ var (
 	page = template.Must(template.New("page.html").Funcs(template.FuncMap{
 		"line":    inLine,
 		"short":   short,
-		"subject": func(c forge.Commit) string { return inLine(cmp.Or(c.Subject(), noMessage)) },
+		"title":   title,
+		"subject": func(c forge.Commit) string { return title(cmp.Or(c.Subject(), noMessage)) },
 		"file": func(name string) (string, error) {
 			if address := addresses[name]; address != "" {
 				return address, nil
@@ -83,12 +84,13 @@ type site struct {
 	publicURL string
 	log       *slog.Logger
 	looks     *looks
+	unread    *unread
 	known     *known
 }
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, given *tasks.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(), known: newKnown()}
+	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(), unread: newUnread(), known: newKnown()}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {

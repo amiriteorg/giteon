@@ -20,22 +20,27 @@ import (
 
 // Whoever pushes something decides how long it is.
 const (
-	longestFile  = 512 << 10
-	linesOfFile  = 10000
-	longestDiff  = 512 << 10
-	linesOfDiff  = 6000
-	linesAtOnce  = 2000         // of a diff. Files after that are closed
-	oddOfFile    = 5000         // characters that nobody sees, each of which needs several others here
-	longestPath  = 1000         // and name of a version. Every link on a page has both
-	deepest      = 50           // each folder above is a link too
-	pagesOfNames = deepest + 20 // that Giteon looks through for a path. Most folders have one
-	mostTags     = 50
-	longestLink  = 4096 // as on Linux
-	longestText  = 64 << 10
-	longestRows  = 1 << 20 // of a folder. Each has the path and the version in its address
+	longestFile    = 512 << 10
+	linesOfFile    = 10000
+	longestDiff    = 512 << 10
+	linesOfDiff    = 6000
+	linesAtOnce    = 2000 // of a diff. Files after that are closed
+	oddOfFile      = 5000 // characters that nobody sees, each of which needs several others here
+	longestPath    = 1000 // and name of a version. Every link on a page has both
+	longestVersion = longestPath + len("refs/heads/")
+	deepest        = 50           // each folder above is a link too
+	pagesOfNames   = deepest + 20 // that Giteon looks through for a path. Most folders have one
+	mostTags       = 50
+	longestLink    = 4096 // as on Linux
+	longestText    = 64 << 10
+	longestRows    = 1 << 20  // in HTML, of a folder. Each has the path and the version in its address
+	longestNames   = 64 << 10 // in HTML, of the branches or tags that somebody can choose
 )
 
-const noMessage = "A commit without a message"
+const (
+	noMessage = "A commit without a message"
+	notUTF8   = "Its name isn't UTF-8, so Giteon can't ask for it."
+)
 
 // codePage shows the code at one commit: a folder, a file, its history, or what a commit changes.
 type codePage struct {
@@ -172,10 +177,10 @@ func (s *site) readCode(ctx context.Context, access string, p *codePage, do func
 		return nil
 	}
 	switch {
-	case len(p.Path) > longestPath || strings.Count(p.Path, "/") >= deepest || len(p.At) > longestPath+len("refs/heads/"):
+	case len(p.Path) > longestPath || strings.Count(p.Path, "/") >= deepest || len(p.At) > longestVersion:
 		p.Odd = "Its address is too long for the pages here."
 	case !utf8.ValidString(p.Path):
-		p.Odd = "Its name isn't UTF-8, so Giteon can't ask for it."
+		p.Odd = notUTF8
 	case p.Path != "" && !proper(p.Path):
 		p.Odd = "Nothing in a repository should have such a name."
 	}
@@ -186,6 +191,8 @@ func (s *site) readCode(ctx context.Context, access string, p *codePage, do func
 	ctx, cancel := context.WithTimeout(ctx, LongestLook)
 	defer cancel()
 	switch err := do(ctx, access, p); {
+	case errors.Is(err, forge.ErrNotFound) && p.Here == "commits" && p.Commit.ID != "" && strings.ContainsRune(p.Path, utf8.RuneError):
+		p.Odd = notUTF8 // the forge puts this character into the names that it tells
 	case errors.Is(err, forge.ErrNotFound):
 		p.Missing = true // the person may see the code, so they may also hear what isn't there
 	case errors.Is(err, errTwice):
@@ -294,22 +301,41 @@ func (s *site) readVersions(ctx context.Context, access string, p *codePage) {
 		}
 	})
 	p.NoChoice = errs[0] != nil || errs[1] != nil
-	if all[0] > mostBranches {
-		p.MoreBranches = all[0]
-	}
-	if all[1] > mostTags {
-		p.MoreTags = all[1]
-	}
+	var list [2][]version
 	for _, b := range branches {
 		at := b.Name
 		if !p.plain(at) {
 			at = "refs/heads/" + at
 		}
-		p.Branches = append(p.Branches, version{inLine(b.Name), at, b.Name == p.Branch})
+		list[0] = append(list[0], version{inLine(b.Name), at, b.Name == p.Branch})
 	}
 	for _, name := range tags {
-		p.Tags = append(p.Tags, version{inLine(name), "refs/tags/" + name, name == p.Tag})
+		list[1] = append(list[1], version{inLine(name), "refs/tags/" + name, name == p.Tag})
 	}
+	p.Branches, p.MoreBranches = fitting(list[0], all[0])
+	p.Tags, p.MoreTags = fitting(list[1], all[1])
+}
+
+// fitting leaves out what nobody can open here, and what a page has no room for. More is how many there are, if it hasn't all.
+func fitting(list []version, all int) (some []version, more int) {
+	room := longestNames
+	for _, v := range list {
+		if len(v.At) > longestVersion || strings.ContainsRune(v.At, utf8.RuneError) { // its name isn't UTF-8, and the forge doesn't tell it
+			continue
+		} else if room -= inHTML(v.Name) + inHTML(v.At); room < 0 {
+			break
+		}
+		some = append(some, v)
+	}
+	if len(some) < all {
+		more = all
+	}
+	return some, more
+}
+
+// inHTML is how long a text is in a page, where some characters take five.
+func inHTML(text string) int {
+	return len(text) + 4*strings.Count(text, `"`) + 4*strings.Count(text, "&") + 4*strings.Count(text, "'") + 4*strings.Count(text, "+") + 4*strings.Count(text, "<") + 4*strings.Count(text, ">")
 }
 
 // Other is the version of this page if the list doesn't have it: a commit, or a branch that hasn't changed for long.
@@ -527,7 +553,7 @@ func (s *site) readFolder(ctx context.Context, access string, p *codePage, one f
 		} else {
 			r.Address = p.fileAt(path.Join(p.Path, e.Name), p.At)
 		}
-		if room -= len(r.Name) + len(r.Kind) + len(r.Address); room < 0 {
+		if room -= inHTML(r.Name) + inHTML(r.Kind) + inHTML(r.Address); room < 0 {
 			break
 		}
 		p.Folder.Rows = append(p.Folder.Rows, r)
@@ -656,7 +682,7 @@ func (s *site) readHistory(ctx context.Context, access string, p *codePage, numb
 		p.History.List, p.History.All, err = s.forge.History(ctx, access, p.Repository, p.Commit.ID, p.Path, number)
 	})
 	if errors.Is(err, forge.ErrUnavailable) { // one of them can be enough. The forge has just told where the version is
-		p.History.Unread = true
+		p.History.Unread, p.History.All = true, cmp.Or(p.History.All, p.Changes)
 	} else if err != nil {
 		return err
 	} else if len(p.History.List) == 0 {

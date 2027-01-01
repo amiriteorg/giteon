@@ -348,6 +348,9 @@ func describe(f *compare.File) side {
 		one.Name = inLine(f.Name)
 	}
 	for _, part := range f.Parts {
+		if len(part.Lines) == 0 { // somebody has cut the rest off
+			continue
+		}
 		var at piece
 		at.Heading = inLine(part.Heading)
 		var text strings.Builder

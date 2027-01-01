@@ -2,11 +2,15 @@ package web
 
 import (
 	"context"
+	"html"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/amiriteorg/giteon/internal/forge"
 )
 
 // A place can come at the same moment as the end of the waiting.
@@ -82,4 +86,47 @@ func TestLooksGoInOrder(t *testing.T) {
 			t.Errorf("something is left: %d %v %d", l.all, l.of, len(l.waiting))
 		}
 	})
+}
+
+// Who reads slowly fills the memory only so far, and shuts nobody else out.
+func TestUnread(t *testing.T) {
+	u := newUnread()
+	var all []func()
+	put := func(person int64, size int, want bool) {
+		t.Helper()
+		if read, ok := u.add(person, size); ok != want {
+			t.Errorf("%d MB more for %d: %v", size>>20, person, ok)
+		} else if ok {
+			all = append(all, read)
+		}
+	}
+	const mb = 1 << 20
+	put(1, 20*mb, true) // otherwise, nobody could ever get it
+	put(1, 1, false)
+	put(2, 10*mb, true)
+	put(2, 6*mb, true)
+	put(2, 1, false)
+	put(3, 15*mb, true)
+	put(4, 12*mb, true)
+	put(4, 2*mb, false) // together it is too much
+	put(4, mb, true)
+	put(5, 20*mb, true) // who has nothing always gets one
+	put(5, 1, false)
+	for _, read := range all {
+		read()
+	}
+	if u.all != 0 || len(u.of) != 0 {
+		t.Errorf("something is left: %d %v", u.all, u.of)
+	}
+}
+
+// Somebody can write anything into the title of a pull request that waits for others.
+func TestUnseenOnTheFirstPage(t *testing.T) {
+	var b strings.Builder
+	if err := page.Execute(&b, content{Person: "maria", Waiting: []forge.Waiting{{Number: 1, Title: "Corriger\u00a0: le \u202eport"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(html.UnescapeString(b.String()), ">Corriger\u00a0: le ‹U+202E›port<") {
+		t.Errorf("the title: %s", b.String())
+	}
 }

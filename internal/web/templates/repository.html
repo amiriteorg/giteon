@@ -30,7 +30,7 @@
     <ul class="rows work">
       {{- range .Work}}
       <li{{if .Key}} data-track="{{.Key}}"{{end}}>
-        <h3>{{if .Key}}<span class="ring{{if .Agent}} active{{end}}" aria-hidden="true">{{.Key}}</span>{{end}}{{if .Pull}}<a href="{{.Pull.HTMLURL}}">{{line .Title}}</a>{{else}}{{line .Title}}{{end}}</h3>
+        <h3>{{if .Key}}<span class="ring{{if .Agent}} active{{end}}" aria-hidden="true">{{.Key}}</span>{{end}}{{if .Pull}}<a href="{{.Pull.HTMLURL}}">{{title .Title}}</a>{{else}}{{title .Title}}{{end}}</h3>
         <p class="about">{{with .Branch}}<code>{{line .}}</code>{{end}}{{if .Copy}} in a copy{{end}}{{if .Agent}}, by the agent {{.Agent}}{{else if .Pull}}{{if .Branch}}, {{end}}by {{.Pull.User.Login}}{{else if .Author}}, last commit by “{{line .Author}}”{{end}}</p>
         <p class="facts">{{if .Counted}}{{.Commits}} commit{{if ne .Commits 1}}s{{end}}{{end}}{{with .Pull}}{{with .Work}}{{if or .Additions .Deletions}} <span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}{{end}}{{end}}
           <span class="behind">{{if not .Counted}}Giteon couldn't read its commits{{else if .Gone}}{{line .Into}} is gone{{else if .Behind}}{{.Behind}} commit{{if ne .Behind 1}}s{{end}} behind {{line .Into}}{{else}}Up to date with {{line .Into}}{{end}}</span></p>

@@ -73,7 +73,7 @@ func (c *content) branches(w http.ResponseWriter, r *http.Request) {
 func (c *content) history(w http.ResponseWriter, r *http.Request) {
 	id := cmp.Or(r.FormValue("sha"), "refs/heads/main") // without one, the forge takes the default branch
 	id, without := cmp.Or(c.refs[id], id), cmp.Or(c.refs[r.FormValue("not")], r.FormValue("not"))
-	if r.FormValue("stat") != "false" { // it would compare every commit, which can take seconds
+	if r.FormValue("stat") != "false" || r.FormValue("files") != "false" || r.FormValue("verification") != "false" { // it would compare every commit, which can take seconds
 		answer(w, 422, nil)
 		return
 	}
