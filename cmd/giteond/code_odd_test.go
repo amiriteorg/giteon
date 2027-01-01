@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"html"
+	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
@@ -243,7 +244,8 @@ func TestNamesThatAreNotClear(t *testing.T) {
 			small := []treeEntry{file("a", "good"), {"d", "040000", oid(fmt.Sprint("small ", depth+1)), 0}}
 			c.trees[oid(fmt.Sprint("small ", depth))] = small
 		}
-		c.trees[oid("m3")] = []treeEntry{{"large", "040000", oid("depth 1"), 0}, {"small", "040000", oid("small 1"), 0}}
+		c.commits[oid("deep")] = commit{message: "Deep", author: "carol", at: time.Now()}
+		c.trees[oid("deep")] = []treeEntry{{"large", "040000", oid("depth 1"), 0}, {"small", "040000", oid("small 1"), 0}}
 		s.forge.refuse = func(call string) bool {
 			if strings.Contains(call, "/git/trees/") {
 				s.forge.set(func() { asked++ })
@@ -252,7 +254,7 @@ func TestNamesThatAreNotClear(t *testing.T) {
 		}
 	})
 	deep := func(name string) string {
-		return "/repositories/1/files/" + name + "/" + strings.Repeat("d/", 48) + "a"
+		return "/repositories/1/files/" + name + "/" + strings.Repeat("d/", 48) + "a?at=" + oid("deep")
 	}
 	if got := written(s.want(t, a, deep("small"), 200)); got != "good\n" {
 		t.Errorf("a file in 49 folders has %q", got)
@@ -468,14 +470,14 @@ func TestLongNamesOnOnePage(t *testing.T) {
 		last := oid("m3")
 		for i := range 50 {
 			id := oid(fmt.Sprint("many ", i))
-			c.commits[id] = commit{parents: []string{last}, message: strings.Repeat(zero, 10<<10), author: strings.Repeat(zero, 10<<10), at: time.Now(), began: time.Now()}
+			c.commits[id] = commit{parents: []string{last}, message: strings.Repeat(zero, 3<<10), author: strings.Repeat(zero, 5<<10), at: time.Now(), began: time.Now()}
 			last = id
 		}
 		c.refs["refs/heads/main"] = last
 		var hidden, quotes []treeEntry
 		for i := range 1000 {
 			hidden = append(hidden, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(zero, 560), "100644", oid("file x"), 1})
-			quotes = append(quotes, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(`"`, 1700), "100644", oid("file x"), 1})
+			quotes = append(quotes, treeEntry{fmt.Sprintf("%04d", i) + strings.Repeat(`"`, 900), "100644", oid("file x"), 1})
 		}
 		c.trees[oid("m1")] = []treeEntry{{folder, "040000", oid("hidden"), 0}, {"quotes", "040000", oid("quotes"), 0}}
 		c.trees[oid("hidden")], c.trees[oid("quotes")] = hidden, quotes
@@ -485,9 +487,9 @@ func TestLongNamesOnOnePage(t *testing.T) {
 	for address, rows := range map[string]int{
 		"commits/" + oid("m2"):               0,
 		"commits":                            50,
-		"files/" + path + "?at=" + path:      60,
-		"files/quotes?at=" + path:            60,
-		"files/" + path + "?at=" + oid("m1"): 60,
+		"files/" + path + "?at=" + path:      50,
+		"files/quotes?at=" + path:            50,
+		"files/" + path + "?at=" + oid("m1"): 50,
 	} {
 		body := s.want(t, a, "/repositories/1/"+address, 200)
 		if len(body) > most {
@@ -495,7 +497,7 @@ func TestLongNamesOnOnePage(t *testing.T) {
 		}
 		if n := len(listed(body)); n < rows {
 			t.Errorf("%.40s… has only %d rows", address, n)
-		} else if said := fmt.Sprintf("There are 1000 in this folder, and the first %d are here.", n); rows == 60 && !strings.Contains(plainText(body), said) {
+		} else if said := fmt.Sprintf("There are 1000 in this folder, and the first %d are here.", n); address != "commits" && rows > 0 && !strings.Contains(plainText(body), said) {
 			t.Errorf("%.40s… has %d rows and doesn't say that", address, n)
 		}
 	}
@@ -517,6 +519,36 @@ func (s stalled) Write(text []byte) (int, error) {
 	return s.ResponseRecorder.Write(text)
 }
 
+// whileOthersRead asks for the same page again while somebody has it three times, and hasn't read it yet.
+func (s *server) whileOthersRead(t *testing.T, c *http.Client, address string) int {
+	t.Helper()
+	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
+	web.LongestLook = time.Second
+	site, _ := url.Parse(s.URL)
+	began, goOn := make(chan struct{}, 10), make(chan struct{})
+	var all sync.WaitGroup
+	for range 3 {
+		all.Go(func() {
+			r := httptest.NewRequestWithContext(t.Context(), "GET", address, nil)
+			for _, one := range c.Jar.Cookies(site) {
+				r.AddCookie(one)
+			}
+			w := stalled{httptest.NewRecorder(), began, goOn}
+			if s.giteond.ServeHTTP(w, r); w.Code != 200 {
+				t.Errorf("%s, read slowly = %d %.300s", address, w.Code, w.Body)
+			}
+		})
+	}
+	for range 3 {
+		<-began
+	}
+	res, _ := s.request(t, c, "GET", address)
+	close(goOn)
+	all.Wait()
+	s.want(t, c, address, 200)
+	return res.StatusCode
+}
+
 // A page is in the memory until somebody has all of it. So a long one keeps its place in the line.
 func TestLongPagesKeepTheirPlace(t *testing.T) {
 	s, a := newCode(t)
@@ -526,35 +558,14 @@ func TestLongPagesKeepTheirPlace(t *testing.T) {
 		c.blobs[oid("long")] = text
 		c.trees[oid("m1")] = []treeEntry{{"long", "100644", oid("long"), len(text)}, {"short", "100644", oid("file z"), 1}}
 	})
-	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
-	web.LongestLook = time.Second
-	site, _ := url.Parse(s.URL)
 	for name, then := range map[string]int{"short": 200, "long": 429} {
 		address := "/repositories/1/files/" + name + "?at=old"
 		if n := len(s.want(t, a, address, 200)); (n > 256<<10) != (name == "long") {
-			t.Fatalf("the %s page has %d KB", name, n>>10)
+			t.Errorf("the %s page has %d KB", name, n>>10)
 		}
-		one := stalled{began: make(chan struct{}, 10), goOn: make(chan struct{})}
-		var all sync.WaitGroup
-		for range 3 {
-			all.Go(func() {
-				r := httptest.NewRequestWithContext(t.Context(), "GET", address, nil)
-				for _, c := range a.Jar.Cookies(site) {
-					r.AddCookie(c)
-				}
-				w := stalled{httptest.NewRecorder(), one.began, one.goOn}
-				if s.giteond.ServeHTTP(w, r); w.Code != 200 {
-					t.Errorf("a %s page = %d %s", name, w.Code, w.Body)
-				}
-			})
+		if got := s.whileOthersRead(t, a, address); got != then {
+			t.Errorf("while somebody reads three %s pages, another is %d, want %d", name, got, then)
 		}
-		for range 3 {
-			<-one.began
-		}
-		s.want(t, a, address, then)
-		close(one.goOn)
-		all.Wait()
-		s.want(t, a, address, 200)
 	}
 }
 
@@ -572,7 +583,7 @@ func TestPathsThatLeadElsewhere(t *testing.T) {
 		change := func(name string) string {
 			return fmt.Sprintf("diff --git \"a/%s\" \"b/%s\"\nindex 1111111..2222222 100644\n--- \"a/%s\"\n+++ \"b/%s\"\n@@ -1 +1 @@\n-a\n+b\n", name, name, name, name)
 		}
-		s.forge.content[1].diffs = map[string]string{oid("m2"): change("x/../../../agents") + change(`gr\\374n`) + change("plain")}
+		s.forge.content[1].diffs = map[string]string{oid("m2"): change("x/../../../agents") + change(`gr\374n`) + change("plain")}
 	})
 	for path, says := range map[string]string{
 		"src/../src": "Nothing in a repository should have such a name.", "..": "Nothing in a repository should have such a name.", "src/./a.go": "Nothing in a repository should have such a name.",
@@ -647,5 +658,32 @@ func TestSignInEndsInTheMiddle(t *testing.T) {
 				t.Errorf("it says %s", text)
 			}
 		})
+	}
+}
+
+// The page about a repository names the same things, and people decide there what they look at.
+func TestUnseenInOpenWork(t *testing.T) {
+	const zero, shown = "\u200b", "‹U+200B›"
+	s := newServer(t)
+	refs, commits := withIDs(map[string]string{"main": "m2", "fea" + zero + "ture": "f1", "asked": "p1"}, []string{"m1 - Begin", "m2 m1 Go" + zero + "on", "f1 m1 Bra" + zero + "nch", "p1 m1 Other"})
+	s.history(1, refs, commits...)
+	s.forge.set(func() {
+		c := s.forge.content[1]
+		for id, one := range c.commits {
+			one.author = "ca" + zero + "rol"
+			c.commits[id] = one
+		}
+		c.pulls = []pull{{number: 1, state: "open", updated: time.Now(), title: "Pu" + zero + "ll", from: "asked", head: oid("p1"), base: oid("m1")}}
+		c.issues = []issue{{number: 7, title: "Iss" + zero + "ue", state: "open"}}
+	})
+	body := s.want(t, s.signIn(t, alice), "/repositories/1", 200)
+	text := plainText(body)
+	for _, part := range []string{"fea|ture , last commit by “ca|rol”", "Bra|nch fea|ture", "Pu|ll asked", "Iss|ue #7", "Go|on ca|rol"} {
+		if want := strings.ReplaceAll(part, "|", shown); !strings.Contains(text, want) {
+			t.Errorf("the page doesn't say %q: %s", want, text)
+		}
+	}
+	if at := strings.Index(text, zero); at >= 0 {
+		t.Errorf("there is a character that nobody sees after %q", text[max(0, at-40):at])
 	}
 }

@@ -760,7 +760,7 @@ func TestEmptyAndArchived(t *testing.T) {
 			t.Errorf("an empty repository has at %s: %s", page, text)
 		}
 	}
-	if body := s.want(t, a, "/repositories/2/commits/"+oid("m1"), 200); !strings.Contains(body, "<title>Commits · alice/repo-2") {
+	if body := s.want(t, a, "/repositories/2/commits/"+oid("m1"), 200); !strings.Contains(body, "<title>Commits · owner/repo-2") {
 		t.Errorf("the title of a commit's page in an empty repository: %.300s", body)
 	}
 	s.forge.set(func() { s.forge.archived = 1 })
