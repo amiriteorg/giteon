@@ -68,7 +68,7 @@
     <ul class="rows work">
       {{- range .ToDo}}
       <li>
-        <h3><a href="/repositories/{{$.ID}}/tasks/{{.Number}}">{{line .Title}}</a></h3>
+        <h3><a href="/repositories/{{$.ID}}/tasks/{{.Number}}">{{.Title}}</a></h3>
         <p class="about">#{{.Number}}{{with .User.Login}} by {{.}}{{end}}</p>
         <p class="facts">{{if .Agents}}<span class="dot"></span>{{range $i, $name := .Agents}}{{if $i}}, {{end}}{{$name}}{{end}}
           <span class="behind">{{if .Proposals}}{{.Proposals}} proposal{{if ne .Proposals 1}}s{{end}}{{else}}Nothing proposed yet{{end}}</span>{{end}}</p>

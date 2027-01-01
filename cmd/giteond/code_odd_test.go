@@ -294,6 +294,12 @@ func TestVersionsToChoose(t *testing.T) {
 	}
 	s.want(t, a, "/repositories/1/files?at="+oid("m2")[:6], 404)
 
+	for _, at := range []string{"main", "refs/heads/main"} { // where links lead anyway
+		if to := links(s.want(t, a, "/repositories/1/files?at="+url.QueryEscape(at), 200)); to["README.md"] != "/repositories/1/files/README.md" {
+			t.Errorf("at %s, README.md is at %q", at, to["README.md"])
+		}
+	}
+
 	// A branch can also be called like something else in full.
 	s.forge.set(func() {
 		c := s.forge.content[1]
