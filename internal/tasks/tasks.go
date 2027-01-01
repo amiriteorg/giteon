@@ -404,7 +404,7 @@ func (s *Service) In(ctx context.Context, repository int64) ([]Task, error) {
 }
 
 // For returns the agent that has a key, and its tasks in the repositories where it may work at this moment. Skipped are repositories
-// with tasks about which the forge says too much.
+// with tasks about which the forge says too much, and those after the first hundred, about which Giteon doesn't ask.
 func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []Task, skipped int, err error) {
 	a, places, err := s.agents.Who(ctx, key)
 	if err != nil {
@@ -414,17 +414,20 @@ func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []T
 	for _, x := range places {
 		here = append(here, x.Repository)
 	}
-	const its = "expires_at > now() AND repository_id = ANY($1) AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND agent_id = $2 AND NOT off)"
-	rows, err := s.db.Query(ctx, "SELECT repository_id FROM tasks t WHERE "+its+" GROUP BY repository_id ORDER BY max(given_at) DESC LIMIT $3", here, a.ID, mostTasks)
+	const its = "expires_at > now() AND repository_id = ANY($1) AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND agent_id = $2 AND NOT off) " +
+		"AND EXISTS (SELECT FROM agent_access WHERE agent_id = $2 AND repository_id = t.repository_id AND expires_at > now())" // it can end while the forge is asked
+	rows, err := s.db.Query(ctx, "SELECT repository_id FROM tasks t WHERE "+its+" GROUP BY repository_id ORDER BY max(given_at) DESC", here, a.ID)
 	if err != nil {
 		return a, nil, 0, err
 	} else if here, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
 		return a, nil, 0, err
-	} else if here, skipped, err = s.usable(ctx, a, here); err != nil {
+	}
+	others := max(0, len(here)-mostTasks)
+	if here, skipped, err = s.usable(ctx, a, here[:len(here)-others]); err != nil {
 		return a, nil, 0, err
 	}
 	list, err = s.list(ctx, its, here, a.ID)
-	return a, list, skipped, err
+	return a, list, skipped + others, err
 }
 
 // usable asks the forge in which of these repositories an agent's owner may write. Skipped are those about which it says too much.

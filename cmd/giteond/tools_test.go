@@ -288,39 +288,43 @@ func TestToolsRefuse(t *testing.T) {
 	}
 }
 
+// listed says how many tasks of each repository fixer gets, and how many repositories Giteon has skipped.
+func (w *taskWork) listed(t *testing.T) string {
+	t.Helper()
+	text, wrong := w.used(t, "/mcp", w.keys["fixer"], "list_tasks", "{}")
+	if wrong {
+		return text
+	}
+	var got struct {
+		Tasks   []struct{ Repository string }
+		Skipped int
+	}
+	if err := json.Unmarshal([]byte(text), &got); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]int{}
+	for _, one := range got.Tasks {
+		seen[one.Repository]++
+	}
+	return fmt.Sprint(seen, " ", got.Skipped)
+}
+
+// more gives fixer tasks in another repository, after those that it has.
+func (w *taskWork) more(t *testing.T, repository, tasks int) {
+	t.Helper()
+	w.forge.set(func() { w.forge.members[int64(repository)] = []int64{alice, bob} })
+	w.exec(t, "INSERT INTO agent_access (agent_id, repository_id, allowed_by, expires_at) VALUES ($1, $2, 1, now() + interval '1 hour')", w.ids["fixer"], repository)
+	w.exec(t, `WITH t AS (INSERT INTO tasks (repository_id, issue, text_hash, target, base, given_by, expires_at)
+		SELECT $2, n, '', 'main', '', 1, now() + interval '1 hour' FROM generate_series(1, $3::int) n RETURNING id)
+		INSERT INTO task_agents (task_id, repository_id, agent_id) SELECT id, $2, $1 FROM t`, w.ids["fixer"], repository, tasks)
+}
+
 // Repositories that an agent has lost, or that the forge can't describe, don't hide its tasks in others.
 func TestListOfManyRepositories(t *testing.T) {
 	w := newWork(t)
 	w.give(t, "fixer")
-	key := w.keys["fixer"]
-	list := func() string {
-		t.Helper()
-		text, wrong := w.used(t, "/mcp", key, "list_tasks", "{}")
-		if wrong {
-			return text
-		}
-		var got struct {
-			Tasks   []struct{ Repository string }
-			Skipped int
-		}
-		if err := json.Unmarshal([]byte(text), &got); err != nil {
-			t.Fatal(err)
-		}
-		seen := map[string]int{}
-		for _, one := range got.Tasks {
-			seen[one.Repository]++
-		}
-		return fmt.Sprint(seen, " ", got.Skipped)
-	}
-	// more gives it tasks in another repository, after the one that it has.
-	more := func(repository, tasks int) {
-		t.Helper()
-		w.forge.set(func() { w.forge.members[int64(repository)] = []int64{alice, bob} })
-		w.exec(t, "INSERT INTO agent_access (agent_id, repository_id, allowed_by, expires_at) VALUES ($1, $2, 1, now() + interval '1 hour')", w.ids["fixer"], repository)
-		w.exec(t, `WITH t AS (INSERT INTO tasks (repository_id, issue, text_hash, target, base, given_by, expires_at)
-			SELECT $2, n, '', 'main', '', 1, now() + interval '1 hour' FROM generate_series(1, $3::int) n RETURNING id)
-			INSERT INTO task_agents (task_id, repository_id, agent_id) SELECT id, $2, $1 FROM t`, w.ids["fixer"], repository, tasks)
-	}
+	list := func() string { t.Helper(); return w.listed(t) }
+	more := func(repository, tasks int) { t.Helper(); w.more(t, repository, tasks) }
 	more(20, 120)
 	if got := list(); got != "map[20:100] 0" {
 		t.Errorf("the last 100: %s", got)
@@ -372,6 +376,84 @@ func TestListOfManyRepositories(t *testing.T) {
 	count(true)
 	if got := list(); !strings.HasPrefix(got, "unavailable: ") || asked.Load() > 20 {
 		t.Errorf("the forge fails, and hears %d questions all the same: %s", asked.Load(), got)
+	}
+}
+
+// Giteon asks the forge about 100 repositories at most, and the agent hears that there are others.
+func TestListOfTooManyRepositories(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	lose := func(from, to int) {
+		for id := from; id < to; id++ {
+			w.more(t, id, 1)
+			w.forge.set(func() { w.forge.members[int64(id)] = []int64{bob, alice} })
+		}
+	}
+	lose(30, 129)
+	if got := w.listed(t); got != "map[1:1] 0" {
+		t.Errorf("it has lost 99: %s", got)
+	}
+	lose(129, 130)
+	if got := w.listed(t); got != "map[] 1" {
+		t.Errorf("it has lost the latest 100: %s", got)
+	}
+}
+
+// An agent's access to a repository ends when Giteon already asks the forge.
+func TestListWhileAccessEnds(t *testing.T) {
+	for end, want := range map[string]string{
+		"": "map[1:1 20:1] 0",
+		"DELETE FROM agent_access WHERE repository_id = 1":                   "map[20:1] 0",
+		"UPDATE agent_access SET expires_at = now() WHERE repository_id = 1": "map[20:1] 0",
+	} {
+		w := newWork(t)
+		w.give(t, "fixer")
+		w.more(t, 20, 1)
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if end != "" && call == "GET /api/v1/repositories/20" {
+					w.exec(t, end)
+				}
+				return false
+			}
+		})
+		if got := w.listed(t); got != want {
+			t.Errorf("after %q the list is %s", end, got)
+		}
+	}
+}
+
+// Giteon doesn't wait longer than 20 seconds for a list, however slow the forge is.
+func TestListOfASlowForge(t *testing.T) {
+	t.Parallel()
+	w := newWork(t)
+	w.give(t, "fixer")
+	for id := 30; id < 56; id++ { // with the first one 27, and Giteon asks about 8 at once
+		w.more(t, id, 1)
+	}
+	if got := w.listed(t); !strings.Contains(got, " 55:1] 0") {
+		t.Errorf("control: %s", got)
+	}
+	enough := make(chan struct{})
+	w.forge.set(func() {
+		w.forge.refuse = func(call string) bool {
+			if strings.HasPrefix(call, "GET /api/v1/repositories/") {
+				select {
+				case <-time.After(6 * time.Second): // Giteon waits for each answer, but four times that is too long
+				case <-enough:
+				}
+			}
+			return false
+		}
+	})
+	began := time.Now()
+	got := w.listed(t)
+	took := time.Since(began)
+	if close(enough); !strings.HasPrefix(got, "unavailable: ") || took > 23*time.Second {
+		t.Errorf("after %s: %s", took, got)
+	}
+	if log := w.log.String(); !strings.Contains(log, "it takes too long for all repositories") {
+		t.Errorf("it failed for another reason: %s", log)
 	}
 }
 
@@ -500,6 +582,14 @@ func TestToolsShowThatAnAgentWorks(t *testing.T) {
 	w.used(t, "/mcp", w.keys["fixer"], "read_task", `{"task": "`+id+`"}`)
 	if n := worked(); n != 1 {
 		t.Errorf("after an hour, %d agents have worked, and not one", n)
+	}
+	// If Giteon can't write that down, the agent can work all the same.
+	w.exec(t, "UPDATE agents SET used_at = NULL")
+	if _, err := w.pool.Exec(t.Context(), "ALTER TABLE agents ADD CONSTRAINT broken CHECK (used_at IS NULL)"); err != nil {
+		t.Fatal(err)
+	}
+	if text, wrong := w.used(t, "/mcp", w.keys["fixer"], "read_task", `{"task": "`+id+`"}`); wrong || worked() != 0 {
+		t.Errorf("it can't be written down: %s", text)
 	}
 }
 
