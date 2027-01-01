@@ -338,16 +338,25 @@ func TestListOfManyRepositories(t *testing.T) {
 	if got := list(); got != "map[1:1 21:1] 0" {
 		t.Errorf("control: %s", got)
 	}
-	for id := 30; id < 70; id++ {
+	w.exec(t, "UPDATE task_agents SET off = true WHERE repository_id = 21")
+	if got := list(); got != "map[1:1] 0" {
+		t.Errorf("taken off in one: %s", got)
+	}
+	for id := 30; id < 140; id++ {
 		more(id, 1)
 	}
-	var asked atomic.Int32
+	var asked, now, most atomic.Int32
 	count := func(fails bool) {
 		asked.Store(0)
 		w.forge.set(func() {
 			w.forge.refuse = func(call string) bool {
 				if strings.HasPrefix(call, "GET /api/v1/repositories/") {
 					asked.Add(1)
+					if n := now.Add(1); n > most.Load() {
+						most.Store(n)
+					}
+					time.Sleep(20 * time.Millisecond)
+					now.Add(-1)
 					return fails
 				}
 				return false
@@ -355,8 +364,10 @@ func TestListOfManyRepositories(t *testing.T) {
 		})
 	}
 	count(false)
-	if got := list(); !strings.Contains(got, "69:1") || asked.Load() != 43 {
+	if got := list(); !strings.Contains(got, " 139:1") || strings.Contains(got, " 39:1") || asked.Load() != 100 {
 		t.Errorf("control, %d questions: %s", asked.Load(), got)
+	} else if most.Load() < 2 || most.Load() > 8 {
+		t.Errorf("%d questions at once", most.Load())
 	}
 	count(true)
 	if got := list(); !strings.HasPrefix(got, "unavailable: ") || asked.Load() > 20 {
