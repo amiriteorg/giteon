@@ -218,7 +218,7 @@ func (g *gateway) refs(w http.ResponseWriter, r *http.Request) {
 			q.Header.Set("Git-Protocol", r.Header.Get("Git-Protocol"))
 		}
 		in := g.input(w, r, l, 0)
-		_ = in.control.SetReadDeadline(time.Time{}) // nothing more comes, and the answer may take a while
+		defer in.done()
 		g.forward(w, r, l, q, in)
 	}
 }
@@ -227,6 +227,7 @@ func (g *gateway) fetch(w http.ResponseWriter, r *http.Request) {
 	if l, end, ok := g.start(w, r); ok {
 		defer end()
 		in := g.input(w, r, l, g.limits.Wanted)
+		defer in.done()
 		g.forward(w, r, l, forge.GitRequest{Method: http.MethodPost, Path: "git-upload-pack", Header: r.Header, Body: in}, in)
 	}
 }
@@ -242,6 +243,7 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in := g.input(w, r, l, g.limits.Pushed)
+	defer in.done()
 	body := bufio.NewReader(in)
 	var p push
 	err := g.watched(r.Context(), l, in, func(context.Context) (err error) {
@@ -316,10 +318,10 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease
 			}
 		}
 	})
-	if answered {
+	if answered && !in.cut {
 		return
 	}
-	if err != nil && answering {
+	if answering && (err != nil || in.cut) { // the header is out, so it can't say any more that the connection closes
 		g.log.WarnContext(r.Context(), "git answer ended early", "id", w.Header().Get(api.RequestID), "error", err)
 		panic(http.ErrAbortHandler) // so that the client notices too
 	} else if err != nil {
@@ -346,6 +348,9 @@ func (g *gateway) watched(ctx context.Context, l agents.Lease, in *input, do fun
 	close(finished)
 	stop(nil) // a question to the forge that is still open
 	<-watching
+	if in.cut { // all can have come in the same moment
+		in.header.Set("Connection", "close")
+	}
 	if err == nil && ended == nil { // otherwise nothing more can be read, also if this part got all it needed
 		return nil
 	}
@@ -394,33 +399,50 @@ func (g *gateway) watch(ctx context.Context, l agents.Lease, finished <-chan str
 }
 
 // input is what a client sends. It may take as long as something comes, but not longer than the lease.
+//
+// As soon as all of it has come, net/http waits for the end of the connection. If the deadline for reading passes then, it cancels every
+// later request on the same connection as well, and a proxy uses one for many people. So nothing may touch the deadline any more.
 type input struct {
 	id      string // of the request
+	header  http.Header
 	control *http.ResponseController
 	idle    time.Duration
 	until   time.Time
 	body    io.Reader
-	ended   atomic.Bool
 	failed  atomic.Pointer[error] // why not everything has come
+
+	mu         sync.Mutex
+	all        bool // has come
+	ended, cut bool // cut means that something could still have come
 }
 
 func (g *gateway) input(w http.ResponseWriter, r *http.Request, l agents.Lease, most int64) *input {
-	return &input{id: w.Header().Get(api.RequestID), control: http.NewResponseController(w), idle: g.limits.Idle, until: l.Until, body: http.MaxBytesReader(w, r.Body, most)}
+	return &input{id: w.Header().Get(api.RequestID), header: w.Header(), control: http.NewResponseController(w), idle: g.limits.Idle, until: l.Until, body: http.MaxBytesReader(w, r.Body, most),
+		all: r.ContentLength == 0} // then net/http waits for the next request from the beginning
 }
 
 func (i *input) Read(b []byte) (int, error) {
+	i.mu.Lock()
+	if all, ended := i.all, i.ended; all || ended {
+		i.mu.Unlock()
+		if all {
+			return 0, io.EOF
+		}
+		return 0, io.ErrUnexpectedEOF
+	}
 	limit := time.Now().Add(i.idle)
 	if limit.After(i.until) {
 		limit = i.until
 	}
 	_ = i.control.SetReadDeadline(limit)
-	if i.ended.Load() {
-		_ = i.control.SetReadDeadline(time.Now())
-		return 0, io.ErrUnexpectedEOF
-	}
+	i.mu.Unlock()
 	n, err := i.body.Read(b)
-	if errors.Is(err, io.EOF) { // the answer may take longer than the last part of the request
-		_ = i.control.SetReadDeadline(time.Time{})
+	if errors.Is(err, io.EOF) {
+		i.mu.Lock()
+		if i.all = true; !i.ended { // the answer may take longer than the last part of the request
+			_ = i.control.SetReadDeadline(time.Time{})
+		}
+		i.mu.Unlock()
 	} else if err != nil {
 		i.failed.Store(&err)
 	}
@@ -429,6 +451,17 @@ func (i *input) Read(b []byte) (int, error) {
 
 // end stops a Read that waits, and all later ones.
 func (i *input) end() {
-	i.ended.Store(true)
-	_ = i.control.SetReadDeadline(time.Now())
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	if i.ended = true; !i.all {
+		i.cut = true
+		_ = i.control.SetReadDeadline(time.Now())
+	}
+}
+
+// done is for when the request is over. Whoever passes it on to the forge can still try to read, and the connection is for others then.
+func (i *input) done() {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	i.ended = true
 }
