@@ -354,8 +354,14 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 	if into == nil {
 		return res.Header, nil
 	}
-	if text, plain := into.(*strings.Builder); plain {
-		if _, err := io.Copy(text, io.LimitReader(res.Body, limit.kept)); err != nil {
+	if whole, it := into.(*bytes.Buffer); it && res.ContentLength > 0 {
+		if res.ContentLength >= limit.kept {
+			return nil, ErrTooLarge
+		}
+		whole.Grow(int(res.ContentLength) + bytes.MinRead) // without that, it would take twice as much
+	}
+	if as, it := into.(io.Writer); it { // as the forge sends it
+		if _, err := io.Copy(as, io.LimitReader(res.Body, limit.kept)); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
 		}
 		return res.Header, nil

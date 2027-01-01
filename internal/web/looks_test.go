@@ -16,7 +16,7 @@ import (
 
 // A place can come at the same moment as the end of the waiting.
 func TestNoLookIsLost(t *testing.T) {
-	l := newLooks()
+	l := newLooks(pagesAtOnce, pagesOne)
 	over, cancel := context.WithCancel(t.Context())
 	cancel()
 	for range 200 {
@@ -31,7 +31,7 @@ func TestNoLookIsLost(t *testing.T) {
 
 func TestLooksGoInOrder(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		l := newLooks()
+		l := newLooks(pagesAtOnce, pagesOne)
 		var ends []func()
 		for person := range int64(pagesAtOnce) {
 			end, ok := l.begin(t.Context(), 100+person)
