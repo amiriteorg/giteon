@@ -35,6 +35,7 @@ func (a *api) with(may func(forge.Repository) bool, next func(ctx context.Contex
 }
 
 func reads(r forge.Repository) bool         { return r.Permissions.Pull }
+func writes(r forge.Repository) bool        { return r.Permissions.Push }
 func administrates(r forge.Repository) bool { return r.Permissions.Admin }
 
 type following struct {

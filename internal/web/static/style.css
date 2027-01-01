@@ -170,7 +170,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .merge form { padding: 1rem 1.2rem; border: 1px solid var(--line); background: var(--page); }
 .merge .button { white-space: normal; }
 .to-do { border-block-start: 1px solid var(--line); }
-.to-do .legend, .beside .legend { padding-block-start: 1.6rem; }
+.to-do .legend, .beside .legend, .past .legend { padding-block-start: 1.6rem; }
 .to-do .rows:last-child { border-block-end: 0; }
 .beside details { margin: 0; border-block-start: 1px solid var(--line); }
 .beside summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1.6rem; inline-size: auto; padding: .85rem var(--side); color: var(--ink); }
@@ -210,6 +210,10 @@ del { background: light-dark(#ffe6e3, #2b1518); }
 .give label { display: flex; align-items: center; gap: .7rem; padding-block: .4rem; color: var(--ink); cursor: pointer; }
 .give label span { color: var(--quiet); }
 .give .button { margin-block-start: 1rem; }
+.past { border-block-start: 1px solid var(--line); }
+.past li { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .1rem 1.5rem; padding: .7rem var(--side); border-block-start: 1px solid var(--line); }
+.past time { color: var(--quiet); font-variant-numeric: tabular-nums; }
+.past .open { color: var(--bad); }
 input[type="checkbox"] { flex: none; display: grid; place-items: center; inline-size: 1.25rem; block-size: 1.25rem; min-block-size: 0; padding: 0; cursor: pointer; }
 input[type="checkbox"]::before { content: ""; inline-size: .7rem; block-size: .7rem; scale: 0; background: var(--page); clip-path: polygon(14% 44%, 0 62%, 40% 98%, 100% 18%, 82% 4%, 38% 64%); }
 input[type="checkbox"]:checked { border-color: var(--ink); background: var(--ink); }
@@ -403,6 +407,7 @@ tbody th { font-weight: 700; }
   .find { order: 1; }
   .work .behind { display: block; margin: 0; }
   .who-does { inline-size: 100%; margin: 0; }
+  .past li { grid-template-columns: minmax(0, 1fr); }
   .meets, .same { inline-size: auto; text-align: start; }
   header { flex-wrap: wrap; gap: .5rem 1rem; padding-block-end: .5rem; }
   header nav { order: 1; inline-size: 100%; gap: 1.4rem; }

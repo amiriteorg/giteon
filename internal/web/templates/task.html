@@ -159,4 +159,20 @@
       {{- end}}
     </div>
   </div>
+  {{- if .Past}}
+  <section class="past" aria-labelledby="past">
+    <div class="legend">
+      <h2 id="past">What happened</h2>
+      {{- if or .Older .Permissions.Push}}
+      <p>{{if .Older}}Only the newest are here. {{end}}{{if .Permissions.Push}}<a href="/api/v1/repos/{{.ID}}/record" download="record.jsonl">Keep a copy</a> of everything in this repository, and you can tell later whether somebody has changed it.{{end}}</p>
+      {{- end}}
+    </div>
+    <ol>
+      {{- range .Past}}
+      <li><time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.UTC.Format "2 January, 15:04"}} UTC</time>
+        <p{{if .Open}} class="open"{{end}}>{{.Who}} {{.Does}}{{with .Commit}} <code>{{.}}</code>{{end}}{{.Then}}{{with .Branch}} <code>{{.}}</code>{{end}}{{with .Rest}}{{.}}{{end}}</p></li>
+      {{- end}}
+    </ol>
+  </section>
+  {{- end}}
 {{end}}

@@ -34,7 +34,7 @@ func TestMigrate(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := tables(t, pool); got != "agent_access agents changes followed grants leases migrations pull_requests refs sessions task_agents tasks" {
+	if got := tables(t, pool); got != "agent_access agents changes followed grants leases migrations pull_requests records refs sessions task_agents tasks" {
 		t.Errorf("tables = %q", got)
 	}
 }

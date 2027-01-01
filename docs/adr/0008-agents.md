@@ -70,7 +70,7 @@ at once.
   forge or the database doesn't answer in between, it goes on until then.
 - A push may have 1 GiB, and change about 500 branches. All agents of a person can have 20 transfers at the same time,
   and 200 more wait in line ([ADR 0010](0010-speed.md)).
-- Giteon's log knows which agent has pushed what. That belongs on the page too, with GIT-043.
+- The forge names an agent's owner as the one who has pushed. Which agent it was is in Giteon's record ([ADR 0013](0013-record.md)).
 - An administrator of a repository can find out the names of agents whose owners may write there, by trying out numbers.
 - A person can use up 200 names, with those of removed agents.
 - An agent can put workflow files into its branches. Nothing runs them today. When builds come, they have to treat these

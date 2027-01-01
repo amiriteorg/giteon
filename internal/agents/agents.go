@@ -9,6 +9,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"io"
 	"regexp"
 	"slices"
 	"strings"
@@ -19,6 +20,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/record"
 	"github.com/amiriteorg/giteon/internal/seal"
 )
 
@@ -160,25 +162,68 @@ func (s *Service) Named(ctx context.Context, name string) (a Agent, err error) {
 // NewKey replaces an agent's key. The old one and all leases end at once.
 func (s *Service) NewKey(ctx context.Context, owner, agent int64) (key string, err error) {
 	key = secret(keyPrefix)
-	return key, s.end(ctx, owner, agent, s.hash(key), "DELETE FROM leases WHERE agent_id = $1")
+	return key, s.end(ctx, owner, agent, s.hash(key), record.NewKey, `WITH ended AS (DELETE FROM leases WHERE agent_id = $1)
+		SELECT repository_id FROM agent_access WHERE agent_id = $1 AND expires_at > now() ORDER BY repository_id`)
 }
 
 // Remove ends everything that the agent may do. Its branches stay, and so does its name.
 func (s *Service) Remove(ctx context.Context, owner, agent int64) error {
-	return s.end(ctx, owner, agent, nil, "DELETE FROM agent_access WHERE agent_id = $1") // and the leases with it
+	// The leases go with the access. If somebody ends one of these in the same moment, only one of both has done it.
+	return s.end(ctx, owner, agent, nil, record.Disallowed, `WITH ended AS (DELETE FROM agent_access WHERE agent_id = $1 RETURNING repository_id, expires_at)
+		SELECT repository_id FROM ended WHERE expires_at > now() ORDER BY repository_id`)
 }
 
-func (s *Service) end(ctx context.Context, owner, agent int64, hash []byte, and string) error {
+// end takes an agent's key away, or replaces it. And ends more, and returns in which repositories the agent could work.
+func (s *Service) end(ctx context.Context, owner, agent int64, hash []byte, what, and string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, "UPDATE agents SET key_hash = $3 WHERE id = $1 AND owner_id = $2 AND key_hash IS NOT NULL", agent, owner, hash)
-		if err == nil && tag.RowsAffected() == 0 {
-			err = ErrNoAgent
+		var name string
+		err := tx.QueryRow(ctx, "UPDATE agents SET key_hash = $3 WHERE id = $1 AND owner_id = $2 AND key_hash IS NOT NULL RETURNING name", agent, owner, hash).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoAgent
+		} else if err != nil {
+			return err
 		}
-		if err == nil {
-			_, err = tx.Exec(ctx, and, agent)
+		rows, err := tx.Query(ctx, and, agent)
+		if err != nil {
+			return err
 		}
+		places, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		for _, repository := range places { // always in this order, so that two of these don't wait for each other
+			if err := record.Add(ctx, tx, repository, record.Entry{What: what, Person: owner, Agent: name}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// Push writes down that an agent is about to push. It returns a number for Pushed.
+func (s *Service) Push(ctx context.Context, l Lease, refs []record.Ref) (began int64, err error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		began, err = record.Begin(ctx, tx, l.Repository.ID, record.Entry{What: record.Pushing, Agent: l.Agent.Name, Refs: refs})
 		return err
 	})
+	return began, err
+}
+
+// Pushed writes down what the forge has done with a push.
+func (s *Service) Pushed(ctx context.Context, l Lease, began int64, refs []record.Ref) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		return record.Add(ctx, tx, l.Repository.ID, record.Entry{What: record.Pushed, Agent: l.Agent.Name, Refs: refs, Ends: []int64{began}})
+	})
+}
+
+// Tip returns the last commit of a branch, or forge.ErrNotFound.
+func (s *Service) Tip(ctx context.Context, l Lease, branch string) (commit string, err error) {
+	err = s.As(ctx, l.Agent, func(ctx context.Context, access string) error {
+		tip, err := s.forge.Tip(ctx, access, l.Repository, branch)
+		commit = tip.Commit.ID
+		return err
+	})
+	return commit, err
 }
 
 // Allow lets an agent work in a repository until a time. The person has to administrate the repository.
@@ -196,25 +241,36 @@ func (s *Service) Allow(ctx context.Context, by int64, r forge.Repository, agent
 	if _, err := s.Open(ctx, a, r.ID); err != nil {
 		return Access{}, err
 	}
-	// The agent can have been removed in the meantime.
-	tag, err := s.db.Exec(ctx, `INSERT INTO agent_access (agent_id, repository_id, allowed_by, expires_at)
-		SELECT id, $2, $3, $4 FROM agents WHERE id = $1 AND key_hash IS NOT NULL FOR SHARE
-		ON CONFLICT (agent_id, repository_id) DO UPDATE SET allowed_by = excluded.allowed_by, allowed_at = now(), expires_at = excluded.expires_at`,
-		agent, r.ID, by, until)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = ErrNoAgent
-	}
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// The agent can have been removed in the meantime.
+		tag, err := tx.Exec(ctx, `INSERT INTO agent_access (agent_id, repository_id, allowed_by, expires_at)
+			SELECT id, $2, $3, $4 FROM agents WHERE id = $1 AND key_hash IS NOT NULL FOR SHARE
+			ON CONFLICT (agent_id, repository_id) DO UPDATE SET allowed_by = excluded.allowed_by, allowed_at = now(), expires_at = excluded.expires_at`,
+			agent, r.ID, by, until)
+		if err != nil {
+			return err
+		} else if tag.RowsAffected() == 0 {
+			return ErrNoAgent
+		}
+		return record.Add(ctx, tx, r.ID, record.Entry{What: record.Allowed, Person: by, Agent: a.Name, Until: until})
+	})
 	return Access{a, r.ID, until}, err
 }
 
 // Disallow ends an access and its leases. The person has to administrate the repository or own the agent.
 func (s *Service) Disallow(ctx context.Context, person int64, r forge.Repository, agent int64) error {
-	tag, err := s.db.Exec(ctx, `DELETE FROM agent_access WHERE agent_id = $1 AND repository_id = $2
-		AND ($3 OR agent_id IN (SELECT id FROM agents WHERE owner_id = $4))`, agent, r.ID, r.Permissions.Admin, person)
-	if err == nil && tag.RowsAffected() == 0 {
-		err = ErrNoAgent
-	}
-	return err
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var name string
+		var open bool
+		err := tx.QueryRow(ctx, `DELETE FROM agent_access x USING agents a WHERE x.agent_id = $1 AND x.repository_id = $2 AND a.id = x.agent_id
+			AND ($3 OR a.owner_id = $4) RETURNING a.name, x.expires_at > now()`, agent, r.ID, r.Permissions.Admin, person).Scan(&name, &open)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNoAgent
+		} else if err != nil || !open { // it was over already
+			return err
+		}
+		return record.Add(ctx, tx, r.ID, record.Entry{What: record.Disallowed, Person: person, Agent: name})
+	})
 }
 
 const accesses = `SELECT a.id, a.name, a.owner_id, a.created_at, a.used_at, x.repository_id, x.expires_at
@@ -365,6 +421,11 @@ func (s *Service) As(ctx context.Context, a Agent, ask func(ctx context.Context,
 		return ErrOwnerAway
 	}
 	return err
+}
+
+// Record writes a copy of what has happened in a repository, after the entry with a number.
+func (s *Service) Record(ctx context.Context, w io.Writer, repository, after int64) error {
+	return record.Copy(ctx, w, s.db, repository, after)
 }
 
 // Forward passes a Git request on to Forgejo, as the agent's owner. So whatever Forgejo itself does with a push, such as

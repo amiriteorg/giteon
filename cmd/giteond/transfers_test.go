@@ -134,6 +134,11 @@ type outcome struct {
 // send posts what body gives, however long that takes.
 func send(t *testing.T, method, address, token string, length int64, body io.Reader) outcome {
 	t.Helper()
+	return sendOver(t, &http.Transport{DisableKeepAlives: true}, method, address, token, length, body)
+}
+
+func sendOver(t *testing.T, connections *http.Transport, method, address, token string, length int64, body io.Reader) outcome {
+	t.Helper()
 	req, err := http.NewRequestWithContext(t.Context(), method, address, body)
 	if err != nil {
 		t.Fatal(err)
@@ -142,7 +147,7 @@ func send(t *testing.T, method, address, token string, length int64, body io.Rea
 	req.Header.Set("Content-Type", "application/x-"+path.Base(req.URL.Path)+"-request")
 	req.Header.Set("Authorization", "Bearer "+token)
 	began := time.Now()
-	res, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+	res, err := connections.RoundTrip(req)
 	if err != nil {
 		return outcome{err: err, took: time.Since(began)}
 	}

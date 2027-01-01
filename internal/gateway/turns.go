@@ -7,6 +7,7 @@ import (
 	"io"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -93,13 +94,19 @@ func (t *turns) give() {
 // the forge can't begin with what Git sends, and somebody with a slow line keeps nobody waiting. Nor does a large push that
 // takes the forge minutes: after the longest time for a turn, the next one begins as well. A client that isn't Git can add
 // a byte that means nothing, and gets past its turn. That gives it no access, and no more transfers than it may have.
+//
+// If the client stops before, or its access ends, the forge gets an end without that byte. Git does nothing then, or has done it already because
+// of a byte that means nothing, and in both cases it says so.
 type held struct {
 	from   *bufio.Reader
 	turns  *turns
 	person int64
+	access context.Context // ends with that of the agent
 	ctx    context.Context
 	cancel context.CancelFunc
-	all    bool // has come, and it is or was this push's turn
+	all    bool         // has come, and it is or was this push's turn
+	cut    atomic.Bool  // the client has stopped before that, or had to
+	passed atomic.Int64 // bytes
 
 	mu           sync.Mutex
 	taken, ended bool
@@ -107,23 +114,39 @@ type held struct {
 }
 
 func (t *turns) hold(ctx context.Context, person int64, from io.Reader) *held {
-	ctx, cancel := context.WithCancel(ctx)
-	return &held{from: bufio.NewReader(from), turns: t, person: person, ctx: ctx, cancel: cancel}
+	waits, cancel := context.WithCancel(ctx)
+	return &held{from: bufio.NewReader(from), turns: t, person: person, access: ctx, ctx: waits, cancel: cancel}
 }
 
-func (h *held) Read(b []byte) (int, error) {
-	if !h.all {
-		if some, err := h.from.Peek(2); len(some) == 2 {
+func (h *held) Read(b []byte) (n int, err error) {
+	defer func() { h.passed.Add(int64(n)) }()
+	if h.cut.Load() {
+		return 0, io.EOF
+	} else if !h.all {
+		some, err := h.from.Peek(2)
+		if len(some) == 2 {
 			return h.from.Read(b[:min(len(b), h.from.Buffered()-1)])
-		} else if !errors.Is(err, io.EOF) {
-			return 0, err
 		}
-		if err := h.turn(); err != nil {
-			return 0, err
+		if errors.Is(err, io.EOF) {
+			err = h.turn()
+		}
+		if err != nil {
+			return 0, h.stop(err)
 		}
 		h.all = true
 	}
 	return h.from.Read(b)
+}
+
+// stop returns what the forge gets instead of the last byte.
+func (h *held) stop(err error) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.ended {
+		return err
+	}
+	h.cut.Store(true)
+	return io.EOF
 }
 
 func (h *held) turn() error {
@@ -135,6 +158,10 @@ func (h *held) turn() error {
 	if h.ended { // net/http may still read when the answer is there
 		h.turns.give()
 		return io.ErrUnexpectedEOF
+	}
+	if h.access.Err() != nil { // in the same moment
+		h.turns.give()
+		return context.Cause(h.access)
 	}
 	h.taken, h.late = true, time.AfterFunc(h.turns.longest, h.next)
 	return nil
@@ -150,6 +177,9 @@ func (h *held) next() {
 		h.turns.give()
 	}
 }
+
+// leave is for when the client has gone. If the push still waits, it stops. Afterwards, this changes nothing.
+func (h *held) leave() { h.cancel() }
 
 // end is for when the answer is there. Nothing can be read afterwards.
 func (h *held) end() {
