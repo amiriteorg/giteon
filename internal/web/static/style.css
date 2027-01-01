@@ -311,6 +311,26 @@ del { background: light-dark(#ffe6e3, #2b1518); }
 .past li { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .1rem 1.5rem; padding: .7rem var(--side); border-block-start: 1px solid var(--line); }
 .past time { color: var(--quiet); font-variant-numeric: tabular-nums; }
 .past .open { color: var(--bad); }
+
+/* A pull request: what it is for, what people say, and what it changes */
+.talk { padding-block: 1.5rem 2.2rem; }
+.talk + .talk { border-block-start: 1px solid var(--line); }
+.talk > h2:not(.hidden) { padding-inline: var(--side) var(--gap); }
+.talk > ol > li { padding-block: 1.3rem; }
+.talk > ol > li + li { border-block-start: 1px solid var(--line); }
+.talk > ol > li:last-child { padding-block-end: 0; }
+.talk .says { padding-inline: var(--side) var(--gap); color: var(--quiet); }
+.talk .says b { color: var(--ink); }
+.talk .prose, .talk .text { padding: .5rem var(--gap) 0 var(--side); border: 0; }
+.talk .prose h2 { font-size: 1.7rem; }
+.talk .text { margin-block-start: 0; }
+.talk .note { padding-block: .6rem 0; }
+.talk .problem { margin-block: .8rem .2rem; }
+.own-commits { border-block-start: 1px solid var(--line); }
+.own-commits .legend { padding-block-start: 1.6rem; }
+.decide { padding: 1.6rem var(--side) 2.4rem; border-block-start: 1px solid var(--line); }
+.decide > :is(p, form) { max-inline-size: 48rem; margin-block-start: .8rem; }
+.decide .button { margin-block-start: .9rem; }
 input[type="checkbox"] { flex: none; display: grid; place-items: center; inline-size: 1.25rem; block-size: 1.25rem; min-block-size: 0; padding: 0; cursor: pointer; }
 input[type="checkbox"]::before { content: ""; inline-size: .7rem; block-size: .7rem; scale: 0; background: var(--page); clip-path: polygon(14% 44%, 0 62%, 40% 98%, 100% 18%, 82% 4%, 38% 64%); }
 input[type="checkbox"]:checked { border-color: var(--ink); background: var(--ink); }
@@ -464,7 +484,7 @@ details p { flex: 1 1 18rem; }
 .run .copy pre { inline-size: 100%; padding: 0; border: 0; }
 
 @media (max-width: 62rem) {
-  .sides { grid-template-columns: 1fr; }
+  .sides { grid-template-columns: minmax(0, 1fr); }
   .agent, .side > * { padding-inline: var(--side); }
   .side { border-inline-start: 0; border-block-start: 1px solid var(--line); }
   .rows li { grid-template-columns: minmax(0, 1fr) auto; }

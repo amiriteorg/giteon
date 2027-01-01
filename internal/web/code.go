@@ -131,6 +131,7 @@ func (c *codeChange) Counted() bool { return !c.Cut && !c.Unread && !c.NotAll &&
 
 type changedFile struct {
 	side
+	By      string // what changes it, in words
 	Title   string
 	Address string // where all of it is, if it is still there
 	Open    bool
@@ -681,7 +682,7 @@ func (p *codePage) makePage(f *codeFile, folder, name string) {
 	if p.AsText {
 		return
 	}
-	if made, err := readProse(f.content, whereTo{func(to string) string { return p.leads(folder, to) }, func(to string) string { return p.shows(folder, to) }}); err == nil {
+	if made, err := readProse(f.content, whereTo{link: func(to string) string { return p.leads(folder, to) }, picture: func(to string) string { return p.shows(folder, to) }}); err == nil {
 		f.Prose = &made
 	} else {
 		f.AsText = ""
@@ -855,7 +856,7 @@ func (s *site) readChange(ctx context.Context, access string, p *codePage, id st
 	case err != nil:
 		one.Unread = true // and so is the message
 	default:
-		one.read(diff, cut, func(name string) string { return p.fileAt(name, p.Commit.ID) })
+		one.read(diff, cut, "This commit", func(name string) string { return p.fileAt(name, p.Commit.ID) })
 	}
 	p.At, p.Change = p.Commit.ID, one
 	return nil
@@ -882,7 +883,8 @@ func without(title, message string) string {
 	return strings.TrimSpace(strings.Join(lines, "\n"))
 }
 
-func (c *codeChange) read(diff string, cut bool, address func(name string) string) {
+// read makes files of a diff. By says what changes them, and address where they are then.
+func (c *codeChange) read(diff string, cut bool, by string, address func(name string) string) {
 	n, end, goesOn := 0, 0, cut // the last file does
 	for line := range strings.Lines(diff) {
 		if n++; n > linesOfDiff || cut && !strings.HasSuffix(line, "\n") {
@@ -892,7 +894,13 @@ func (c *codeChange) read(diff string, cut bool, address func(name string) strin
 		end += len(line)
 	}
 	files, whole := compare.Read(diff)
-	c.Cut, c.NotAll = cut, !cut && !whole
+	c.NotAll = !cut && !whole
+	c.show(files, cut, goesOn, by, address)
+}
+
+// show puts files on the page. GoesOn says that there is more of the last one.
+func (c *codeChange) show(files []compare.File, cut, goesOn bool, by string, address func(name string) string) {
+	c.Cut = cut
 	if c.Odd = odd(files); c.Odd {
 		files = nil
 	}
@@ -903,7 +911,7 @@ func (c *codeChange) read(diff string, cut bool, address func(name string) strin
 		for _, part := range f.Parts {
 			n += len(part.Lines)
 		}
-		one := changedFile{side: describe(f), Title: inLine(f.Name), Open: open+n <= linesAtOnce}
+		one := changedFile{side: describe(f), By: by, Title: inLine(f.Name), Open: open+n <= linesAtOnce}
 		if f.Before != "" && f.Before != f.Name {
 			one.Title, one.Name = inLine(f.Before), inLine(f.Name)
 		}

@@ -174,7 +174,9 @@ type Pull struct {
 	State     string    `json:"state"`
 	Draft     bool      `json:"draft"`
 	Merged    bool      `json:"merged"`
+	MergedBy  *User     `json:"merged_by"`
 	UpdatedAt time.Time `json:"updated_at"`
+	ClosedAt  time.Time `json:"closed_at"`  // also if it is merged
 	Fits      bool      `json:"mergeable"`  // the forge has tried it, and nothing in the files is against merging it
 	Begins    string    `json:"merge_base"` // the last commit that it has in common with the branch that it is for
 }

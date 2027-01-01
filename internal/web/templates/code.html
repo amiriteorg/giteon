@@ -8,7 +8,7 @@
       <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
       {{- end}}
       {{- if and .PullRequests .Permissions.Pull}}
-      <a class="button plain" href="{{.HTMLURL}}/pulls">Pull requests</a>
+      <a class="button plain" href="{{.HTMLURL}}/pulls"{{if eq .Here "pull"}} aria-current="true"{{end}}>Pull requests</a>
       {{- end}}
     </nav>
 {{- end}}
@@ -227,23 +227,12 @@
   {{- with .Change}}
   <section class="beside" aria-labelledby="changes">
     <div class="legend">
-      <h2 id="changes">{{if and .Files (or .Cut .Counted)}}{{if and .Cut (eq (len .Files) 1)}}The first file{{else}}{{if .Cut}}The first {{end}}{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}{{end}}{{else}}What it changes{{end}}</h2>
+      {{template "what" .}}
       {{- if and .Files .Counted}}
       <p>{{if gt (len $.Commit.Parents) 1}}Compared with the first one it was made on {{end}}<span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></p>
       {{- end}}
     </div>
-    {{- range .Files}}
-    <details{{if .Open}} open{{end}}>
-      <summary><code>{{.Title}}</code>
-        <span class="who-does">{{if .Cut}}the beginning{{else}}<span><span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></span>{{end}}</span></summary>
-      <div class="columns">
-        <div class="change">
-          <p>{{if .Says}}This commit{{template "does" .}}. {{end}}{{with .Address}}<a href="{{.}}">Open the file</a>{{end}}</p>
-          {{- template "lines" .}}
-        </div>
-      </div>
-    </details>
-    {{- end}}
+    {{- template "changed" .Files}}
     {{- if .Unread}}
     <p class="note">Giteon couldn't read it in time. <a href="{{$.HTMLURL}}/commit/{{$.Commit.ID}}">Look at it in the forge</a></p>
     {{- else if .Odd}}
@@ -258,6 +247,21 @@
   </section>
   {{- end}}
 {{- end}}
+{{define "changed"}}
+    {{- range .}}
+    <details{{if .Open}} open{{end}}>
+      <summary><code>{{.Title}}</code>
+        <span class="who-does">{{if .Cut}}the beginning{{else}}<span><span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></span>{{end}}</span></summary>
+      <div class="columns">
+        <div class="change">
+          <p>{{if .Says}}{{.By}}{{template "does" .}}. {{end}}{{with .Address}}<a href="{{.}}">Open the file</a>{{end}}</p>
+          {{- template "lines" .}}
+        </div>
+      </div>
+    </details>
+    {{- end}}
+{{- end}}
+{{define "what"}}<h2 id="changes">{{if and .Files (or .Cut .Counted)}}{{if and .Cut (eq (len .Files) 1)}}The first file{{else}}{{if .Cut}}The first {{end}}{{len .Files}} file{{if ne (len .Files) 1}}s{{end}}{{end}}{{else}}What it changes{{end}}</h2>{{end}}
 {{define "does"}}
 {{- if eq .Kind "new"}} makes this {{.What}}{{else if eq .Kind "deleted"}} deletes this {{.What}}{{else if .Name}} calls it <code>{{.Name}}</code>{{if .Mode}} and{{end}}{{end}}{{with .Mode}} {{.}}{{end}}
 {{- end}}

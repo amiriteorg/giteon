@@ -31,7 +31,7 @@
     <ul class="rows work">
       {{- range .Proposals}}
       <li>
-        <h3><span class="ring active">{{.Key}}</span>{{if .Title}}<a href="{{.HTMLURL}}">{{.Title}}</a>{{else}}Pull request #{{.Proposal.Pull}}{{end}}</h3>
+        <h3><span class="ring active">{{.Key}}</span><a href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">{{or .Title (printf "Pull request #%d" .Proposal.Pull)}}</a></h3>
         <p class="about">by the agent {{.Agent.Name}}, at <code>{{.Short}}</code></p>
         <p class="facts">{{if not .Unread}}<span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}
           <span class="behind">
@@ -45,7 +45,7 @@
             {{- else if .Moved}}Fits onto {{line .Base.Ref}}, which has changed since
             {{- else}}Fits onto {{line .Base.Ref}}{{end -}}
           </span></p>
-        <p class="when">{{if .HTMLURL}}<a class="button plain" href="{{.HTMLURL}}">{{if .Open}}Review{{else}}See{{end}} #{{.Proposal.Pull}}</a>{{end}}</p>
+        <p class="when"><a class="button plain" href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">{{if .Open}}Review{{else}}See{{end}} #{{.Proposal.Pull}}</a></p>
         {{- if .Mergeable}}
         <details class="merge">
           <summary>Merge {{.Key}}</summary>
@@ -92,9 +92,9 @@
     {{- end}}
     {{- range .Of}}
     {{- if and .Cut .Files}}
-    <p class="note">Only the beginning of {{.Key}} is here. <a href="{{.HTMLURL}}">See all of it</a></p>
+    <p class="note">Only the beginning of {{.Key}} is here. <a href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">See more of it</a></p>
     {{- else if .Cut}}
-    <p class="note">{{.Key}} is too long to show it here. <a href="{{.HTMLURL}}">See it in the forge</a></p>
+    <p class="note">{{.Key}} is too long to show it here. <a href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">See it by itself</a></p>
     {{- else if not .Files}}
     <p class="note">{{.Key}} doesn't change any file.</p>
     {{- end}}{{end}}

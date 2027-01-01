@@ -54,7 +54,7 @@ The page then says why, and people can still merge in the forge.
   page only shows a harmless line. There must be no merge in the work, or the target has to be part of it already.
 - **Nothing gets lost in rebasing.** If the repository merges like that, both have to be true. Git leaves out merges, and commits that the target
   already has. An agent could make such a commit and then undo it.
-- **Everything is there to see.** A change may have 128 KiB and 3000 lines, and no file that Git shows without its contents, as a picture. Such
+- **Everything is there to see.** A change may have 128 KiB and 3000 lines beside others, or 512 KiB and 6000 lines on [its own page](0009-look.md), and no file that Git shows without its contents, as a picture. Such
   a file may be deleted. Giteon has to understand each line of the change, and it must have as many files as the forge has counted, and as many lines more or
   less. It can't compare the added and the removed lines one by one: the forge counts them with another algorithm than it writes them, and they
   differed in 44 of 300 random changes.

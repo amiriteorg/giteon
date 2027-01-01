@@ -195,6 +195,7 @@ func (s smallTables) Transform(p *ast.Paragraph, reader text.Reader, pc parser.C
 type whereTo struct {
 	link    func(to string) string
 	picture func(to string) string // only if Giteon has it
+	own     string                 // what anchors begin with, if there are several texts on a page
 }
 
 // settings are what some files begin with, for programs.

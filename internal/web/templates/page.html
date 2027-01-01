@@ -58,6 +58,8 @@
 {{- template "task" .Task}}
 {{- else if .Code}}
 {{- template "code" .Code}}
+{{- else if .Pull}}
+{{- template "pull" .Pull}}
 {{- else if .Person}}
 {{- template "repositories" .}}
 {{- else}}

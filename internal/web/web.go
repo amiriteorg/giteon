@@ -65,6 +65,7 @@ type content struct {
 	Repository   *repositoryPage // the same
 	Task         *taskPage       // the same
 	Code         *codePage       // the same
+	Pull         *pullPage       // the same
 
 	Front string // for everybody who isn't signed in: the address of this Giteon, without a slash
 
@@ -73,6 +74,7 @@ type content struct {
 
 	status int
 	to     string // leads there instead
+	ended  string // why a form hasn't done what it was for
 }
 
 type site struct {
@@ -104,6 +106,7 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, w
 	mux.HandleFunc("GET /repositories/{id}", s.repository)
 	s.registerCode(mux)
 	s.registerTasks(mux)
+	s.registerPulls(mux)
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { s.notFound(w) })
 }
 
@@ -194,7 +197,7 @@ const (
 	repositories = "/repositories/"
 )
 
-var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/tasks/[1-9][0-9]*|/(files|commits)([/?][!"$-\[\]-~]*)?)?$`) // without # and \
+var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/(tasks|pulls)/[1-9][0-9]*|/(files|commits)([/?][!"$-\[\]-~]*)?)?$`) // without # and \
 
 // wantedAddress is that of a page about a repository, or the first page for anything else. So nobody can use this to send people elsewhere.
 func wantedAddress(value string) string {

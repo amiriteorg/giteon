@@ -1,0 +1,165 @@
+{{define "pull"}}
+{{- $page := .}}
+{{- $into := line .Look.Base.Ref}}
+  <div class="heading">
+    <div>
+      <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
+      <h1 class="long">{{.Title}}</h1>
+      {{- if .Issue.Number}}
+      <p>{{.Number}}{{with .Issue.User.Login}} by {{.}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
+      {{- end}}
+    </div>
+    {{template "places" .}}
+  </div>
+  {{- if not .Permissions.Pull}}
+  {{template "no-code"}}
+  {{- else}}
+  {{- with .Problem}}
+  <p class="problem" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Unseen}}
+  <p class="problem">There are characters in its title that nobody would see. Here they look like ‹U+200B›.</p>
+  {{- end}}
+  <div class="sides">
+    <div>
+      <section class="talk" aria-labelledby="about">
+        <h2 id="about" class="hidden">What it is for</h2>
+        {{- if or .Text.Prose .Text.Plain}}
+        {{- template "words" .Text}}
+        {{- if .Text.Cut}}
+        <p class="note">This is only the beginning. <a href="{{.Issue.HTMLURL}}">See all of it in the forge</a></p>
+        {{- end}}
+        {{- else}}
+        <p class="note">Nobody has written anything about it.</p>
+        {{- end}}
+      </section>
+      {{- if or .Said .Silent}}
+      <section class="talk" aria-labelledby="said">
+        <h2 id="said">What people say</h2>
+        {{- if .Earlier}}
+        <p class="note">{{.Earlier}} earlier comment{{if ne .Earlier 1}}s are{{else}} is{{end}} only in the forge. <a href="{{.Issue.HTMLURL}}">See all of them</a></p>
+        {{- end}}
+        <ol>
+          {{- range .Said}}
+          <li>
+            <p class="says"><b>{{or .By "Somebody"}}</b> {{.Does}}, {{template "moment" .At}}{{if .Later}}, and changed it later{{end}}{{if .Before}}. That was about an earlier commit{{end}}</p>
+            {{- template "words" .Text}}
+            {{- if .Text.Cut}}
+            <p class="note">This is only the beginning. <a href="{{.Address}}">See all of it in the forge</a></p>
+            {{- end}}
+            {{- if .Lines}}
+            <p class="note"><a href="{{.Address}}">{{.Lines}} comment{{if ne .Lines 1}}s{{end}} on single lines</a>, in the forge</p>
+            {{- end}}
+          </li>
+          {{- end}}
+        </ol>
+        {{- if .Silent}}
+        <p class="note">Giteon couldn't read all of it. <a href="{{.Issue.HTMLURL}}">See it in the forge</a></p>
+        {{- end}}
+      </section>
+      {{- end}}
+    </div>
+    <div class="side">
+      <section class="on-it" aria-labelledby="state">
+        {{- if .Unread}}
+        <h2 id="state">{{if .Open}}Open{{else if .Merged}}Merged{{else}}Closed{{end}}</h2>
+        <p>Giteon couldn't read what it changes. Load the page again, or <a href="{{.Issue.HTMLURL}}">look at it in the forge</a>.</p>
+        {{- else}}
+        <h2 id="state">{{if .Look.Merged}}Merged{{else if not .Open}}Closed{{else if .Look.Draft}}A draft{{else}}Open{{end}}</h2>
+        <p>{{with line .Look.Head.Ref}}<code>{{.}}</code>{{if $page.Copy}} in a copy of this repository{{end}}{{else}}A branch that is gone{{end}}{{if .Open}} is meant for{{else if .Look.Merged}} is in{{else}} was meant for{{end}} <code>{{$into}}</code>.</p>
+        {{- if .Look.Merged}}
+        <p>{{with .Look.MergedBy}}{{.Login}}{{else}}Somebody{{end}} merged it, {{template "moment" .Look.ClosedAt}}.</p>
+        {{- else if not .Open}}
+        <p>Somebody closed it without merging, {{template "moment" .Look.ClosedAt}}.</p>
+        {{- else if .Late}}
+        <p>The forge is still reading what somebody has pushed. Load the page again in a moment.</p>
+        {{- else if .Look.Draft}}
+        <p>Nobody can merge it yet.</p>
+        {{- else if not .Look.Fits}}
+        <p>It doesn't fit, or the forge is still checking that.</p>
+        {{- else}}
+        <p>It fits{{if .Moved}}, though {{$into}} has changed since{{end}}.</p>
+        {{- end}}
+        {{- if not .Late}}
+        <ul>
+          <li><a href="#commits">{{.History.All}} commit{{if ne .History.All 1}}s{{end}}</a></li>
+          <li><a href="#changes">{{if .Change.Counted}}{{len .Change.Files}} file{{if ne (len .Change.Files) 1}}s{{end}}{{else if .Change.Cut}}Many lines{{else}}What it changes{{end}}</a>{{if .Change.Counted}} <span class="added">+{{.Change.Added}}</span> <span class="removed">−{{.Change.Removed}}</span>{{end}}</li>
+        </ul>
+        {{- end}}
+        {{- end}}
+        {{- if .By}}
+        <p><span class="dot"></span> The agent {{.By}} proposes it for an issue. <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a></p>
+        {{- end}}
+        {{- if .Mergeable}}
+        <p><a class="button" href="#merge">Merge it below</a></p>
+        {{- end}}
+      </section>
+      <section class="on-it">
+        <h2>In the forge</h2>
+        <p><a href="{{.Issue.HTMLURL}}">Comment on it or close it</a></p>
+        <p><a href="{{.Issue.HTMLURL}}/files">Review its lines</a></p>
+        {{- if .AsText}}
+        <p><a href="{{.Itself}}">Show its texts as pages again</a></p>
+        {{- end}}
+      </section>
+    </div>
+  </div>
+  {{- if not (or .Unread .Late)}}
+  <section class="own-commits" aria-labelledby="commits">
+    <div class="legend"><h2 id="commits">{{.History.All}} commit{{if ne .History.All 1}}s{{end}}</h2></div>
+    {{- template "commits" .}}
+    {{- if gt .History.All (len .History.List)}}
+    <p class="note">Only the last {{len .History.List}} are here. <a href="{{.Issue.HTMLURL}}/commits">See all of them in the forge</a></p>
+    {{- end}}
+  </section>
+  {{- with .Change}}
+  <section class="beside" aria-labelledby="changes">
+    <div class="legend">
+      {{template "what" .}}
+      {{- if and .Files .Counted}}
+      <p><span class="added">+{{.Added}}</span> <span class="removed">−{{.Removed}}</span></p>
+      {{- end}}
+    </div>
+    {{- template "changed" .Files}}
+    {{- if .Odd}}
+    <p class="note">It has too many characters that nobody would see, so its lines aren't here. <a href="{{$page.Issue.HTMLURL}}/files">Look at it in the forge</a></p>
+    {{- else if .Cut}}
+    <p class="note">{{if .Files}}Only the beginning is here{{else}}It is too long to show it here{{end}}. <a href="{{$page.Issue.HTMLURL}}/files">See all of it in the forge</a></p>
+    {{- else if .NotAll}}
+    <p class="note">Giteon doesn't understand all of it. <a href="{{$page.Issue.HTMLURL}}/files">Look at it in the forge too</a></p>
+    {{- else if not .Files}}
+    <p class="note">It doesn't change any file.</p>
+    {{- end}}
+  </section>
+  {{- end}}
+  {{- end}}
+  {{- if .Decides}}
+  <section class="decide merge" id="merge" aria-labelledby="decide">
+    <h2 id="decide">Merge it</h2>
+    {{- if .Mergeable}}
+    <form method="post" action="{{.Itself}}/merge">
+      <input type="hidden" name="seen" value="{{.Look.Seen}}">
+      <p>You put everything up to commit <code>{{short .Look.Head.ID}}</code> into <code>{{$into}}</code>, in your name. {{.Way}}</p>
+      <button class="button">Merge into {{$into}}</button>
+    </form>
+    {{- else}}
+    <p>{{.Why}}</p>
+    {{- end}}
+  </section>
+  {{- end}}
+  {{- end}}
+{{end}}
+{{define "words"}}
+  {{- if .Unseen}}
+  <p class="problem">There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›.</p>
+  {{- end}}
+  {{- with .Prose}}
+  {{- if .Hidden}}
+  <p class="note">{{if eq .Hidden 1}}One thing in it isn't{{else}}{{.Hidden}} things in it aren't{{end}} on this page, such as a hidden note. An agent may read that too. <a href="{{$.Written}}">See what is written</a></p>
+  {{- end}}
+  <div class="prose">{{.HTML}}</div>
+  {{- else}}{{with .Plain}}
+  <div class="text">{{.}}</div>
+  {{- end}}{{end}}
+{{- end}}
+{{define "moment"}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.UTC.Format "2 January 2006, 15:04"}} UTC</time>{{end}}

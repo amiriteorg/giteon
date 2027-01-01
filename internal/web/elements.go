@@ -268,9 +268,15 @@ func (c *cleaner) begin(name string, attributes ...string) {
 	c.flush()
 	c.made.WriteString("<" + name)
 	for i := 0; i < len(attributes); i += 2 {
-		if attributes[i+1] != "" || attributes[i] == "alt" { // without one, programs for blind people would read the address of a picture
-			c.made.WriteString(" " + attributes[i] + `="` + html.EscapeString(attributes[i+1]) + `"`)
+		is, value := attributes[i], attributes[i+1]
+		if value == "" && is != "alt" { // without one, programs for blind people would read the address of a picture
+			continue
+		} else if is == "id" {
+			value = c.to.own + value
+		} else if within, found := strings.CutPrefix(value, "#"); found && is == "href" {
+			value = "#" + c.to.own + within
 		}
+		c.made.WriteString(" " + is + `="` + html.EscapeString(value) + `"`)
 	}
 	c.made.WriteString(">")
 }

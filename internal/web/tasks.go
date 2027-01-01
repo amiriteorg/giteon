@@ -95,7 +95,7 @@ type piece struct {
 type run struct{ Kind, Text string }
 
 func (s *site) registerTasks(mux *http.ServeMux) {
-	const page = "/repositories/{id}/tasks/{issue}"
+	const page = "/repositories/{id}/tasks/{number}"
 	mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { s.task(w, r, nil) })
 	mux.HandleFunc("POST "+page+"/give", func(w http.ResponseWriter, r *http.Request) {
 		s.task(w, r, func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error {
@@ -121,46 +121,65 @@ func (s *site) registerTasks(mux *http.ServeMux) {
 			if err != nil {
 				return tasks.ErrNoTask
 			}
-			err = s.tasks.Merge(ctx, access, person, p.Repository, issue, agent, r.PostFormValue("seen"))
-			if errors.Is(err, tasks.ErrNoAnswer) {
-				s.log.ErrorContext(ctx, "merging failed", "error", err)
-			}
-			return err
+			return s.noted(ctx, s.tasks.Merge(ctx, access, person, p.Repository, issue, agent, r.PostFormValue("seen")))
 		})
 	})
 }
 
-// task does what a form asks for, and shows the page. What a form asks for is not done a second time if somebody loads
-// the page again.
+// task does what a form asks for, and shows the page.
 func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error) {
+	p := &taskPage{}
+	page := subject{part: "tasks", repository: &p.Repository, problem: &p.Problem,
+		read: func(ctx context.Context, access string, issue int64) error { return s.readTask(ctx, access, p, issue) },
+		show: func(c *content) { c.Title, c.Task = p.Title, p }}
+	if do != nil {
+		page.do = func(ctx context.Context, access string, person, issue int64) error {
+			return do(ctx, access, person, p, issue)
+		}
+	}
+	s.about(w, r, page)
+}
+
+// subject is the issue or the pull request that a page is about.
+type subject struct {
+	part       string // of the address
+	repository *forge.Repository
+	problem    *string
+	do         func(ctx context.Context, access string, person, number int64) error // what a form asks for, or nil
+	read       func(ctx context.Context, access string, number int64) error
+	show       func(c *content)
+}
+
+// about does what a form asks for, and shows the page. What a form asks for is not done a second time if somebody loads
+// the page again.
+func (s *site) about(w http.ResponseWriter, r *http.Request, p subject) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	issue, wrong := strconv.ParseInt(r.PathValue("issue"), 10, 64)
-	if err != nil || wrong != nil || id <= 0 || issue <= 0 {
+	number, wrong := strconv.ParseInt(r.PathValue("number"), 10, 64)
+	if err != nil || wrong != nil || id <= 0 || number <= 0 {
 		s.notFound(w)
 		return
 	} else if err := r.ParseForm(); err != nil {
 		s.show(w, http.StatusBadRequest, content{Title: "That was too much", Text: "Giteon couldn't read the form.", Link: "/", Action: "Go to your repositories"})
 		return
 	}
-	wanted := strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
+	wanted := strconv.FormatInt(id, 10) + "/" + p.part + "/" + strconv.FormatInt(number, 10)
 	s.look(w, r, wanted, func(ctx context.Context, access string, user forge.User, c *content) (err error) {
-		p := &taskPage{}
-		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
+		if *p.repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
 		}
-		if do != nil {
-			if err := do(ctx, access, user.ID, p, issue); err == nil {
+		if p.do != nil {
+			if err := p.do(ctx, access, user.ID, number); err == nil {
 				c.to = repositories + wanted
 				return nil
-			} else if p.Problem = refusal(err); p.Problem == "" {
+			} else if *p.problem = refusal(err); *p.problem == "" {
 				return err
 			}
-			c.status = http.StatusUnprocessableEntity
+			c.status, c.ended = http.StatusUnprocessableEntity, *p.problem
 		}
-		if err := s.readTask(ctx, access, p, issue); err != nil {
+		if err := p.read(ctx, access, number); err != nil {
 			return err
 		}
-		c.Title, c.Task = p.Title, p
+		p.show(c)
 		return nil
 	})
 }
@@ -243,7 +262,7 @@ func (p *proposal) Short() string { return p.Proposal.Commit[:min(10, len(p.Prop
 func (p *proposal) Why() string {
 	switch p.Not {
 	case tasks.ErrLong:
-		return "It is too long to show all of it here. Look at it and merge it in the forge."
+		return "It is too long to show all of it beside others. Look at it on its own page, which has more room."
 	case tasks.ErrUnseen:
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:

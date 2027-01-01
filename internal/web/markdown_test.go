@@ -30,7 +30,7 @@ import (
 var guide = &codePage{Repository: forge.Repository{ID: 7}, At: "next", Commit: forge.Commit{ID: strings.Repeat("c", 40)}}
 
 func inGuide(text string) (prose, error) {
-	return readProse(text, whereTo{func(to string) string { return guide.leads("docs", to) }, func(to string) string { return guide.shows("docs", to) }})
+	return readProse(text, whereTo{link: func(to string) string { return guide.leads("docs", to) }, picture: func(to string) string { return guide.shows("docs", to) }})
 }
 
 func TestProse(t *testing.T) {
@@ -305,7 +305,7 @@ func TestProseHasAnEnd(t *testing.T) {
 	// Each link to a file can have a long folder and a long version in it.
 	far := func(to string) string { return strings.Repeat("x", 6000) + to }
 	for links, odd := range map[int]bool{300: false, 500: true} {
-		if p, err := readProse(strings.Repeat("[a](b)\n\n", links), whereTo{far, far}); (err != nil) != odd || len(p.HTML) > mostMade {
+		if p, err := readProse(strings.Repeat("[a](b)\n\n", links), whereTo{link: far, picture: far}); (err != nil) != odd || len(p.HTML) > mostMade {
 			t.Errorf("%d links into a deep folder: %v, %d KB", links, err, len(p.HTML)>>10)
 		}
 	}

@@ -91,7 +91,8 @@ type pull struct {
 	live               bool // it follows its branches
 	conflicts          bool
 	mergeBase, decided string // the latter is who merged it
-	reviews            []map[string]any
+	reviews, comments  []map[string]any
+	opened, closed     time.Time
 
 	// The forge isn't done with the last push: its copy of the branch, and where it believes that the work begins.
 	lateHead, lateBase string
@@ -131,7 +132,14 @@ func numbers(diff string) (files, added, removed int) {
 }
 
 func (p pull) answer() map[string]any {
-	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
+	var closed, by any
+	if !p.closed.IsZero() {
+		closed = p.closed
+	}
+	if p.merged {
+		by = map[string]any{"id": 9, "login": p.decided}
+	}
+	return map[string]any{"closed_at": closed, "merged_by": by, "created_at": p.opened, "number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
 		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": cmp.Or(p.by, 9), "login": "carol"},
 		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
 		"draft": p.draft, "changed_files": p.files, "additions": p.added, "deletions": p.removed, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}

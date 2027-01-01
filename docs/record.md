@@ -1,7 +1,7 @@
 # What happened in a repository
 
 Giteon writes down what people and agents do with it in a repository: who lets which agent in, who gives an issue to whom, what an agent
-pushes and proposes, and who merges that. The page of an issue shows what belongs to it. Whoever may write to the repository can get a copy of
+pushes and proposes, and who merges that or anything else. The page of an issue shows what belongs to it. Whoever may write to the repository can get a copy of
 all of it there, with **Keep a copy** under "What happened". The API has it at `GET /api/v1/repos/{id}/record`, and with `?after=` and a number
 only what came after that entry.
 
@@ -44,7 +44,7 @@ that, a copy from `?after=4710` is enough, because entry 4711 is the first in it
 | `pushing`, `pushed` | an agent | It asks to change these branches. Then the forge has said for each whether it took it |
 | `proposing`, `proposed`, `unproposed` | an agent | It asks to propose this commit. Then this pull request is its proposal, or that has failed |
 | `describing`, `described`, `undescribed` | an agent | It asks to change the title or the text of its pull request. Then the forge has done it, or refused |
-| `merging`, `merged`, `unmerged` | a person | They ask to merge this commit. Then the forge has done it, or refused |
+| `merging`, `merged`, `unmerged` | a person | They ask to merge this commit. Then the forge has done it, or refused. If it isn't what an agent has proposed, there is no `agent`, `issue` or `branch` |
 
 `person`, `issue` and `pull_request` are the forge's numbers. There are no names of people, no titles and no texts, because the forge decides who
 may see those. But the agent chooses the names of its branches, and those stay here. The name of an agent is never used again, not even after somebody has removed it.

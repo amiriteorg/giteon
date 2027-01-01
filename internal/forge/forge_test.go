@@ -239,3 +239,27 @@ func TestItself(t *testing.T) {
 		}
 	}
 }
+
+// Without the total of a list, nobody knows whether something is missing.
+func TestReviewsWithoutTheirTotal(t *testing.T) {
+	for total, want := range map[string]struct {
+		more, fails bool
+	}{"1": {false, false}, "51": {false, false}, "201": {true, false}, "": {false, true}, "x": {false, true}} {
+		asked := 0
+		forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if asked++; r.FormValue("page") != fmt.Sprint(asked) || r.FormValue("limit") != "50" {
+				t.Errorf("question %d is %s", asked, r.URL)
+			}
+			if total != "" {
+				w.Header().Set("X-Total-Count", total)
+			}
+			_, _ = fmt.Fprint(w, `[{"id": 1, "body": "Good"}]`)
+		}))
+		base, _ := url.Parse(forge.URL)
+		list, more, err := New(base, base, "", "", "").Reviews(t.Context(), "token", Repository{FullName: "a/b"}, 3)
+		if more != want.more || (err != nil) != want.fails || err == nil && len(list) != asked {
+			t.Errorf("with the total %q = %d reviews, %v, %v", total, len(list), more, err)
+		}
+		forge.Close()
+	}
+}

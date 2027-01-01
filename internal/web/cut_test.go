@@ -51,7 +51,7 @@ func TestCutAnywhere(t *testing.T) {
 	diff := git("diff", "-M", "HEAD~1", "HEAD")
 	address := func(name string) string { return "/" + escaped(name) }
 	var full codeChange
-	if full.read(diff, false, address); !full.Counted() || len(full.Files) != 12 {
+	if full.read(diff, false, "", address); !full.Counted() || len(full.Files) != 12 {
 		t.Fatalf("control: %d files of %s", len(full.Files), diff)
 	}
 	says := func(f changedFile) [4]string {
@@ -62,7 +62,7 @@ func TestCutAnywhere(t *testing.T) {
 	}
 	for end := range len(diff) {
 		var part codeChange
-		part.read(diff[:end], true, address)
+		part.read(diff[:end], true, "", address)
 		if part.Counted() {
 			t.Fatalf("after %d bytes, it counts what is there", end)
 		}

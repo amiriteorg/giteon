@@ -51,7 +51,8 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 		}
 		for _, p := range c.pulls { // they are issues too
 			if strconv.FormatInt(p.number, 10) == r.PathValue("number") && !blind(r, c) {
-				all := map[string]any{"number": p.number, "title": p.title, "body": p.text, "state": p.state, "pull_request": map[string]any{}}
+				all := map[string]any{"number": p.number, "title": p.title, "body": p.text, "state": p.state, "pull_request": map[string]any{"merged": p.merged},
+					"user": map[string]any{"id": cmp.Or(p.by, 9), "login": "carol"}, "created_at": p.opened, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number)}
 				maps.Copy(all, p.odd)
 				answer(w, 200, all)
 				return
@@ -118,6 +119,12 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			page(w, r, p.reviews, func(one map[string]any) any { return one })
 		}
 	})
+	in("GET issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		if p := find(w, r, c); p != nil { // Forgejo has no pages for them
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(p.comments)))
+			answer(w, 200, slices.Concat([]map[string]any{}, p.comments))
+		}
+	})
 	in("POST pulls/{number}/merge", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
 		var body struct {
 			Do   string `json:"do"`
@@ -147,7 +154,7 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			merged := name("merge " + p.head)
 			c.commits[merged] = commit{parents: []string{p.base, p.head}, message: "Merge", at: time.Now()}
 			c.refs["refs/heads/"+p.into] = merged
-			p.state, p.merged, p.decided = "closed", true, f.users[who(r)]
+			p.state, p.merged, p.decided, p.closed = "closed", true, f.users[who(r)], time.Now()
 			for i := range c.issues {
 				if strings.Contains(p.text, fmt.Sprintf("Closes #%d", c.issues[i].number)) {
 					c.issues[i].state = "closed"
@@ -695,7 +702,7 @@ func TestSomeProposalsHaveNoForm(t *testing.T) {
 		"main goes on (control)": {onward, "Fits onto main, which has changed since", true},
 		"draft":                  {func(c *content) { c.pulls[0].draft = true }, "A draft", false},
 		"conflicts":              {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking", false},
-		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it here.", false},
+		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it beside others.", false},
 		"many lines":             {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here.", false},
 		"characters without a shape": {func(c *content) { c.diffs[name("a1")] = fmt.Sprintf(change, strings.Repeat("\x01", 100<<10)) },
 			"A is too long to show it here.", false},

@@ -650,6 +650,9 @@ func TestAnswersWithoutRoom(t *testing.T) {
 	if status, body := w.merge(t, w.alice, "fixer", seen); status != 429 || !strings.Contains(plainText(body), lost+" "+full) || !w.pull(0).merged {
 		t.Errorf("after merging, Alice gets %d %s", status, plainText(body))
 	}
+	if status, body := w.post(t, w.alice, fmt.Sprintf("/repositories/1/pulls/%d/merge", w.pull(0).number), url.Values{"seen": {seen}}); status != 429 || !strings.Contains(plainText(body), "Somebody has already merged or closed this proposal. "+full) {
+		t.Errorf("on the page of the pull request, Alice gets %d %s", status, plainText(body))
+	}
 }
 
 // What people call something has the spaces of their language. What can lead others astray still stands there as its number.
