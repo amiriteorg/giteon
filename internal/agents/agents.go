@@ -272,8 +272,8 @@ func (s *Service) Enter(ctx context.Context, token string, repository int64) (Le
 		return s.Check(ctx, token, repository)
 	}
 	l, err := s.enter(ctx, token, repository)
-	if err == nil { // people see when an agent last worked. A minute more or less doesn't matter
-		_, err = s.db.Exec(ctx, "UPDATE agents SET used_at = now() WHERE id = $1 AND (used_at IS NULL OR used_at < now() - interval '1 minute')", l.Agent.ID)
+	if err == nil { // people see when an agent last worked. Nothing else depends on it, and a minute more or less doesn't matter
+		_, _ = s.db.Exec(ctx, "UPDATE agents SET used_at = now() WHERE id = $1 AND (used_at IS NULL OR used_at < now() - interval '1 minute')", l.Agent.ID)
 	}
 	return l, err
 }

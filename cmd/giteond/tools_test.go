@@ -9,6 +9,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -284,6 +285,82 @@ func TestToolsRefuse(t *testing.T) {
 	w.call(t, w.alice, "POST", "/api/v1/agents/"+w.ids["fixer"]+"/key", "", 200, apitest.Key)
 	if res, body := w.speak(t, "/mcp/write", key, message("tools/call", `"name": "read_task", "arguments": `+read)); res.StatusCode != 401 {
 		t.Errorf("with the old key = %d %s", res.StatusCode, body)
+	}
+}
+
+// Repositories that an agent has lost, or that the forge can't describe, don't hide its tasks in others.
+func TestListOfManyRepositories(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	key := w.keys["fixer"]
+	list := func() string {
+		t.Helper()
+		text, wrong := w.used(t, "/mcp", key, "list_tasks", "{}")
+		if wrong {
+			return text
+		}
+		var got struct {
+			Tasks   []struct{ Repository string }
+			Skipped int
+		}
+		if err := json.Unmarshal([]byte(text), &got); err != nil {
+			t.Fatal(err)
+		}
+		seen := map[string]int{}
+		for _, one := range got.Tasks {
+			seen[one.Repository]++
+		}
+		return fmt.Sprint(seen, " ", got.Skipped)
+	}
+	// more gives it tasks in another repository, after the one that it has.
+	more := func(repository, tasks int) {
+		t.Helper()
+		w.forge.set(func() { w.forge.members[int64(repository)] = []int64{alice, bob} })
+		w.exec(t, "INSERT INTO agent_access (agent_id, repository_id, allowed_by, expires_at) VALUES ($1, $2, 1, now() + interval '1 hour')", w.ids["fixer"], repository)
+		w.exec(t, `WITH t AS (INSERT INTO tasks (repository_id, issue, text_hash, target, base, given_by, expires_at)
+			SELECT $2, n, '', 'main', '', 1, now() + interval '1 hour' FROM generate_series(1, $3::int) n RETURNING id)
+			INSERT INTO task_agents (task_id, repository_id, agent_id) SELECT id, $2, $1 FROM t`, w.ids["fixer"], repository, tasks)
+	}
+	more(20, 120)
+	if got := list(); got != "map[20:100] 0" {
+		t.Errorf("the last 100: %s", got)
+	}
+	w.forge.set(func() { w.forge.members[20] = []int64{bob, alice} })
+	if got := list(); got != "map[1:1] 0" {
+		t.Errorf("without those that are lost: %s", got)
+	}
+	more(21, 1)
+	w.forge.set(func() { w.forge.long = 21 })
+	if got := list(); got != "map[1:1] 1" {
+		t.Errorf("without one that is too long: %s", got)
+	}
+	w.forge.set(func() { w.forge.long = 0 })
+	if got := list(); got != "map[1:1 21:1] 0" {
+		t.Errorf("control: %s", got)
+	}
+	for id := 30; id < 70; id++ {
+		more(id, 1)
+	}
+	var asked atomic.Int32
+	count := func(fails bool) {
+		asked.Store(0)
+		w.forge.set(func() {
+			w.forge.refuse = func(call string) bool {
+				if strings.HasPrefix(call, "GET /api/v1/repositories/") {
+					asked.Add(1)
+					return fails
+				}
+				return false
+			}
+		})
+	}
+	count(false)
+	if got := list(); !strings.Contains(got, "69:1") || asked.Load() != 43 {
+		t.Errorf("control, %d questions: %s", asked.Load(), got)
+	}
+	count(true)
+	if got := list(); !strings.HasPrefix(got, "unavailable: ") || asked.Load() > 20 {
+		t.Errorf("the forge fails, and hears %d questions all the same: %s", asked.Load(), got)
 	}
 }
 

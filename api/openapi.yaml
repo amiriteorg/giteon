@@ -291,7 +291,7 @@ paths:
       summary: The agent's tasks
       description: >-
         In the repositories where the agent may work and its owner may write now, the last given first, 100 at most. An issue can
-        have been closed or changed since then. Reading the task says so, and has the text.
+        have been closed, changed or deleted since then. Reading the task says so, and has the text.
       security: [{ key: [] }]
       responses:
         "200":
@@ -302,6 +302,10 @@ paths:
                 type: object
                 properties:
                   tasks: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/Task" } }
+                  skipped:
+                    type: integer
+                    minimum: 1
+                    description: How many repositories with tasks are missing, because the forge says more about each than Giteon reads
                 required: [tasks]
                 additionalProperties: false
         default: { $ref: "#/components/responses/Error" }
@@ -427,7 +431,7 @@ components:
         name: { type: string }
         branches: { type: string, pattern: "^agents/.+/$", description: The names of the branches that it may change begin with this. }
         created_at: { type: string, format: date-time }
-        used_at: { type: string, format: date-time, description: When it last got a lease }
+        used_at: { type: string, format: date-time, description: "When it last got a lease, or used its key for a task" }
         repositories: { type: array, items: { $ref: "#/components/schemas/AgentAccess" } }
       required: [id, name, branches, created_at, repositories]
       additionalProperties: false

@@ -42,6 +42,8 @@ program for something, and three need prompts and resources. That test doesn't c
   outside could change that.
 - Giteon doesn't limit how often an agent calls a tool. The protocol asks for that. Each call costs the forge one or a few requests, as in the API,
   and a list costs one for each repository with a task.
+- If the forge fails for one repository, an agent gets an error instead of its list, as the forge could be away for the others too. It can still
+  read a task whose number it knows.
 - Giteon's log doesn't say which agent used which tool. That comes with GIT-043.
 - The protocol describes a sign-in with OAuth, where a person agrees in the browser and never copies a key. Giteon doesn't have that, so
   programs that only know that way can't connect. The protocol allows other ways to sign in.

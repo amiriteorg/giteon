@@ -64,13 +64,14 @@ func (a *api) answer(ask func(r *http.Request) (any, error)) http.HandlerFunc {
 }
 
 func (a *api) tasksOf(r *http.Request) (any, error) {
-	who, list, err := a.tasks.For(r.Context(), bearer(r))
+	who, list, skipped, err := a.tasks.For(r.Context(), bearer(r))
 	if err != nil {
 		return nil, err
 	}
 	answer := struct {
-		Tasks []task `json:"tasks"`
-	}{make([]task, len(list))}
+		Tasks   []task `json:"tasks"`
+		Skipped int    `json:"skipped,omitempty"`
+	}{make([]task, len(list)), skipped}
 	for i, one := range list {
 		answer.Tasks[i] = describeTask(one, who.ID)
 	}

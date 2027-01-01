@@ -45,7 +45,7 @@ func makeTool(name, title, description, input string, reads bool, do func(a *api
 
 var reading = []tool{
 	makeTool("list_tasks", "List tasks",
-		"The tasks that people have given to you, the last first. Each is an issue. read_task has the text of one, and says if it has ended.",
+		"The tasks that people have given to you, the last first. Each is an issue. read_task has the text of one, and says if it has ended or is gone.",
 		`{"type":"object","additionalProperties":false}`, true,
 		func(a *api, r *http.Request, arguments json.RawMessage) (any, error) {
 			if err := strict(arguments, &struct{}{}); err != nil {
