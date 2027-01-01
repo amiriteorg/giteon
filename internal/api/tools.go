@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -44,7 +45,7 @@ func makeTool(name, title, description, input string, reads bool, do func(a *api
 
 var reading = []tool{
 	makeTool("list_tasks", "List tasks",
-		"Your open tasks. Each is an issue that a person has given to you. The last given comes first. read_task has the text of one.",
+		"The tasks that people have given to you, the last first. Each is an issue. read_task has the text of one, and says if it has ended.",
 		`{"type":"object","additionalProperties":false}`, true,
 		func(a *api, r *http.Request, arguments json.RawMessage) (any, error) {
 			if err := strict(arguments, &struct{}{}); err != nil {
@@ -148,7 +149,7 @@ func (a *api) serveTools(tools []tool, instructions string) http.HandlerFunc {
 			body["result"] = result
 			write(w, http.StatusOK, body)
 		}
-		if err := json.NewDecoder(r.Body).Decode(&m); err != nil {
+		if d := json.NewDecoder(r.Body); d.Decode(&m) != nil || !ended(d) {
 			m.ID = nil
 			answer(nil, &mistake{http.StatusBadRequest, -32700, "This is not one message in JSON.", nil})
 			return
@@ -239,17 +240,25 @@ func (a *api) use(w http.ResponseWriter, r *http.Request, m message, before bool
 			_, code, text := a.problem(w, r, err)
 			return said(code+": "+text, true), nil
 		}
-		raw, err := json.Marshal(made)
-		if err != nil {
+		var text strings.Builder
+		e := json.NewEncoder(&text)
+		e.SetEscapeHTML(false) // a model reads it, and no browser
+		if err := e.Encode(made); err != nil {
 			return nil, &mistake{http.StatusInternalServerError, -32603, "Something went wrong here. Try again later.", nil}
 		}
-		return said(string(raw), false), nil
+		return said(strings.TrimSpace(text.String()), false), nil
 	}
 	status := http.StatusNotFound
 	if before {
 		status = http.StatusOK // 404 meant that a session was over
 	}
 	return nil, &mistake{status, -32601, "Giteon doesn't have this method.", nil}
+}
+
+// ended says that there is nothing more after a message.
+func ended(d *json.Decoder) bool {
+	_, err := d.Token()
+	return err == io.EOF
 }
 
 // said is what a model gets to read.

@@ -561,6 +561,12 @@ func TestDocumentedCommands(t *testing.T) {
 	if res.StatusCode != 200 || len(blocks) != 3 {
 		t.Fatalf("the page with a key = %d: %s", res.StatusCode, page)
 	}
+	// What people paste into Claude Code has no key in it, and the guide says the same.
+	command := html.UnescapeString(blocks[2][1])
+	if strings.Contains(command, "giteon_agent_") || !strings.Contains(command, "'Authorization: Bearer ${GITEON_KEY}'") ||
+		!strings.Contains(string(guide), "\n$ "+strings.ReplaceAll(command, s.URL+"/mcp/write", `"$GITEON_URL/mcp/write"`)+"\n") {
+		t.Errorf("the command for Claude Code: %s", command)
+	}
 	for name, script := range map[string]string{
 		"guide":   script,
 		"page":    html.UnescapeString(blocks[1][1]) + "\ngit clone $GITEON_URL/git/1.git && cd 1 && git switch -q -c agents/fixer/from-the-page && git push -q origin HEAD",
@@ -581,9 +587,14 @@ func TestDocumentedCommands(t *testing.T) {
 		got = nil
 		mu.Unlock()
 		// Another helper is there already, as on many computers.
+		leases := s.count(t, "leases")
 		out, err := run("git config --global credential.helper store\n" + script + "\ngit ls-remote $STRANGER/git/1.git || echo refused")
 		if err != nil || !strings.Contains(out, "refused") {
 			t.Fatalf("%s: %v: %s", name, err, out)
+		}
+		// Git also tells the helper what worked. Giteon's has nothing to do then.
+		if n := s.count(t, "leases") - leases; name != "control" && n != 2 {
+			t.Errorf("%s: %d leases for cloning and pushing", name, n)
 		}
 		_, err = os.Stat(filepath.Join(home, ".git-credentials"))
 		mu.Lock()

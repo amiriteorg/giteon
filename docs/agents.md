@@ -22,7 +22,7 @@ The agent's computer needs Git, curl and jq, and two variables: `GITEON_URL` is 
 
 ```sh
 # Git asks Giteon for a password when it needs one. It is good for one repository and one hour, and it is in no file and no address.
-# With the address in the setting, no other server gets it, such as that of a submodule. The empty one keeps your other helpers from storing it
+# With the address in the setting, no other server gets it, such as that of a submodule. The empty one keeps helpers that you have set before from storing it
 git config --global "credential.$GITEON_URL.useHttpPath" true
 git config --global --replace-all "credential.$GITEON_URL.helper" ''
 git config --global --add "credential.$GITEON_URL.helper" '!f() { test "$1" = get || exit 0
@@ -30,6 +30,12 @@ git config --global --add "credential.$GITEON_URL.helper" '!f() { test "$1" = ge
   printf "Authorization: Bearer %s" "$GITEON_KEY" | curl -s -H @- "$GITEON_URL/api/v1/leases" -d "{\"repository\": \"$n\"}" |
   jq -r "if .token then \"username=agent\npassword=\" + .token else .error.message | halt_error end"; }; f'
 ```
+
+A helper that you add to Git later may store these passwords all the same. And the variables are for one Giteon. If an agent works for two, give
+it a user for each on its computer, or one could get the other's key.
+
+**Whoever can run commands as the agent can read its key**, and so can everything that it starts, such as the tests of a repository. The key is good for
+every repository where the agent may work. So make an agent for each that you don't trust, and run it where there is nothing else of value.
 
 After that, Git works as everywhere else. `GET /api/v1/agent` with the key says where the agent may work, and the number of a repository is in
 its address, here 12:
@@ -54,7 +60,7 @@ Most programs for coding agents can use tools over the Model Context Protocol. G
 does the same as the API, with the same checks. In Claude Code:
 
 ```console
-$ claude mcp add --transport http giteon "$GITEON_URL/mcp/write" --header 'Authorization: Bearer ${GITEON_KEY}'
+$ claude mcp add --scope user --transport http giteon "$GITEON_URL/mcp/write" --header 'Authorization: Bearer ${GITEON_KEY}'
 ```
 
 In Codex:
@@ -63,7 +69,7 @@ In Codex:
 $ codex mcp add giteon --url "$GITEON_URL/mcp/write" --bearer-token-env-var GITEON_KEY
 ```
 
-Both take the key from the variable each time, so it is in no file. Then tell the agent to work on its tasks. The address `/mcp` has only the two
+Both take the key from the variable each time, so it is in no setting. Then tell the agent to work on its tasks. The address `/mcp` has only the two
 tools that read.
 
 ### With the API

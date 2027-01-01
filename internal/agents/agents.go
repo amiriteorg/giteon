@@ -1,6 +1,6 @@
 // Package agents knows the programs that work in repositories for people, and what each may do. An agent never gets
-// anything that Forgejo accepts. It has a key, which is good only for asking for a lease. The lease opens one repository
-// for an hour, and only through Giteon, which checks it at every request.
+// anything that Forgejo accepts. It has a key, which is good only for its tasks and for asking for a lease. The lease opens
+// one repository for an hour, and only through Giteon, which checks it at every request.
 package agents
 
 import (
@@ -193,7 +193,7 @@ func (s *Service) Allow(ctx context.Context, by int64, r forge.Repository, agent
 	} else if err != nil {
 		return Access{}, err
 	}
-	if _, err := s.open(ctx, a, r.ID); err != nil {
+	if _, err := s.Open(ctx, a, r.ID); err != nil {
 		return Access{}, err
 	}
 	// The agent can have been removed in the meantime.
@@ -271,7 +271,11 @@ func (s *Service) Enter(ctx context.Context, token string, repository int64) (Le
 	if strings.HasPrefix(token, leasePrefix) {
 		return s.Check(ctx, token, repository)
 	}
-	return s.enter(ctx, token, repository)
+	l, err := s.enter(ctx, token, repository)
+	if err == nil { // people see when an agent last worked. A minute more or less doesn't matter
+		_, err = s.db.Exec(ctx, "UPDATE agents SET used_at = now() WHERE id = $1 AND (used_at IS NULL OR used_at < now() - interval '1 minute')", l.Agent.ID)
+	}
+	return l, err
 }
 
 // enter returns what a lease would open for the agent that has the key.
@@ -285,7 +289,7 @@ func (s *Service) enter(ctx context.Context, key string, repository int64) (l Le
 		return l, ErrNotAllowed
 	}
 	l = Lease{Agent: a, Until: list[at].Until}
-	l.Repository, err = s.open(ctx, a, repository)
+	l.Repository, err = s.Open(ctx, a, repository)
 	return l, err
 }
 
@@ -336,13 +340,14 @@ func (s *Service) Check(ctx context.Context, token string, repository int64) (l 
 		return Lease{}, ErrNotAllowed
 	}
 	l.Token = token
-	l.Repository, err = s.open(ctx, l.Agent, repository)
+	l.Repository, err = s.Open(ctx, l.Agent, repository)
 	return l, err
 }
 
-// open asks Forgejo for a repository as the agent's owner, and whether they may write there. Only that shows
-// everything: the lists that others can read still name somebody whose account was locked.
-func (s *Service) open(ctx context.Context, a Agent, repository int64) (r forge.Repository, err error) {
+// Open asks Forgejo for a repository as the agent's owner, and whether they may write there. Only that shows
+// everything: the lists that others can read still name somebody whose account was locked. Whether the agent itself may work
+// there, the caller has to know already.
+func (s *Service) Open(ctx context.Context, a Agent, repository int64) (r forge.Repository, err error) {
 	err = s.As(ctx, a, func(ctx context.Context, access string) (err error) {
 		r, err = s.forge.Repository(ctx, access, repository)
 		if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) || err == nil && !r.Permissions.Push {

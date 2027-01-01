@@ -13,8 +13,8 @@ them: `list_tasks`, `read_task` and `propose`. So an agent needs no instructions
 - **Who wants a tool that writes has to ask for it.** `/mcp` only has the two that read. `/mcp/write` also has `propose`. That is no lock, as the
   same key opens both, but a program that should only look gets no tool for more. There is none that gives a task or merges: a person does
   that, and a program that does it in their name would be what [ADR 0008](0008-agents.md) avoids.
-- **No model gets to see a secret.** The program that runs the model sends the key, and Git gets its passwords from a helper. What a tool
-  answers goes to the model, and from there into logs, so no tool gives out a lease.
+- **No tool gives out a secret.** The program that runs the model sends the key, and Git gets its passwords from a helper. What a tool
+  answers goes to the model, and from there into logs. But a model that can run commands can read the key, see the limits.
 - **The key now opens the agent's tasks too**, not only a lease. That grants nothing new, because whoever has the key could get a lease for each of these
   repositories. Git still refuses the key. Before, an agent had to get a new lease every hour, or its proposal failed after longer work.
 - **An agent can have 1000 leases at the same time** instead of 100, because Git's helper now gets one for each clone, fetch and push.
@@ -29,13 +29,20 @@ as no tool sends news while it works. Programs from before that version begin wi
 These are less than 300 lines of our own. Version 1.9.1 of the official library for Go has about 21,000 and needs more modules, most of that for what
 Giteon doesn't have, such as streams, sessions, prompts and OAuth.
 
-The protocol's official test (`@modelcontextprotocol/conformance` 0.2.0) ran against Giteon with the real forge on 2027-01-01, with the eight of its scenarios that fit:
-40 of 47 checks passed. The other seven are about what Giteon doesn't have. Four need special tools for the test, which answer with a stream or ask the
+The protocol's official test (`@modelcontextprotocol/conformance` 0.2.0) ran against Giteon with the real forge on 2027-01-01, with eight of its scenarios:
+`server-stateless`, `tools-list`, `caching` and `dns-rebinding-protection` for the newest version, `server-initialize`, `ping` and `tools-list` for 2025-11-25, and `tools-list` for
+2025-06-18. 40 of 47 checks passed. The other seven are about what Giteon doesn't have. Four need special tools for the test, which answer with a stream or ask the
 program for something, and three need prompts and resources. That test doesn't call Giteon's own tools, so our tests do. Claude Code 2.1.358 connected with the command in
-[the guide](../agents.md), listed the tools, and kept no key in its settings. Codex was not tried, and no model has done a task with the tools yet.
+[the guide](../agents.md), also from another folder, listed the tools, and kept no key in its settings. Codex was not tried, and no model has done a task with the tools yet.
 
 ## Limits
 
+- **Whoever can run commands as the agent has its key**, as Git needs it: the model itself, and each program that it starts, such as the tests of a repository.
+  The key opens all repositories where the agent may work, until its owner makes a new one or somebody ends the access. Only a sandbox that keeps the key
+  outside could change that.
+- Giteon doesn't limit how often an agent calls a tool. The protocol asks for that. Each call costs the forge one or a few requests, as in the API,
+  and a list costs one for each repository with a task.
+- Giteon's log doesn't say which agent used which tool. That comes with GIT-043.
 - The protocol describes a sign-in with OAuth, where a person agrees in the browser and never copies a key. Giteon doesn't have that, so
   programs that only know that way can't connect. The protocol allows other ways to sign in.
 - Whoever runs the agent decides whether it may use a tool without being asked. Giteon says of each tool whether it only reads, but the

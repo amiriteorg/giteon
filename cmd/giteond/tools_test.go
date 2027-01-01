@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -68,6 +69,14 @@ func (s *server) used(t *testing.T, path, token, name, arguments string) (text s
 	return got.Result.Content[0].Text, got.Result.IsError
 }
 
+func values(t *testing.T, body string) (v any) {
+	t.Helper()
+	if err := json.Unmarshal([]byte(body), &v); err != nil {
+		t.Fatalf("%v: %s", err, body)
+	}
+	return v
+}
+
 // An agent does all of its work on a task with tools, and gets the same answers as from the API.
 func TestTools(t *testing.T) {
 	w := newWork(t)
@@ -77,8 +86,8 @@ func TestTools(t *testing.T) {
 	same := func(name, arguments, path, form string) string {
 		t.Helper()
 		text, wrong := w.used(t, "/mcp", key, name, arguments)
-		want := strings.TrimSpace(w.call(t, w.browser(t), "GET", path, "", 200, form, withKey(key)))
-		if spec.Check(t, form, text); wrong || text != want {
+		want := w.call(t, w.browser(t), "GET", path, "", 200, form, withKey(key))
+		if spec.Check(t, form, text); wrong || !reflect.DeepEqual(values(t, text), values(t, want)) {
 			t.Errorf("%s says %v %s, and the API %s", name, wrong, text, want)
 		}
 		return text
@@ -88,7 +97,10 @@ func TestTools(t *testing.T) {
 	if field(t, text, "title") != "Count the waves" || field(t, text, "clone_url") != w.URL+"/git/1.git" || field(t, text, "branches") != "agents/fixer/" {
 		t.Errorf("the task: %s", text)
 	}
-	if other := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 200, apitest.Task, withKey(w.leases["fixer"])); strings.TrimSpace(other) != text {
+	if !strings.Contains(text, "<!-- and nobody sees this -->") { // a browser would need other characters, and a model would have to read them
+		t.Errorf("the text: %s", text)
+	}
+	if other := w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+id, "", 200, apitest.Task, withKey(w.leases["fixer"])); !reflect.DeepEqual(values(t, other), values(t, text)) {
 		t.Errorf("with a lease: %s", other)
 	}
 
@@ -98,7 +110,7 @@ func TestTools(t *testing.T) {
 	if spec.Check(t, apitest.Proposal, text); wrong || field(t, text, "commit") != commit {
 		t.Errorf("proposing: %s", text)
 	}
-	if p := w.pull(0); p.title != "Count them" || p.head != commit {
+	if p := w.pull(0); p.title != "Count them" || p.head != commit || !strings.Contains(p.text, "I counted.") {
 		t.Errorf("the pull request: %+v", p)
 	}
 	if again, wrong := w.used(t, "/mcp/write", key, "propose", offered); wrong || again != text {
@@ -199,35 +211,76 @@ func TestToolsRefuse(t *testing.T) {
 		t.Errorf("there is a pull request: %+v", w.pull(0))
 	}
 
+	// The agent has a task in another repository too. The other agent has one that nobody else hears of.
+	w.history(2, map[string]string{"main": name("m2")}, name("m1")+" - Begin", name("m2")+" "+name("m1")+" Go on")
+	w.forge.set(func() {
+		w.forge.content[2].issues = []issue{{9, "Count the boats", "All of them.", "open"}, {10, "Count the gulls", "", "open"}}
+	})
+	for agent, page := range map[string]string{"fixer": "/repositories/2/tasks/9", "scout": "/repositories/2/tasks/10"} {
+		w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+w.ids[agent], in(time.Hour), 200, apitest.Access)
+		form := url.Values{"seen": {hidden(w.want(t, w.alice, page, 200), page+"/give", "seen")}, "agent": {w.ids[agent]}}
+		if status, where := w.post(t, w.alice, page+"/give", form); status != 303 {
+			t.Fatalf("giving = %d %s", status, problemOf(where))
+		}
+	}
+
 	// Everything ends at the next call, as with a lease.
-	working := func(want string) {
+	working := func(want, issues string) {
 		t.Helper()
 		text, wrong := w.used(t, "/mcp/write", key, "read_task", read)
 		if want == "" && wrong || want != "" && (!wrong || !strings.HasPrefix(text, want)) {
 			t.Errorf("reading = %v %s, want %q", wrong, text, want)
 		}
+		text, wrong = w.used(t, "/mcp", key, "list_tasks", "{}")
+		if !wrong {
+			var list struct{ Tasks []struct{ Issue int } }
+			if err := json.Unmarshal([]byte(text), &list); err != nil {
+				t.Fatal(err)
+			}
+			text = fmt.Sprint(list.Tasks)
+		}
+		if !strings.HasPrefix(text, issues) {
+			t.Errorf("the list = %s, want %s", text, issues)
+		}
 	}
-	working("")
+	const both, one, none = "[{9} {7}]", "[{9}]", "[]"
+	working("", both)
 	w.change(func(c *content) { c.issues[0].title = "Count all waves" })
-	working("changed: ")
-	w.change(func(c *content) { c.issues[0].title = "Count the waves" })
-	working("")
+	working("changed: ", both)
+	w.change(func(c *content) { c.issues[0].title, c.issues[0].state = "Count the waves", "closed" })
+	working("ended: ", both)
+	w.change(func(c *content) { c.issues[0].state = "open" })
+	working("", both)
 	w.forge.set(func() { w.forge.refuse = func(call string) bool { return strings.HasSuffix(call, "/issues/7") } })
-	working("unavailable: ")
+	working("unavailable: ", both)
 	w.forge.set(func() { w.forge.refuse = nil })
-	working("")
+	working("", both)
+	w.forge.set(func() { w.forge.status = 500 })
+	working("unavailable: ", "unavailable: ") // and not that there is nothing to do
+	w.forge.set(func() { w.forge.status = 0 })
+	working("", both)
 	var members []int64
 	w.forge.set(func() {
 		members = w.forge.members[1]
 		w.forge.members[1] = []int64{bob, alice, reader}
 	})
-	working("forbidden: The agent's owner may not write")
+	working("forbidden: The agent's owner may not write", one)
+	w.forge.set(func() { w.forge.members[1] = []int64{bob} })
+	working("forbidden: The agent's owner may not write", one)
 	w.forge.set(func() { w.forge.members[1] = members })
-	working("")
+	working("", both)
 	w.call(t, w.alice, "DELETE", "/api/v1/repos/1/agents/"+w.ids["fixer"], "", 204, "")
-	working("not_found: ")
+	working("not_found: ", one)
 	w.call(t, w.alice, "PUT", "/api/v1/repos/1/agents/"+w.ids["fixer"], in(time.Hour), 200, apitest.Access)
-	working("")
+	working("", both)
+	w.exec(t, "UPDATE agent_access SET expires_at = now()") // nobody has swept it away yet
+	working("not_found: ", none)
+	w.exec(t, "UPDATE agent_access SET expires_at = now() + interval '1 hour'")
+	working("", both)
+	w.forge.withdraw(alice)
+	working("forbidden: The agent's owner has to sign in", "forbidden: The agent's owner has to sign in")
+	w.alice = w.signIn(t, alice)
+	working("", both)
 	w.call(t, w.alice, "POST", "/api/v1/agents/"+w.ids["fixer"]+"/key", "", 200, apitest.Key)
 	if res, body := w.speak(t, "/mcp/write", key, message("tools/call", `"name": "read_task", "arguments": `+read)); res.StatusCode != 401 {
 		t.Errorf("with the old key = %d %s", res.StatusCode, body)
@@ -274,6 +327,10 @@ func TestToolsProtocol(t *testing.T) {
 		"an unknown tool":               {message("tools/call", `"name": "merge"`), nil, 200, "-32602"},
 		"no JSON":                       {"{", nil, 400, "-32700"},
 		"several messages":              {"[" + list + "]", nil, 400, "-32700"},
+		"a message after it":            {list + list, nil, 400, "-32700"},
+		"something after it":            {list + "}", nil, 400, "-32700"},
+		"too much after it":             {list + strings.Repeat(" ", 1<<20), nil, 400, "-32700"},
+		"the end of the line":           {list + "\r\n", nil, 200, "<nil>"},
 		"nothing to do":                 {`{"jsonrpc": "2.0", "id": 5}`, nil, 400, "-32600"},
 		"no number":                     {strings.Replace(list, `"id": 5`, `"id": null`, 1), nil, 400, "-32600"},
 		"another JSON-RPC":              {strings.Replace(list, `"2.0"`, `"1.0"`, 1), nil, 400, "-32600"},
@@ -333,6 +390,28 @@ func TestToolsProtocol(t *testing.T) {
 	}
 	if status, body := old("2024-11-05", "tools/list", ""); status != 400 || field(t, body, "error.code") != "-32602" {
 		t.Errorf("a version that Giteon doesn't have = %d %s", status, body)
+	}
+}
+
+// People see that an agent works, also when it never asks for a lease.
+func TestToolsShowThatAnAgentWorks(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer")
+	id := w.task(t, "fixer")
+	w.exec(t, "UPDATE agents SET used_at = NULL")
+	worked := func() int { return w.count(t, "agents WHERE used_at > now() - interval '1 minute'") }
+	w.used(t, "/mcp", w.keys["fixer"], "list_tasks", "{}")
+	if n := worked(); n != 0 {
+		t.Errorf("%d agents have worked, but one only asked whether there is something to do", n)
+	}
+	w.used(t, "/mcp", w.keys["fixer"], "read_task", `{"task": "`+id+`"}`)
+	if n := worked(); n != 1 {
+		t.Errorf("%d agents have worked, and not one", n)
+	}
+	w.exec(t, "UPDATE agents SET used_at = now() - interval '1 hour'")
+	w.used(t, "/mcp", w.keys["fixer"], "read_task", `{"task": "`+id+`"}`)
+	if n := worked(); n != 1 {
+		t.Errorf("after an hour, %d agents have worked, and not one", n)
 	}
 }
 

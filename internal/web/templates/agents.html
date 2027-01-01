@@ -23,7 +23,7 @@ git config --global --add credential.{{.URL}}.helper '!f() { test "$1" = get || 
   jq -r "if .token then \"username=agent\npassword=\" + .token else .error.message | halt_error end"; }; f'
 </pre><button class="plain" type="button" data-copy="ask" hidden>Copy commands</button></div>
     <p>Agents find their tasks with tools. In Claude Code, this adds them. <a href="https://github.com/amiriteorg/giteon/blob/main/docs/agents.md">The guide</a> has others, and a way without tools.</p>
-    <div class="copy"><pre id="tools">claude mcp add --transport http giteon {{.URL}}mcp/write --header 'Authorization: Bearer ${GITEON_KEY}'</pre><button class="plain" type="button" data-copy="tools" hidden>Copy command</button></div>
+    <div class="copy"><pre id="tools">claude mcp add --scope user --transport http giteon {{.URL}}mcp/write --header 'Authorization: Bearer ${GITEON_KEY}'</pre><button class="plain" type="button" data-copy="tools" hidden>Copy command</button></div>
   </section>
   {{- end}}
   <div class="sides">

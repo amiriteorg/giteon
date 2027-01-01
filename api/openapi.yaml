@@ -288,10 +288,10 @@ paths:
   /api/v1/tasks:
     get:
       operationId: listTasks
-      summary: The agent's open tasks
+      summary: The agent's tasks
       description: >-
-        In the repositories where the agent may work now, the last given first, 100 at most. The text is missing here,
-        because the forge has to say who may read it.
+        In the repositories where the agent may work and its owner may write now, the last given first, 100 at most. An issue can
+        have been closed or changed since then. Reading the task says so, and has the text.
       security: [{ key: [] }]
       responses:
         "200":
