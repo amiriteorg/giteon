@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,4 +79,35 @@ func (c *Client) Reviews(ctx context.Context, access string, r Repository, numbe
 		}
 	}
 	return list, more, nil
+}
+
+// List returns a page of the issues or of the pull requests in a repository, the newest first. Skipped are those about which the forge
+// says too much. If the person may see none of them, there are none.
+func (c *Client) List(ctx context.Context, access string, r Repository, kind, state string, page, limit int) (list []Issue, skipped, total int, err error) {
+	list, skipped, total, err = readPage[Issue](ctx, c, access, "repos/"+r.FullName+"/issues", url.Values{"type": {kind}, "state": {state}, "sort": {"latest"}}, page, limit, maxAnswer)
+	return slices.DeleteFunc(list, func(i Issue) bool { return i.Number <= 0 || (i.PullRequest != nil) != (kind == "pulls") }), skipped, total, err
+}
+
+// Say adds a comment to an issue or a pull request.
+func (c *Client) Say(ctx context.Context, access string, r Repository, number int64, text string) error {
+	return c.send(ctx, access, http.MethodPost, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10)+"/comments", map[string]string{"body": text})
+}
+
+// Open opens an issue or a pull request again, or closes it. The forge lets those do it who may write, and who has opened it.
+func (c *Client) Open(ctx context.Context, access string, r Repository, number int64, open bool) error {
+	state := "closed"
+	if open {
+		state = "open"
+	}
+	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), map[string]string{"state": state})
+}
+
+// NewIssue returns the number of an issue that it opens.
+func (c *Client) NewIssue(ctx context.Context, access string, r Repository, title, text string) (int64, error) {
+	var made Issue
+	_, err := c.do(ctx, access, http.MethodPost, "repos/"+r.FullName+"/issues", nil, map[string]string{"title": title, "body": text}, &made, size{maxSent, maxAnswer})
+	if err == nil && made.Number <= 0 {
+		err = fmt.Errorf("%w: an issue without a number", ErrUnavailable)
+	}
+	return made.Number, err
 }

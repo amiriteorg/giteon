@@ -17,11 +17,13 @@ import (
 
 // taskPage is about an issue: what agents get to read, which of them work on it, and what they propose.
 type taskPage struct {
-	forge.Repository
-	Issue       forge.Issue
-	Title, Text string // of the issue, as agents get it
-	Unseen      bool   // it has characters that nobody would see in the forge
-	Seen        string // names this text
+	codePage
+	Issue  forge.Issue
+	Title  string
+	Text   words
+	Unseen bool   // the title has characters that nobody would see in the forge
+	Seen   string // names this title and text
+	talk
 
 	Task    *tasks.Task // nil if nobody has given it to agents
 	Changed bool        // it has another text now
@@ -95,87 +97,101 @@ type run struct{ Kind, Text string }
 
 func (s *site) registerTasks(mux *http.ServeMux) {
 	const page = "/repositories/{id}/tasks/{number}"
-	mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { s.task(w, r, nil) })
-	mux.HandleFunc("POST "+page+"/give", func(w http.ResponseWriter, r *http.Request) {
-		s.task(w, r, func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error {
-			var chosen []int64
-			for _, value := range r.PostForm["agent"] {
-				id, err := strconv.ParseInt(value, 10, 64)
-				if err != nil {
-					return tasks.ErrAgents
-				}
-				chosen = append(chosen, id)
+	mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) {
+		of, _ := s.task(r)
+		s.about(w, r, of)
+	})
+	on := func(name string, do func(ctx context.Context, access string, p *taskPage, person, issue int64, r *http.Request) error) {
+		mux.HandleFunc("POST "+page+"/"+name, func(w http.ResponseWriter, r *http.Request) {
+			of, p := s.task(r)
+			of.do = func(ctx context.Context, access string, person, issue int64) error {
+				return do(ctx, access, p, person, issue, r)
 			}
-			return s.tasks.Give(ctx, access, person, p.Repository, issue, r.PostFormValue("seen"), chosen)
+			s.about(w, r, of)
 		})
-	})
-	mux.HandleFunc("POST "+page+"/end", func(w http.ResponseWriter, r *http.Request) {
-		s.task(w, r, func(ctx context.Context, _ string, person int64, p *taskPage, issue int64) error {
-			return s.tasks.End(ctx, person, p.Repository, issue)
-		})
-	})
-	mux.HandleFunc("POST "+page+"/merge", func(w http.ResponseWriter, r *http.Request) {
-		s.task(w, r, func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error {
-			agent, err := strconv.ParseInt(r.PostFormValue("agent"), 10, 64)
+	}
+	on("give", func(ctx context.Context, access string, p *taskPage, person, issue int64, r *http.Request) error {
+		var chosen []int64
+		for _, value := range r.PostForm["agent"] {
+			id, err := strconv.ParseInt(value, 10, 64)
 			if err != nil {
-				return tasks.ErrNoTask
+				return tasks.ErrAgents
 			}
-			return s.noted(ctx, s.tasks.Merge(ctx, access, person, p.Repository, issue, agent, r.PostFormValue("seen")))
-		})
+			chosen = append(chosen, id)
+		}
+		return s.tasks.Give(ctx, access, person, p.Repository, issue, r.PostFormValue("seen"), chosen)
+	})
+	on("end", func(ctx context.Context, _ string, p *taskPage, person, issue int64, _ *http.Request) error {
+		return s.tasks.End(ctx, person, p.Repository, issue)
+	})
+	on("merge", func(ctx context.Context, access string, p *taskPage, person, issue int64, r *http.Request) error {
+		agent, err := strconv.ParseInt(r.PostFormValue("agent"), 10, 64)
+		if err != nil {
+			return tasks.ErrNoTask
+		}
+		return s.noted(ctx, s.tasks.Merge(ctx, access, person, p.Repository, issue, agent, r.PostFormValue("seen")))
+	})
+	s.registerTalk(mux, page, func(r *http.Request) (*subject, *codePage, *talk) {
+		of, p := s.task(r)
+		return of, &p.codePage, &p.talk
 	})
 }
 
-// task does what a form asks for, and shows the page.
-func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error) {
-	p := &taskPage{}
-	page := subject{part: "tasks", repository: &p.Repository, problem: &p.Problem,
-		read: func(ctx context.Context, access string, issue int64) error { return s.readTask(ctx, access, p, issue) },
-		show: func(c *content) { c.Title, c.Task = p.Title, p }}
-	if do != nil {
-		page.do = func(ctx context.Context, access string, person, issue int64) error {
-			return do(ctx, access, person, p, issue)
-		}
-	}
-	s.about(w, r, page)
+func (s *site) task(r *http.Request) (*subject, *taskPage) {
+	p := &taskPage{codePage: codePage{Here: "issue", AsText: r.URL.Query().Get("as") == "text"}}
+	return &subject{part: "tasks", repository: &p.Repository, problem: &p.Problem,
+		read: func(ctx context.Context, access string, person, issue int64) error {
+			return s.readTask(ctx, access, p, person, issue)
+		},
+		show: func(c *content) { c.Title, c.Task = p.Title, p }}, p
 }
 
 // subject is the issue or the pull request that a page is about.
 type subject struct {
 	part       string // of the address
+	whole      bool   // there is no number after that, because it is about all of them
 	repository *forge.Repository
 	problem    *string
 	do         func(ctx context.Context, access string, person, number int64) error // what a form asks for, or nil
-	read       func(ctx context.Context, access string, number int64) error
+	then       string                                                               // what comes after the address then
+	read       func(ctx context.Context, access string, person, number int64) error
 	show       func(c *content)
 }
 
 // about does what a form asks for, and shows the page. What a form asks for is not done a second time if somebody loads
 // the page again.
-func (s *site) about(w http.ResponseWriter, r *http.Request, p subject) {
+func (s *site) about(w http.ResponseWriter, r *http.Request, p *subject) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	number, wrong := strconv.ParseInt(r.PathValue("number"), 10, 64)
-	if err != nil || wrong != nil || id <= 0 || number <= 0 {
-		s.notFound(w)
+	if err != nil || id <= 0 || !p.whole && (wrong != nil || number <= 0) {
+		s.notFound(w, r)
 		return
 	} else if err := r.ParseForm(); err != nil {
-		s.show(w, http.StatusBadRequest, content{Title: "That was too much", Text: "Giteon couldn't read the form.", Link: "/", Action: "Go to your repositories"})
+		s.show(w, r, http.StatusBadRequest, content{Title: "That was too much", Text: "Giteon couldn't read the form.", Link: "/", Action: "Go to your repositories"})
 		return
 	}
-	wanted := strconv.FormatInt(id, 10) + "/" + p.part + "/" + strconv.FormatInt(number, 10)
+	here := strconv.FormatInt(id, 10)
+	wanted := here + "/" + p.part
+	if !p.whole {
+		here = wanted + "/" + strconv.FormatInt(number, 10)
+		wanted = here
+	}
 	s.look(w, r, wanted, func(ctx context.Context, access string, user forge.User, c *content) (err error) {
 		if *p.repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
 		}
 		if p.do != nil {
 			if err := p.do(ctx, access, user.ID, number); err == nil {
-				c.to = repositories + wanted
+				c.to = repositories + here + p.then
 				return nil
-			} else if *p.problem = refusal(err); *p.problem == "" {
-				return err
+			} else if !errors.Is(err, errNotYet) {
+				if *p.problem = refusal(err); *p.problem == "" {
+					return err
+				}
+				c.status, c.ended = http.StatusUnprocessableEntity, *p.problem
 			}
-			c.status, c.ended = http.StatusUnprocessableEntity, *p.problem
 		}
-		if err := p.read(ctx, access, number); err != nil {
+		if err := p.read(ctx, access, user.ID, number); err != nil {
 			return err
 		}
 		p.show(c)
@@ -184,16 +200,17 @@ func (s *site) about(w http.ResponseWriter, r *http.Request, p subject) {
 }
 
 // readTask finds out everything that the page shows.
-func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue int64) (err error) {
+func (s *site) readTask(ctx context.Context, access string, p *taskPage, person, issue int64) (err error) {
 	ctx, cancel := context.WithTimeout(ctx, LongestLook)
 	defer cancel()
 	if p.Issue, err = s.forge.Issue(ctx, access, p.Repository, issue); err != nil {
 		return err
 	}
-	var unseen [2]bool
-	p.Title, unseen[0] = inProse(p.Issue.Title)
-	p.Text, unseen[1] = inProse(p.Issue.Text)
-	p.Seen, p.Unseen, p.Usable = s.tasks.Seen(p.Issue), unseen[0] || unseen[1], tasks.Usable(p.Repository)
+	p.Title, p.Unseen = inProse(p.Issue.Title)
+	p.Seen, p.Usable = s.tasks.Seen(p.Issue), tasks.Usable(p.Repository)
+	if err := s.hear(ctx, access, p, person); err != nil {
+		return err
+	}
 	if !p.Permissions.Pull {
 		return nil
 	}
@@ -250,6 +267,36 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 	})
 	p.compare()
 	return nil
+}
+
+// hear makes pages of the issue and of what people say below it. What an agent reads and nobody would see there makes Giteon show the issue as
+// it is written.
+func (s *site) hear(ctx context.Context, access string, p *taskPage, person int64) error {
+	var comments []forge.Comment
+	if p.Issue.Comments > 0 {
+		var err error
+		if comments, err = s.forge.Comments(ctx, access, p.Repository, p.Issue.Number); errors.Is(err, forge.ErrSignedOut) {
+			return err
+		} else if err != nil {
+			p.Silent = true
+		}
+	}
+	left := allOfIt
+	p.Text = p.words(p.Issue.Text, p.Issue.Cut, "", "", &left)
+	if made := p.Text.Prose; made != nil && (made.Hidden > 0 || made.Unseen) {
+		p.Text = asWritten(p.Issue.Text, p.Issue.Cut, &left)
+	}
+	p.listen(commented(comments), &p.codePage, p.Itself(), &left)
+	p.may(p.Issue, person, &p.codePage)
+	return nil
+}
+
+// Number is what the forge calls it, for people.
+func (p *taskPage) Number() string { return "#" + strconv.FormatInt(p.Issue.Number, 10) }
+
+// Itself leads to this page.
+func (p *taskPage) Itself() string {
+	return p.address("tasks/"+strconv.FormatInt(p.Issue.Number, 10), "", nil)
 }
 
 func (p *proposal) Open() bool { return p.State == "open" }
@@ -417,14 +464,6 @@ func describe(f *compare.File) side {
 	return one
 }
 
-// issue is one in the list of a repository.
-type issue struct {
-	forge.Issue
-	Title     string
-	Agents    []string // that work on it
-	Proposals int
-}
-
 const mostIssues, shownIssues = 20, 8
 
 // readIssues finds out what there is to do in a repository. The issues that agents work on come first.
@@ -449,13 +488,7 @@ func (s *site) readIssues(ctx context.Context, access string, p *repositoryPage)
 	for _, i := range list {
 		one := issue{Issue: i}
 		one.Title, _ = inProse(i.Title)
-		if at := slices.IndexFunc(given, func(t tasks.Task) bool { return t.Issue == i.Number }); at >= 0 {
-			for _, m := range given[at].Members {
-				if one.Agents = append(one.Agents, m.Agent.Name); m.Proposal != nil {
-					one.Proposals++
-				}
-			}
-		}
+		one.tell(given)
 		p.ToDo = append(p.ToDo, one)
 	}
 	slices.SortStableFunc(p.ToDo, func(a, b issue) int { return min(len(b.Agents), 1) - min(len(a.Agents), 1) })
@@ -490,8 +523,11 @@ func (g group) Meets() (n int) {
 
 // refusal says why something wasn't done, and what somebody can do about it. It returns nothing if the whole page has failed.
 func refusal(err error) string {
+	var known objection
 	if errors.Is(err, forge.ErrConsent) {
 		return ""
+	} else if errors.As(err, &known) {
+		return string(known)
 	}
 	for _, known := range []struct {
 		err  error

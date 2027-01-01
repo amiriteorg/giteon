@@ -54,6 +54,12 @@ type content struct {
 type issue struct {
 	number             int64
 	title, text, state string
+	by                 int64  // who has opened it: Carol, if not set
+	before             string // who has opened it on another server
+	opened             time.Time
+	locked             bool // somebody has closed it to others
+	comments           []map[string]any
+	needs              int64 // another one that has to be closed first
 }
 
 // ours returns the hooks that send messages to Giteon.
@@ -191,18 +197,17 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			answer(w, 502, nil)
 			return
 		}
-		if r.FormValue("type") == "issues" && r.FormValue("state") == "open" && r.FormValue("sort") == "recentupdate" {
-			var open []issue
-			for _, i := range c.issues {
-				if i.state == "open" {
-					open = append(open, i)
-				}
-			}
-			page(w, r, open, issue.answer)
+		state, sort := r.FormValue("state"), r.FormValue("sort")
+		if !slices.Contains([]string{"open", "closed", "all"}, state) || !slices.Contains([]string{"recentupdate", "latest"}, sort) || r.FormValue("type") != "issues" && r.FormValue("type") != "pulls" {
+			answer(w, 422, nil)
 			return
 		}
-		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || !slices.Contains([]string{"recentupdate", "latest"}, r.FormValue("sort")) {
-			answer(w, 422, nil)
+		if r.FormValue("type") == "issues" {
+			some := slices.DeleteFunc(slices.Clone(c.issues), func(i issue) bool { return state != "all" && i.state != state })
+			if sort == "latest" {
+				slices.SortFunc(some, func(a, b issue) int { return cmp.Compare(b.number, a.number) })
+			}
+			page(w, r, some, issue.answer)
 			return
 		}
 		f.listed(w, r, map[int64]*content{id: c})

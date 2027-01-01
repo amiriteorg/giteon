@@ -26,7 +26,7 @@ import (
 
 func (i issue) answer() any {
 	return map[string]any{"number": i.number, "title": i.title, "body": i.text, "state": i.state, "html_url": fmt.Sprintf("https://forge.example/issues/%d", i.number),
-		"user": map[string]any{"id": 9, "login": "carol"}, "pull_request": nil}
+		"user": map[string]any{"id": cmp.Or(i.by, 9), "login": map[bool]string{true: "carol", false: "alice"}[i.by == 0]}, "pull_request": nil, "created_at": i.opened, "comments": len(i.comments), "is_locked": i.locked, "original_author": i.before}
 }
 
 func (c *content) mergeStyle() string {
@@ -107,10 +107,33 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 		return nil
 	}
 	// For a change of the pull request itself, Forgejo counts its lines. So Giteon must not ask for that.
-	in("PATCH issues/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+	in("PATCH issues/{number}", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
 		var body map[string]string
-		if p := find(w, r, c); p != nil && json.NewDecoder(r.Body).Decode(&body) == nil {
-			p.title, p.text, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), time.Now()
+		if json.NewDecoder(r.Body).Decode(&body) != nil {
+			answer(w, 422, nil)
+			return
+		}
+		if at := slices.IndexFunc(c.issues, func(i issue) bool { return strconv.FormatInt(i.number, 10) == r.PathValue("number") }); at >= 0 {
+			i := &c.issues[at]
+			switch {
+			case i.by != who(r) && !f.writes(id, who(r)):
+				answer(w, 403, nil)
+			case body["state"] == "closed" && slices.ContainsFunc(c.issues, func(other issue) bool { return other.number == i.needs && other.state == "open" }):
+				answer(w, 412, map[string]any{"message": "cannot close this issue because it still has open dependencies"})
+			default:
+				i.state = cmp.Or(body["state"], i.state)
+				answer(w, 201, i.answer())
+			}
+			return
+		}
+		switch p := find(w, r, c); {
+		case p == nil:
+		case p.by != who(r) && !f.writes(id, who(r)):
+			answer(w, 403, nil)
+		case p.merged && body["state"] != "":
+			answer(w, 412, map[string]any{"message": "cannot change state of this pull request, it was already merged"})
+		default:
+			p.title, p.text, p.state, p.updated = cmp.Or(body["title"], p.title), cmp.Or(body["body"], p.text), cmp.Or(body["state"], p.state), time.Now()
 			answer(w, 201, p.answer())
 		}
 	})
@@ -119,10 +142,65 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			page(w, r, p.reviews, func(one map[string]any) any { return one })
 		}
 	})
+	said := func(w http.ResponseWriter, r *http.Request, c *content) (comments *[]map[string]any, locked bool) {
+		for i := range c.issues {
+			if strconv.FormatInt(c.issues[i].number, 10) == r.PathValue("number") {
+				return &c.issues[i].comments, c.issues[i].locked
+			}
+		}
+		if p := find(w, r, c); p != nil {
+			return &p.comments, false
+		}
+		return nil, false
+	}
 	in("GET issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
-		if p := find(w, r, c); p != nil { // Forgejo has no pages for them
-			w.Header().Set("X-Total-Count", strconv.Itoa(len(p.comments)))
-			answer(w, 200, slices.Concat([]map[string]any{}, p.comments))
+		if comments, _ := said(w, r, c); comments != nil { // Forgejo has no pages for them
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(*comments)))
+			answer(w, 200, slices.Concat([]map[string]any{}, *comments))
+		}
+	})
+	in("POST issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
+		var body struct{ Body string }
+		comments, locked := said(w, r, c)
+		switch {
+		case comments == nil:
+		case id == f.archived:
+			answer(w, 423, map[string]any{"message": "<Repository> is archived"})
+		case locked && !f.writes(id, who(r)):
+			answer(w, 403, nil)
+		case json.NewDecoder(r.Body).Decode(&body) != nil || body.Body == "":
+			answer(w, 422, map[string]any{"message": "[Body]: Required"})
+		default:
+			n, now := len(*comments)+1, time.Now()
+			*comments = append(*comments, map[string]any{"id": n, "user": map[string]any{"id": who(r), "login": f.users[who(r)]}, "body": body.Body, "html_url": fmt.Sprintf("https://forge.example/said/%d", n), "created_at": now, "updated_at": now})
+			if c.lost {
+				answer(w, 502, nil)
+				return
+			}
+			answer(w, 201, (*comments)[n-1])
+		}
+	})
+	in("POST issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
+		var body struct{ Title, Body string }
+		switch {
+		case id == f.archived:
+			answer(w, 423, map[string]any{"message": "<Repository> is archived"})
+		case json.NewDecoder(r.Body).Decode(&body) != nil || body.Title == "":
+			answer(w, 422, map[string]any{"message": "[Title]: Required"})
+		default:
+			one := issue{number: 1, title: body.Title, text: body.Body, state: "open", by: who(r), opened: time.Now()}
+			for _, i := range c.issues {
+				one.number = max(one.number, i.number+1)
+			}
+			for _, p := range c.pulls {
+				one.number = max(one.number, p.number+1)
+			}
+			c.issues = append(c.issues, one)
+			if c.lost {
+				answer(w, 502, nil)
+				return
+			}
+			answer(w, 201, one.answer())
 		}
 	})
 	in("POST pulls/{number}/merge", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
@@ -200,7 +278,7 @@ func newWork(t *testing.T) *taskWork {
 	w.alice, w.bob = w.signIn(t, alice), w.signIn(t, bob)
 	w.history(1, map[string]string{"main": name("m2")}, name("m1")+" - Begin", name("m2")+" "+name("m1")+" Go on")
 	w.forge.set(func() {
-		w.forge.content[1].issues = []issue{{7, "Count the waves", "All of them.\n<!-- and nobody sees this -->", "open"}, {8, "Another", "", "open"}}
+		w.forge.content[1].issues = []issue{{number: 7, title: "Count the waves", text: "All of them.\n<!-- and nobody sees this -->", state: "open"}, {number: 8, title: "Another", state: "open"}}
 		w.forge.content[1].diffs = map[string]string{}
 	})
 	for _, agent := range []string{"fixer", "scout"} {
@@ -393,8 +471,8 @@ func TestTask(t *testing.T) {
 	}
 
 	// Nobody else can merge: not somebody who only reads, and not an agent with everything that it has.
-	if strings.Contains(w.want(t, w.bob, page7, 200), "<form method=\"post\" action=\"/repositories") {
-		t.Error("Bob, who may only read, gets a form")
+	if body := w.want(t, w.bob, page7, 200); strings.Count(body, `action="/repositories`) != 1 || !strings.Contains(body, `action="`+page7+`/comment#say"`) {
+		t.Errorf("Bob, who may only read, gets more than the form for a comment: %s", body)
 	}
 	seen := w.seen(t, "scout")
 	if status, answer := w.merge(t, w.bob, "scout", seen); status != 422 || problemOf(answer) != "Only people who may write to this repository can do that." {
@@ -2183,7 +2261,7 @@ func TestTheBeginningStays(t *testing.T) {
 func TestNothingIsHidden(t *testing.T) {
 	w := newWork(t)
 	w.change(func(c *content) { c.issues[0].text = "Count.\u200bHidden\U000e0041" })
-	if body := signs(w.want(t, w.alice, page7, 200)); !strings.Contains(body, "Count.‹U+200B›Hidden‹U+E0041›") || !strings.Contains(body, "There are characters in it that the forge doesn") {
+	if body := signs(w.want(t, w.alice, page7, 200)); !strings.Contains(body, "Count.‹U+200B›Hidden‹U+E0041›") || !strings.Contains(body, "There are characters in it that nobody would see") {
 		t.Errorf("the issue: %s", body)
 	}
 	w.give(t, "fixer")

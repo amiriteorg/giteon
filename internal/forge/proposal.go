@@ -17,21 +17,33 @@ type Issue struct {
 	Number      int64     `json:"number"`
 	Title       string    `json:"title"`
 	Text        string    `json:"body"`
-	Cut         bool      `json:"-"` // there is more of the text, if it is from PullIssue
+	Cut         bool      `json:"-"` // there is more of the text, if it is from Issue or PullIssue
 	State       string    `json:"state"`
 	HTMLURL     string    `json:"html_url"`
 	User        User      `json:"user"`
 	Before      string    `json:"original_author"` // as in a comment
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
+	ClosedAt    time.Time `json:"closed_at"`
+	Comments    int       `json:"comments"`
+	Locked      bool      `json:"is_locked"` // only people who may write can comment on it
 	PullRequest *struct {
 		Merged bool `json:"merged"`
+		Draft  bool `json:"draft"`
 	} `json:"pull_request"`
 }
 
+// issue returns one or a pull request, with the beginning of a long text.
+func (c *Client) issue(ctx context.Context, access string, r Repository, number int64) (i Issue, err error) {
+	_, err = c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, marked{&i})
+	i.Title, _ = whole(i.Title)
+	i.Text, i.Cut = whole(i.Text)
+	return i, err
+}
+
 // Issue returns one, or ErrNotFound if there is none that the person may see. A pull request isn't one.
-func (c *Client) Issue(ctx context.Context, access string, r Repository, number int64) (i Issue, err error) {
-	_, err = c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, &i)
+func (c *Client) Issue(ctx context.Context, access string, r Repository, number int64) (Issue, error) {
+	i, err := c.issue(ctx, access, r, number)
 	if err == nil && i.Number != number {
 		err = fmt.Errorf("%w: another issue than asked for", ErrUnavailable)
 	} else if err == nil && i.PullRequest != nil {
@@ -42,13 +54,11 @@ func (c *Client) Issue(ctx context.Context, access string, r Repository, number 
 
 // PullIssue returns the issue that a pull request is too. For the pull request itself, the forge would count all lines in it,
 // and whoever can push there decides how long that takes.
-func (c *Client) PullIssue(ctx context.Context, access string, r Repository, number int64) (i Issue, err error) {
-	_, err = c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, marked{&i})
+func (c *Client) PullIssue(ctx context.Context, access string, r Repository, number int64) (Issue, error) {
+	i, err := c.issue(ctx, access, r, number)
 	if err == nil && (i.Number != number || i.PullRequest == nil || i.State != "open" && i.State != "closed") {
 		err = fmt.Errorf("%w: no pull request where there should be one", ErrUnavailable)
 	}
-	i.Title, _ = whole(i.Title)
-	i.Text, i.Cut = whole(i.Text)
 	return i, err
 }
 

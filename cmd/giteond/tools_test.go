@@ -215,7 +215,7 @@ func TestToolsRefuse(t *testing.T) {
 	// The agent has a task in another repository too. The other agent has one that nobody else hears of.
 	w.history(2, map[string]string{"main": name("m2")}, name("m1")+" - Begin", name("m2")+" "+name("m1")+" Go on")
 	w.forge.set(func() {
-		w.forge.content[2].issues = []issue{{9, "Count the boats", "All of them.", "open"}, {10, "Count the gulls", "", "open"}}
+		w.forge.content[2].issues = []issue{{number: 9, title: "Count the boats", text: "All of them.", state: "open"}, {number: 10, title: "Count the gulls", state: "open"}}
 	})
 	for agent, page := range map[string]string{"fixer": "/repositories/2/tasks/9", "scout": "/repositories/2/tasks/10"} {
 		w.call(t, w.alice, "PUT", "/api/v1/repos/2/agents/"+w.ids[agent], in(time.Hour), 200, apitest.Access)

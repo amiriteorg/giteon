@@ -4,27 +4,13 @@ import (
 	"cmp"
 	"context"
 	"errors"
-	"html"
-	"html/template"
 	"net/http"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/amiriteorg/giteon/internal/forge"
 	"github.com/amiriteorg/giteon/internal/tasks"
 )
-
-const (
-	mostSaid  = 100     // comments and reviews, the last ones
-	mostWords = 4 << 20 // bytes of HTML in all of them
-)
-
-// space is what is left on a page for what people have written.
-type space struct {
-	read int // bytes that Giteon reads as Markdown. What comes then is there as somebody has written it
-	made int // and bytes of HTML that it writes. What doesn't fit is only in the forge
-}
 
 // pullPage is about a pull request: what it changes, what people say about it, and the form that merges it. Where its texts and files lead,
 // it is the page of its last commit.
@@ -40,52 +26,35 @@ type pullPage struct {
 
 	By  string // the agent that proposes it, if one does
 	For int64  // the issue for which it does
-
-	Said    []said
-	Earlier int  // that aren't here
-	Silent  bool // some of it couldn't be read
-}
-
-// words are what somebody has written to others.
-type words struct {
-	Prose   *prose
-	Written string        // where the text is as somebody has written it
-	Plain   template.HTML // the same here, if there is no page of it
-	Unseen  bool
-	Cut     bool
-	Long    bool // there is no room for it
-}
-
-// said is a comment or a review.
-type said struct {
-	By, Does string
-	At       time.Time
-	Later    bool // somebody has changed it since
-	Before   bool // it is about an earlier commit
-	Lines    int  // comments on single lines
-	Address  string
-	Text     words
+	talk
 }
 
 func (s *site) registerPulls(mux *http.ServeMux) {
 	const page = "/repositories/{id}/pulls/{number}"
-	mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) { s.pull(w, r, false) })
-	mux.HandleFunc("POST "+page+"/merge", func(w http.ResponseWriter, r *http.Request) { s.pull(w, r, true) })
-}
-
-func (s *site) pull(w http.ResponseWriter, r *http.Request, merge bool) {
-	p := &pullPage{codePage: codePage{Here: "pull", AsText: r.FormValue("as") == "text"}}
-	page := subject{part: "pulls", repository: &p.Repository, problem: &p.Problem,
-		read: func(ctx context.Context, access string, number int64) error {
-			return s.readPull(ctx, access, p, number)
-		},
-		show: func(c *content) { c.Title, c.Pull = p.Title+" · "+p.FullName, p }}
-	if merge {
-		page.do = func(ctx context.Context, access string, person, number int64) error {
+	mux.HandleFunc("GET "+page, func(w http.ResponseWriter, r *http.Request) {
+		of, _ := s.pull(r)
+		s.about(w, r, of)
+	})
+	mux.HandleFunc("POST "+page+"/merge", func(w http.ResponseWriter, r *http.Request) {
+		of, p := s.pull(r)
+		of.do = func(ctx context.Context, access string, person, number int64) error {
 			return s.noted(ctx, s.tasks.MergePull(ctx, access, person, p.Repository, number, r.PostFormValue("seen")))
 		}
-	}
-	s.about(w, r, page)
+		s.about(w, r, of)
+	})
+	s.registerTalk(mux, page, func(r *http.Request) (*subject, *codePage, *talk) {
+		of, p := s.pull(r)
+		return of, &p.codePage, &p.talk
+	})
+}
+
+func (s *site) pull(r *http.Request) (*subject, *pullPage) {
+	p := &pullPage{codePage: codePage{Here: "pull", AsText: r.URL.Query().Get("as") == "text"}}
+	return &subject{part: "pulls", repository: &p.Repository, problem: &p.Problem,
+		read: func(ctx context.Context, access string, person, number int64) error {
+			return s.readPull(ctx, access, p, person, number)
+		},
+		show: func(c *content) { c.Title, c.Pull = p.Title+" · "+p.FullName, p }}, p
 }
 
 // noted keeps in the log what the person can't do anything about.
@@ -96,7 +65,7 @@ func (s *site) noted(ctx context.Context, err error) error {
 	return err
 }
 
-func (s *site) readPull(ctx context.Context, access string, p *pullPage, number int64) (err error) {
+func (s *site) readPull(ctx context.Context, access string, p *pullPage, person, number int64) (err error) {
 	if p.Title = "#" + strconv.FormatInt(number, 10); !p.Permissions.Pull {
 		return nil
 	}
@@ -138,9 +107,13 @@ func (s *site) readPull(ctx context.Context, access string, p *pullPage, number 
 		p.Title, p.Unseen = inProse(p.Look.Title)
 		p.Issue.Text, p.Issue.Cut = p.Look.Text, p.Look.NotAll
 	}
-	p.listen(comments, reviews)
+	left := allOfIt
+	p.Text = p.words(p.Issue.Text, p.Issue.Cut, "", p.Itself(), &left)
+	p.listen(append(commented(comments), p.reviewed(reviews)...), &p.codePage, p.Itself(), &left)
 	shown := !p.Silent && p.Earlier == 0 && !slices.ContainsFunc(p.Said, func(one said) bool { return one.Text.Long })
 	p.Look = s.tasks.With(p.Look, tasks.Said{Comments: comments, Reviews: reviews}, shown)
+	p.may(p.Issue, person, &p.codePage)
+	p.Closes = p.Closes && !p.Merged()
 	return nil
 }
 
@@ -186,21 +159,8 @@ func (s *site) readWorkOf(ctx context.Context, access string, p *pullPage, numbe
 	return errors.Join(errs[:]...)
 }
 
-// listen puts together what people have said, in the order in which they did.
-func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
-	type one struct {
-		said
-		text string
-		cut  bool
-	}
-	var all []one
-	for _, c := range comments {
-		its := one{said{By: c.User.Login, Does: "wrote", At: c.At, Later: c.UpdatedAt.Sub(c.At) > time.Second, Address: c.HTMLURL}, c.Text, c.Cut}
-		if c.Before != "" {
-			its.By = elsewhere(c.Before)
-		}
-		all = append(all, its)
-	}
+// reviewed is what reviewers say. They can have seen an earlier commit.
+func (p *pullPage) reviewed(reviews []forge.Review) (all []one) {
 	for _, r := range reviews {
 		does := map[string]string{"APPROVED": "approves it", "REQUEST_CHANGES": "asks for changes", "COMMENT": "wrote"}[r.State]
 		if does == "" || r.State == "COMMENT" && r.Text == "" && r.Lines == 0 { // somebody was asked for one, or hasn't sent it
@@ -213,43 +173,7 @@ func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
 		}
 		all = append(all, one{said{By: r.User.Login, Does: does, At: r.At, Before: r.Commit != "" && p.Commit.ID != "" && r.Commit != p.Commit.ID, Lines: r.Lines, Address: r.HTMLURL}, r.Text, r.Cut})
 	}
-	slices.SortStableFunc(all, func(a, b one) int { return a.At.Compare(b.At) })
-	p.Earlier = max(0, len(all)-mostSaid)
-	all = all[p.Earlier:]
-	left := space{read: longestProse, made: mostWords}
-	p.Text = p.words(p.Issue.Text, p.Issue.Cut, "", &left)
-	p.Said = make([]said, len(all))
-	for i, one := range slices.Backward(all) { // if there is too much, the last ones are more important
-		one.Text = p.words(one.text, one.cut, "s"+strconv.Itoa(i+1)+"-", &left)
-		p.Said[i] = one.said
-	}
-}
-
-// words makes a page of a text, as long as there is something left for that. Own keeps its anchors apart from those of others.
-func (p *pullPage) words(text string, cut bool, own string, left *space) words {
-	if text == "" {
-		return words{}
-	}
-	if !p.AsText && len(text) <= left.read {
-		left.read -= len(text)
-		made, err := readProse(text, whereTo{link: func(to string) string { return p.leads("", to) }, picture: func(to string) string {
-			if p.Commit.ID == "" {
-				return ""
-			}
-			return p.shows("", to)
-		}, own: own})
-		if err == nil && len(made.HTML) <= left.made {
-			left.made -= len(made.HTML)
-			return words{Prose: &made, Written: p.Itself() + "?as=text", Unseen: made.Unseen, Cut: cut}
-		}
-	}
-	shown, unseen := inProse(text)
-	plain := html.EscapeString(shown)
-	if len(plain) > left.made {
-		return words{Long: true}
-	}
-	left.made -= len(plain)
-	return words{Plain: template.HTML(plain), Unseen: unseen, Cut: cut}
+	return all
 }
 
 // Number is what the forge calls it, for people.

@@ -340,7 +340,7 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 		return nil, ErrForbidden
 	case http.StatusNotFound:
 		return nil, ErrNotFound
-	case http.StatusConflict, http.StatusMethodNotAllowed: // the latter if a rule of the repository is against it
+	case http.StatusConflict, http.StatusMethodNotAllowed, http.StatusPreconditionFailed, http.StatusLocked: // a rule or the state of something is against it
 		var why struct{ Message string }
 		_ = json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&why)
 		if refused := (&Refused{why.Message}); res.StatusCode == http.StatusConflict {

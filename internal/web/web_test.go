@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -36,6 +37,9 @@ func pages(t *testing.T) map[string]string {
 	history.Here, history.Path, history.History = "commits", "a", &codeHistory{List: commits, All: 2, Newer: "/repositories/1/commits", Older: "/repositories/1/commits"}
 	change.Here, change.Change = "commit", &codeChange{Title: "x", Text: "y", Unseen: true, Cut: true, Files: []changedFile{{side: side{Kind: "new", What: "file", Parts: []piece{{Runs: []run{{"comes", "+x"}}}}}, Title: "a", Address: "/repositories/1/files/a"}}}
 	missing.Missing = true
+	one := forge.Issue{Number: 3, Title: "x", State: "open", HTMLURL: "https://git.example/maria/one/issues/3", Comments: 1}
+	said := talk{Said: []said{{By: "jonas", Does: "wrote", At: now, Lines: 1, Address: "https://git.example/maria/one/issues/3#c", Text: words{Plain: "z", Cut: true}}}, Earlier: 1, Silent: true, Talks: true, Draft: "a", Preview: &words{Plain: "a", Unseen: true}, Wrong: "No.", Closes: true}
+	change.History = &codeHistory{List: commits, All: 2}
 	all := map[string]string{}
 	for name, c := range map[string]content{
 		"folder":           {Title: "Files", Person: "maria", Code: &folder},
@@ -46,12 +50,16 @@ func pages(t *testing.T) map[string]string {
 		"repository":       {Title: "maria/one", Person: "maria", Repository: open},
 		"empty repository": {Title: "maria/one", Person: "maria", Repository: &empty},
 		"hidden code":      {Title: "maria/one", Person: "maria", Repository: &repositoryPage{Repository: repositories[0]}},
+		"issue":            {Title: "x", Person: "maria", Task: &taskPage{codePage: code, Issue: one, Title: "x", Text: words{Plain: "y"}, talk: said}},
+		"pull request":     {Title: "x", Person: "maria", Pull: &pullPage{codePage: change, Issue: one, Title: "x", talk: said}},
+		"issues":           {Title: "Issues", Person: "maria", Issues: &issuePage{codePage: codePage{Repository: open.Repository, Here: "issues"}, List: []issue{{Issue: one, Title: "x", Agents: []string{"fixer"}, Proposals: 1}}, All: 70, Number: 2}},
+		"new issue":        {Title: "A new issue", Person: "maria", Issues: &issuePage{codePage: codePage{Repository: open.Repository, Here: "issues"}, New: true, Problem: "No.", talk: said}},
 		"front":            {Front: "https://giteon.example"},
 		"repositories":     {Title: "Repositories", Person: "maria", Forge: "https://git.example/", Repositories: repositories, Working: map[int64][]string{1: {"fixer"}}, Skipped: 1, More: true, Waiting: []forge.Waiting{{Number: 1, Title: "x"}}},
 		"none":             {Title: "Repositories", Person: "maria", Forge: "https://git.example/"},
 		"agents": {Title: "Agents", Person: "maria", Agents: &agentsPage{Days: []int{1}, URL: "https://giteon.example/", Repositories: repositories, Problem: "No.", Key: "key", KeyOf: "fixer",
 			List: []agentView{{fixer, []place{in}}}, Others: []guest{{fixer, "jonas", in}}}},
-		"message": {Title: "No", Text: "No.", Link: "/", Action: "Back", RequestID: "1"},
+		"message": {Title: "No", Text: "No.", Link: "/", Action: "Back", RequestID: "1", Written: []string{"a"}, Longer: true},
 	} {
 		var b strings.Builder
 		if err := page.Execute(&b, c); err != nil {
@@ -129,10 +137,10 @@ func TestLinksToTheForge(t *testing.T) {
 	s.fail(w, httptest.NewRequest("GET", "/", nil), forge.ErrForbidden)
 	all["not ready"] = w.Body.String()
 	w = httptest.NewRecorder()
-	s.signedOut(w, nil)
+	s.signedOut(w, httptest.NewRequest("GET", "/", nil))
 	all["signed out"] = w.Body.String()
 	for name, page := range all {
-		if strings.Contains(page, `href="https://git.example/"`) || name != "front" && name != "message" && name != "agents" && !strings.Contains(page, `href="https://git.example/`) {
+		if strings.Contains(page, `href="https://git.example/"`) || !slices.Contains([]string{"front", "message", "agents", "hidden code", "issues", "new issue"}, name) && !strings.Contains(page, `href="https://git.example/`) {
 			t.Errorf("%s has a link to the forge's plain address, or none to the forge: %s", name, page)
 		}
 	}

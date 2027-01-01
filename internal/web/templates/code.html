@@ -5,10 +5,10 @@
       <a class="button plain" href="/repositories/{{.ID}}/commits"{{if or (eq .Here "commits") (eq .Here "commit")}} aria-current="true"{{end}}>Commits</a>
       {{- end}}
       {{- if .Issues}}
-      <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
+      <a class="button plain" href="/repositories/{{.ID}}/issues"{{if or (eq .Here "issues") (eq .Here "issue")}} aria-current="true"{{end}}>Issues</a>
       {{- end}}
       {{- if and .PullRequests .Permissions.Pull}}
-      <a class="button plain" href="{{.HTMLURL}}/pulls"{{if eq .Here "pull"}} aria-current="true"{{end}}>Pull requests</a>
+      <a class="button plain" href="/repositories/{{.ID}}/pulls"{{if or (eq .Here "pulls") (eq .Here "pull")}} aria-current="true"{{end}}>Pull requests</a>
       {{- end}}
     </nav>
 {{- end}}

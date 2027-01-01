@@ -158,7 +158,7 @@ func (f *fakeForge) listed(w http.ResponseWriter, r *http.Request, repositories 
 	var list []found
 	for id, c := range repositories {
 		for _, p := range c.pulls {
-			if p.state == "open" || r.FormValue("state") == "all" {
+			if state := r.FormValue("state"); p.state == cmp.Or(state, "open") || state == "all" {
 				list = append(list, found{p, id})
 			}
 		}
@@ -175,6 +175,7 @@ func (f *fakeForge) listed(w http.ResponseWriter, r *http.Request, repositories 
 			delete(all, missing)
 		}
 		all["pull_request"] = map[string]any{"draft": p.draft, "merged": p.merged}
+		all["comments"], all["original_author"] = len(p.comments), p.odd["original_author"]
 		all["repository"] = map[string]any{"id": p.repository, "full_name": "owner/" + f.name(p.repository)}
 		return all
 	})
@@ -226,7 +227,7 @@ func TestRepositoryPage(t *testing.T) {
 		c.pulls = []pull{
 			{number: 2, state: "open", updated: time.Now().Add(-time.Hour), title: "A <i>topic</i>", from: "topic", source: 1, head: "t1", base: "m3", added: 7},
 			{number: 3, state: "open", updated: time.Now(), title: "From a copy", from: "topic", source: 77, head: "f1", base: "m3", draft: true},
-			{number: 4, state: "open", updated: time.Now().Add(-2 * time.Hour), title: "The same branch again", from: "topic", source: 1, head: "t1", base: "m3"},
+			{number: 4, state: "open", updated: time.Now().Add(-2 * time.Hour), title: "The same branch again", from: "topic", source: 1, head: "t1", base: "m3", odd: map[string]any{"original_author": "trudy"}},
 			{number: 5, state: "open", updated: time.Now().Add(-3 * time.Hour), title: "Into a branch that is gone", from: "agents/fixer/tide", source: 77, head: "f1", into: "release-1"},
 			{number: 6, state: "open", updated: time.Now().Add(-4 * time.Hour), title: "From a branch that is gone", from: "refs/pull/6/head", source: 77, head: "f1", base: "m3"},
 			{number: 1, state: "closed", merged: true, updated: time.Now(), title: "Do it", from: "done", source: 1, head: "d1", base: "m1"}}
@@ -238,7 +239,7 @@ func TestRepositoryPage(t *testing.T) {
 	want := []string{
 		"A From a copy topic in a copy, by carol 1 commit 3 commits behind main See draft #3",
 		"B A &lt;i&gt;topic&lt;/i&gt; topic , by carol 1 commit +7 −0 Up to date with main Review #2",
-		"C The same branch again topic , by carol 1 commit Up to date with main Review #4",
+		"C The same branch again topic , by “trudy” on another server 1 commit Up to date with main Review #4",
 		"D Into a branch that is gone agents/fixer/tide in a copy, by carol 1 commit release-1 is gone Review #5",
 		"E From a branch that is gone by carol 1 commit 3 commits behind main Review #6",
 		"F A strange name a b/c?d , last commit by “the agent fixer” 1 commit Up to date with main Compare a b/c?d and open a pull request",
@@ -250,7 +251,7 @@ func TestRepositoryPage(t *testing.T) {
 		t.Errorf("open work:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 	for _, part := range []string{
-		`<a class="button plain" href="` + s.forge.URL + `/owner/repo/pulls">`, `/compare/main...a%20b/c%3Fd"`, `git clone ` + s.forge.URL + `/owner/repo.git`,
+		`<a class="button plain" href="/repositories/1/pulls">`, `/compare/main...a%20b/c%3Fd"`, `git clone ` + s.forge.URL + `/owner/repo.git`,
 		`>Say more</a>`, `>Do it</a>`, `>Begin</a>`, "See all 4", `<g class="open active" data-track="G">`, `<g class="open" data-track="H">`, ">Let one in</a>"} {
 		if !strings.Contains(body, part) {
 			t.Errorf("the page lacks %s", part)
@@ -965,7 +966,8 @@ func TestWaitingForADecision(t *testing.T) {
 	if got, want := waiting(a), in("In &lt;b&gt;one&lt;/b&gt;", 1)+"\n"+in("In two", 2)+"\n"+in("In four", 4); got != want {
 		t.Errorf("Alice sees\n%s\nwant\n%s", got, want)
 	}
-	if got, want := waiting(b), in("In four", 4); got != want {
+	s.forge.set(func() { s.forge.content[4].pulls[0].odd = map[string]any{"original_author": "trudy"} })
+	if got, want := waiting(b), strings.Replace(in("In four", 4), "carol", "“trudy” on another server", 1); got != want {
 		t.Errorf("Bob sees\n%s\nwant\n%s", got, want)
 	}
 	s.forge.set(func() {

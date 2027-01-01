@@ -498,6 +498,11 @@ func (s *Service) In(ctx context.Context, repository int64) ([]Task, error) {
 	return s.list(ctx, "repository_id = $1 AND expires_at > now()", repository)
 }
 
+// About returns what agents do or did for some issues, and for which issues they have proposed some pull requests.
+func (s *Service) About(ctx context.Context, repository int64, numbers []int64) ([]Task, error) {
+	return s.list(ctx, "repository_id = $1 AND (issue = ANY($2) OR EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND pull = ANY($2)))", repository, numbers)
+}
+
 // For returns the agent that has a key, and its tasks in the repositories where it may work at this moment. Skipped are repositories
 // with tasks about which the forge says too much, and those after the first hundred, about which Giteon doesn't ask.
 func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []Task, skipped int, err error) {

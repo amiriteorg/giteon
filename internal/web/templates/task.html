@@ -4,14 +4,16 @@
   <div class="heading">
     <div>
       <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
-      <h1>{{.Title}}</h1>
+      <h1{{if gt (len .Title) 40}} class="long"{{end}}>{{.Title}}</h1>
+      <p>{{.Number}}{{template "by" .Issue}}, {{template "moment" .Issue.CreatedAt}}</p>
     </div>
-    <nav class="places" aria-label="The issue in the forge">
-      <a class="button plain" href="{{.Issue.HTMLURL}}">Issue #{{.Issue.Number}}</a>
-    </nav>
+    {{template "places" .}}
   </div>
   {{- with .Problem}}
   <p class="problem" role="alert">{{.}}</p>
+  {{- end}}
+  {{- if .Unseen}}
+  <p class="problem">There are characters in its title that nobody would see. Here they look like ‹U+200B›.</p>
   {{- end}}
   {{- if and .Changed .Going}}
   <p class="problem">The issue has changed since {{with .By}}{{.}}{{else}}somebody{{end}} gave it to agents. They can't go on until somebody has read it and given it to them again.</p>
@@ -109,19 +111,32 @@
   </section>
   {{- end}}
   <div class="sides">
-    <section class="asked" aria-labelledby="asked">
-      <h2 id="asked">What the issue says</h2>
-      <p>{{with .Issue.User.Login}}{{.}} has written it. {{end}}Agents get exactly this, and nothing that others say below it.</p>
-      {{- if .Unseen}}
-      <p class="problem">There are characters in it that the forge doesn't show, but that agents read. Here they look like ‹U+200B›.</p>
-      {{- end}}
-      {{- if .Text}}
-      <div class="text">{{.Text}}</div>
-      {{- else}}
-      <p>Only its title.</p>
-      {{- end}}
-    </section>
+    <div>
+      <section class="talk" aria-labelledby="asked">
+        <h2 id="asked">What the issue says</h2>
+        {{- if or .Text.Prose .Text.Plain}}
+        {{- template "words" .Text}}
+        {{- if .Text.Cut}}
+        <p class="note">This is only the beginning. <a href="{{.Issue.HTMLURL}}">See all of it in the forge</a></p>
+        {{- end}}
+        {{- if and .Text.Plain (not .AsText)}}
+        <p class="note">Some of it wouldn't be on a page, so this is what somebody has written, as agents get it.</p>
+        {{- end}}
+        {{- else}}
+        <p class="note">Only its title.</p>
+        {{- end}}
+      </section>
+      {{- template "talk" .}}
+    </div>
     <div class="side">
+      <section class="on-it" aria-labelledby="state">
+        <h2 id="state">{{if eq .Issue.State "open"}}Open{{else}}Closed{{end}}</h2>
+        <p>Agents get the issue <a href="{{.Itself}}{{if not .AsText}}?as=text{{end}}">{{if .AsText}}as others see it on its page{{else}}as it is written{{end}}</a>, and nothing that others say below it.</p>
+        {{- if .Closes}}
+        <form method="post" action="{{.Itself}}/{{if eq .Issue.State "open"}}close{{else}}reopen{{end}}"><button class="plain">{{if eq .Issue.State "open"}}Close it{{else}}Open it again{{end}}</button></form>
+        {{- end}}
+        <p><a href="{{.Issue.HTMLURL}}">See it in the forge</a></p>
+      </section>
       <section class="on-it">
         <h2>{{if .Going}}Agents on it{{else}}Agents{{end}}</h2>
         {{- if .Task}}

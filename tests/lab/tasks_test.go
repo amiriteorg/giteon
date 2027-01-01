@@ -251,8 +251,8 @@ func TestTasks(t *testing.T) {
 		ready(alices)
 		has(a, "2 proposals", "A Add the third by the agent "+bobs.name, "B Guess the third by the agent "+alices.name, "Fits onto main", "They collide here", "+high (guessed)", "lets it run as a program",
 			"makes this link to another place Line 1 +/etc/passwd", "One file can only come from one of them")
-		if strings.Contains(has(c, "2 proposals", "They collide here"), `action="`+page) {
-			t.Error("Carol, who may only read, gets a form")
+		if body := has(c, "2 proposals", "They collide here"); strings.Count(body, `action="`+page) != 1 || !strings.Contains(body, `action="`+page+`/comment#say"`) {
+			t.Error("Carol, who may only read, gets more than the form for a comment")
 		}
 	})
 
