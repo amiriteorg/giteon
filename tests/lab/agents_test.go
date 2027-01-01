@@ -4,6 +4,7 @@ package lab
 
 import (
 	"bytes"
+	"context"
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha1"
@@ -23,6 +24,7 @@ import (
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/record"
 )
 
 // ask sends JSON to Giteon: as the person of the browser, or with an agent's key and an empty browser.
@@ -187,6 +189,167 @@ func TestAgents(t *testing.T) {
 				t.Errorf("version %s of the protocol: %s", version, out)
 			}
 			mustGit(t.TempDir(), "-c", "protocol.version="+version, "clone", "-q", "--depth", "1", "--branch", branch, address, "x")
+		}
+	})
+
+	// Git deletes a branch wherever it is if it doesn't know the commit that the client names, so Giteon asks the forge first (GIT-043).
+	t.Run("it deletes its own branches, where they are", func(t *testing.T) {
+		gone, head := branch+"-gone", mustGit(work, "rev-parse", "HEAD")
+		mustGit(work, "push", "-q", "origin", "HEAD:refs/heads/"+gone)
+		const nothing = "0000000000000000000000000000000000000000"
+		command := strings.Repeat("1", 40) + " " + nothing + " refs/heads/" + gone + "\x00report-status"
+		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", strings.NewReader(fmt.Sprintf("%04x%s0000", len(command)+4, command)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth("agent", token)
+		req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+		res, err := nobody.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		if body, err := io.ReadAll(res.Body); err != nil || !strings.Contains(string(body), "ng refs/heads/"+gone+" it is at another commit") {
+			t.Errorf("deleting it at another commit = %d %s, %v", res.StatusCode, body, err)
+		}
+		if out := mustGit(work, "ls-remote", "origin", "refs/heads/"+gone); !strings.HasPrefix(out, head) {
+			t.Errorf("after that it is at %q, want %s", out, head)
+		}
+		mustGit(work, "push", "-q", "--delete", "origin", gone) // control
+		if out := mustGit(work, "ls-remote", "origin", "refs/heads/"+gone); out != "" {
+			t.Errorf("it is still there: %s", out)
+		}
+	})
+
+	// said counts the branches with this beginning that somebody has asked to change, and those that the forge took or didn't take.
+	said := func(t *testing.T, prefix string) (asked, yes, no int) {
+		t.Helper()
+		for line := range strings.Lines(a.giteon(t, fmt.Sprintf("/api/v1/repos/%d/record", id), http.StatusOK)) {
+			var one struct{ Entry record.Entry }
+			if err := json.Unmarshal([]byte(line), &one); err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range one.Entry.Refs {
+				switch {
+				case !strings.HasPrefix(r.Name, prefix):
+				case one.Entry.What == record.Pushing:
+					asked++
+				case r.Taken != nil && *r.Taken:
+					yes++
+				case r.Taken != nil:
+					no++
+				}
+			}
+		}
+		return asked, yes, no
+	}
+	// makes is the list of a push that makes branches.
+	makes := func(head string, branches ...string) (list string) {
+		for i, name := range branches {
+			command := fmt.Sprintf("%s %s refs/heads/%s", strings.Repeat("0", 40), head, name)
+			if i == 0 {
+				command += "\x00report-status"
+			}
+			list += fmt.Sprintf("%04x%s", len(command)+4, command)
+		}
+		return list + "0000"
+	}
+	packed := func(t *testing.T) string { // nothing new, as the forge has the commit already
+		t.Helper()
+		pack, err := exec.CommandContext(t.Context(), "git", "-C", work, "pack-objects", "--stdout", "-q").Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(pack)
+	}
+
+	// The forge works on what comes, so it has to say how a push ended that stops before its end (GIT-043).
+	t.Run("a push that stops has an end in the record", func(t *testing.T) {
+		head, pack := mustGit(work, "rev-parse", "HEAD"), packed(t)
+		for _, tc := range []struct {
+			name, pack string
+			taken      bool
+		}{{"after its list", "", false}, {"in the middle", pack[:len(pack)/2], false}, {"without an end", pack, false}, {"after one byte more", pack + "x", true}} {
+			ref := branch + "-" + strings.ReplaceAll(tc.name, " ", "-")
+			body, in := io.Pipe()
+			ctx, hangUp := context.WithCancel(t.Context())
+			req, err := http.NewRequestWithContext(ctx, "POST", address+"/git-receive-pack", body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.SetBasicAuth("agent", token)
+			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if res, err := nobody.Do(req); err == nil {
+					_ = res.Body.Close()
+				}
+			}()
+			_, _ = io.WriteString(in, makes(head, ref)+tc.pack)
+			waitFor(t, "the push "+tc.name, func() bool { asked, _, _ := said(t, ref); return asked == 1 })
+			time.Sleep(time.Second)
+			if _, yes, no := said(t, ref); yes+no > 0 {
+				t.Errorf("control: a push %s has ended by itself", tc.name)
+			}
+			hangUp()
+			_ = in.CloseWithError(io.ErrUnexpectedEOF) // ends the client here, and isn't sent
+			<-done
+			waitFor(t, "the end of the push "+tc.name, func() bool { _, yes, no := said(t, ref); return yes+no == 1 })
+			if _, yes, _ := said(t, ref); (yes == 1) != tc.taken {
+				t.Errorf("%s: the forge took it: %v", tc.name, yes == 1)
+			}
+			if out := mustGit(work, "ls-remote", "origin", "refs/heads/"+ref); (out != "") != tc.taken {
+				t.Errorf("%s: the branch is %q", tc.name, out)
+			}
+		}
+	})
+
+	// The forge hangs up after its answer if it doesn't want the rest. An agent that takes its time must not keep the answer's end from Giteon.
+	t.Run("much more than a push has an end in the record too", func(t *testing.T) {
+		var branches []string
+		for i := range 180 { // the forge says more about these than Giteon reads at once
+			branches = append(branches, fmt.Sprintf("%s-more-%0150d", branch, i))
+		}
+		body, in := io.Pipe()
+		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.SetBasicAuth("agent", token)
+		req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			if res, err := nobody.Do(req); err == nil {
+				_, _ = io.Copy(io.Discard, res.Body)
+				_ = res.Body.Close()
+			}
+		}()
+		sent, all := make(chan struct{}), makes(mustGit(work, "rev-parse", "HEAD"), branches...)+packed(t)+strings.Repeat("x", 1_500_000)
+		go func() {
+			defer close(sent)
+			_, _ = io.WriteString(in, all)
+		}()
+		waitFor(t, "the branches", func() bool {
+			return strings.Count(mustGit(work, "ls-remote", "origin", "refs/heads/"+branch+"-more-*"), "\n") == len(branches)-1 // the last line has no end
+		})
+		time.Sleep(5 * time.Second) // the forge has answered and hung up
+		go func() {
+			<-sent
+			for range 20 {
+				if _, err := io.WriteString(in, "x"); err != nil {
+					return
+				}
+				time.Sleep(50 * time.Millisecond)
+			}
+			_ = in.CloseWithError(io.ErrUnexpectedEOF)
+		}()
+		<-done
+		_ = body.Close() // whoever still writes ends too
+		waitFor(t, "the end of the push", func() bool { _, yes, no := said(t, branch+"-more-"); return yes+no > 0 })
+		if asked, yes, no := said(t, branch+"-more-"); asked != len(branches) || yes != len(branches) || no != 0 {
+			t.Errorf("of %d branches, the record says that the forge took %d and not %d", asked, yes, no)
 		}
 	})
 
@@ -364,35 +527,35 @@ func TestAgents(t *testing.T) {
 
 	// Traefik sends the requests of many people over the same connection.
 	t.Run("others go on when its time is over in the middle of a push", func(t *testing.T) {
-		pack, err := exec.CommandContext(t.Context(), "git", "-C", work, "pack-objects", "--stdout", "-q").Output() // nothing new
-		if err != nil {
-			t.Fatal(err)
-		}
-		head, list := mustGit(work, "rev-parse", "HEAD"), ""
+		var branches []string
 		for i := range 300 { // the forge takes some seconds for these
-			command := fmt.Sprintf("%s %s refs/heads/%s-%d", strings.Repeat("0", 40), head, branch, i)
-			if i == 0 {
-				command += "\x00report-status"
-			}
-			list += fmt.Sprintf("%04x%s", len(command)+4, command)
+			branches = append(branches, fmt.Sprintf("%s-%d", branch, i))
 		}
+		all := makes(mustGit(work, "rev-parse", "HEAD"), branches...) + packed(t)
 		a.ask(t, "", "PUT", access, map[string]any{"until": time.Now().Add(2 * time.Second)}, http.StatusOK, apitest.Access)
 		defer a.ask(t, "", "PUT", access, until, http.StatusOK, apitest.Access)
 		lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
-		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", strings.NewReader(list+"0000"+string(pack)))
+		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", strings.NewReader(all))
 		if err != nil {
 			t.Fatal(err)
 		}
 		req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
 		req.SetBasicAuth("agent", lease["token"].(string))
+		began := time.Now()
 		res, err := nobody.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 		raw, err := io.ReadAll(res.Body)
 		_ = res.Body.Close()
-		if err != nil || res.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "not valid") {
-			t.Fatalf("control: the push = %d %.200q, %v", res.StatusCode, raw, err)
+		// All of it has come in time, so the forge has five seconds more.
+		took, done := time.Since(began), res.StatusCode == http.StatusOK && strings.Count(string(raw), "ok refs/heads/") == len(branches)
+		if err != nil || took < 2*time.Second || !done && (res.StatusCode != http.StatusUnauthorized || !strings.Contains(string(raw), "not valid")) {
+			t.Fatalf("control: the push = %d %.200q after %v, %v", res.StatusCode, raw, took, err)
+		}
+		t.Logf("the forge was done in time: %v, after %v", done, took.Round(10*time.Millisecond))
+		if _, yes, no := said(t, branch+"-29"); done && yes != 11 || !done && yes > 0 || no > 0 { // 29 and 290 to 299
+			t.Errorf("the record says yes for %d of 11 branches, and no for %d", yes, no)
 		}
 		for range 20 {
 			b.giteon(t, "/api/v1/me", http.StatusOK)
@@ -401,47 +564,57 @@ func TestAgents(t *testing.T) {
 
 	t.Run("a running push ends with its access", func(t *testing.T) {
 		lease := nobody.ask(t, key, "POST", "/leases", map[string]any{"repository": fmt.Sprint(id)}, http.StatusCreated, apitest.Lease)
-		head := mustGit(work, "rev-parse", "HEAD")
-		command := strings.Repeat("0", 40) + " " + head + " refs/heads/" + branch + "-late\x00report-status"
-		body, in := io.Pipe()
-		req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", body)
-		if err != nil {
-			t.Fatal(err)
-		}
-		req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
-		req.SetBasicAuth("agent", lease["token"].(string))
 		type outcome struct {
 			status int
 			text   string
 			err    error
 		}
-		done := make(chan outcome, 1)
-		go func() {
-			res, err := nobody.Do(req)
+		head, pushes := mustGit(work, "rev-parse", "HEAD"), map[string]string{"-late": "PACK", "-long": packed(t) + "x"} // the forge needs no more of the second one
+		running := map[string]chan outcome{}
+		for end, rest := range pushes {
+			body, in := io.Pipe()
+			defer in.Close()
+			req, err := http.NewRequestWithContext(t.Context(), "POST", address+"/git-receive-pack", body)
 			if err != nil {
-				done <- outcome{err: err}
-				return
+				t.Fatal(err)
 			}
-			defer res.Body.Close()
-			raw, err := io.ReadAll(res.Body)
-			done <- outcome{res.StatusCode, string(raw), err}
-		}()
-		_, _ = fmt.Fprintf(in, "%04x%s0000PACK", len(command)+4, command)
-		select {
-		case got := <-done:
-			t.Fatalf("control: the push has ended by itself: %+v", got)
-		case <-time.After(15 * time.Second): // longer than Giteon takes to look again
+			req.Header.Set("Content-Type", "application/x-git-receive-pack-request")
+			req.SetBasicAuth("agent", lease["token"].(string))
+			done := make(chan outcome, 1)
+			running[end] = done
+			go func() {
+				res, err := nobody.Do(req)
+				if err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				defer res.Body.Close()
+				raw, err := io.ReadAll(res.Body)
+				done <- outcome{res.StatusCode, string(raw), err}
+			}()
+			_, _ = io.WriteString(in, makes(head, branch+end)+rest)
+		}
+		time.Sleep(15 * time.Second) // longer than Giteon takes to look again
+		for end, done := range running {
+			if len(done) > 0 {
+				t.Fatalf("control: the push %s has ended by itself: %+v", end, <-done)
+			}
 		}
 		a.ask(t, "", "DELETE", access, nil, http.StatusNoContent, "")
-		select {
-		case got := <-done: // although nothing more is sent
-			if got.err != nil || got.status != http.StatusUnauthorized || !strings.Contains(got.text, "not valid") {
-				t.Errorf("the push = %+v", got)
+		for end, done := range running {
+			select {
+			case got := <-done: // although nothing more is sent
+				if got.err != nil || got.status != http.StatusUnauthorized || !strings.Contains(got.text, "not valid") {
+					t.Errorf("the push %s = %+v", end, got)
+				}
+			case <-time.After(25 * time.Second):
+				t.Errorf("the push %s goes on", end)
 			}
-		case <-time.After(25 * time.Second):
-			t.Error("the push goes on")
+			// The forge could still say what it has done with them.
+			if _, yes, no := said(t, branch+end); yes+no != 1 || (yes == 1) != (end == "-long") {
+				t.Errorf("the record of the push %s says yes %d times, and no %d times", end, yes, no)
+			}
 		}
-		_ = in.Close()
 	})
 
 	out, err := git(work, "ls-remote", "origin")

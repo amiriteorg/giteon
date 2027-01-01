@@ -133,6 +133,27 @@ paths:
                 required: [changes, cursor]
                 additionalProperties: false
         default: { $ref: "#/components/responses/Error" }
+  /api/v1/repos/{id}/record:
+    get:
+      operationId: copyRecord
+      summary: What people and agents have done with Giteon in the repository
+      description: |
+        For everybody who may write to the repository. Each line is an entry with its hash, and each entry has the hash of the one before, so a
+        copy shows whether an older entry was changed later. docs/record.md says how to check that. You can get two copies at the same time.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { $ref: "#/components/schemas/Id" }
+        - name: after
+          in: query
+          description: The number of the last entry that you have
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: All entries after that, the oldest first
+          content: { application/jsonl: { schema: { type: string } } }
+        default: { $ref: "#/components/responses/Error" }
   /api/v1/agents:
     get:
       operationId: listAgents

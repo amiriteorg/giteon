@@ -33,6 +33,9 @@ type taskPage struct {
 	Proposals []*proposal
 	Beside    []group
 	Problem   string // what was wrong with the form
+
+	Past  []event // what has happened, the oldest first
+	Older bool    // and before that, but it isn't here
 }
 
 type choice struct {
@@ -107,17 +110,17 @@ func (s *site) registerTasks(mux *http.ServeMux) {
 		})
 	})
 	mux.HandleFunc("POST "+page+"/end", func(w http.ResponseWriter, r *http.Request) {
-		s.task(w, r, func(ctx context.Context, _ string, _ int64, p *taskPage, issue int64) error {
-			return s.tasks.End(ctx, p.Repository, issue)
+		s.task(w, r, func(ctx context.Context, _ string, person int64, p *taskPage, issue int64) error {
+			return s.tasks.End(ctx, person, p.Repository, issue)
 		})
 	})
 	mux.HandleFunc("POST "+page+"/merge", func(w http.ResponseWriter, r *http.Request) {
-		s.task(w, r, func(ctx context.Context, access string, _ int64, p *taskPage, issue int64) error {
+		s.task(w, r, func(ctx context.Context, access string, person int64, p *taskPage, issue int64) error {
 			agent, err := strconv.ParseInt(r.PostFormValue("agent"), 10, 64)
 			if err != nil {
 				return tasks.ErrNoTask
 			}
-			err = s.tasks.Merge(ctx, access, p.Repository, issue, agent, r.PostFormValue("seen"))
+			err = s.tasks.Merge(ctx, access, person, p.Repository, issue, agent, r.PostFormValue("seen"))
 			if errors.Is(err, tasks.ErrNoAnswer) {
 				s.log.ErrorContext(ctx, "merging failed", "error", err)
 			}
@@ -202,6 +205,17 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 		p.Choices = append(p.Choices, one)
 	}
 	p.By = writers[t.By]
+	if p.Task != nil {
+		list, more, err := s.tasks.Past(ctx, t)
+		if err != nil {
+			return err
+		} else if writers == nil && len(list) > 0 { // no agent works here any more, but the names are still good to know
+			if writers, err = s.forge.Writers(ctx, access, p.Repository); err != nil {
+				return err
+			}
+		}
+		p.Past, p.Older = tell(list, writers), more
+	}
 	for _, m := range t.Members {
 		if m.Proposal != nil {
 			p.Proposals = append(p.Proposals, &proposal{Member: m, Key: string(rune('A' + len(p.Proposals)))})

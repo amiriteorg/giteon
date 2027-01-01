@@ -50,6 +50,10 @@ func (s *server) serveGit(t *testing.T) (root string, pushers func() []string) {
 		InheritEnv: []string{"PATH"}, Stderr: io.Discard}
 	var pushed []string
 	s.forge.set(func() {
+		s.forge.tip = func(repository int64, branch string) string {
+			commit, _ := tryGit(t, filepath.Join(root, fmt.Sprintf("owner/repo-%d.git", repository)), nil, "for-each-ref", "--format=%(objectname)", "refs/heads/"+branch)
+			return strings.TrimSpace(commit)
+		}
 		s.forge.git = func(w http.ResponseWriter, r *http.Request) {
 			_, token, _ := r.BasicAuth()
 			_, rest, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, "/owner/"), "/")

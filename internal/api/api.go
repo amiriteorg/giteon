@@ -33,11 +33,12 @@ type api struct {
 	tasks   *tasks.Service
 	url     *url.URL // where people and agents reach Giteon
 	log     *slog.Logger
+	copies  copies
 }
 
 // Register adds the API's routes to mux.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, followed *changes.Service, working *agents.Service, given *tasks.Service, url *url.URL, log *slog.Logger) {
-	a := &api{service, client, followed, working, given, url, log}
+	a := &api{auth: service, forge: client, changes: followed, agents: working, tasks: given, url: url, log: log}
 	a.registerAgents(mux)
 	a.registerTasks(mux)
 	a.registerTools(mux)
@@ -52,6 +53,7 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, f
 	mux.HandleFunc("PUT /api/v1/repos/{id}/following", a.with(administrates, a.follow))
 	mux.HandleFunc("DELETE /api/v1/repos/{id}/following", a.with(administrates, a.unfollow))
 	mux.HandleFunc("GET /api/v1/repos/{id}/changes", a.with(reads, a.listChanges))
+	mux.HandleFunc("GET /api/v1/repos/{id}/record", a.with(writes, a.record))
 	mux.HandleFunc("POST /internal/webhooks/forge/{id}", a.receive)
 	mux.HandleFunc("/api/", func(w http.ResponseWriter, r *http.Request) { a.fail(w, r, forge.ErrNotFound) })
 }
@@ -173,6 +175,8 @@ func (a *api) problem(w http.ResponseWriter, r *http.Request, err error) (status
 		status, code, message = http.StatusConflict, "not_followed", "Giteon does not follow this repository."
 	case errors.Is(err, changes.ErrBusy):
 		status, code, message = http.StatusConflict, "busy", "Somebody else is changing this at the moment. Try again."
+	case errors.Is(err, errCopies):
+		status, code, message = http.StatusTooManyRequests, "too_many", "Giteon sends at most two copies to you at the same time, and only some to everybody. Try again when one has ended."
 	case errors.Is(err, changes.ErrLostCursor):
 		status, code, message = http.StatusGone, "cursor_lost", "Some changes may be missing after this cursor. Get a new one by asking without a cursor, and then read the current state."
 	case errors.Is(err, forge.ErrSignedOut):

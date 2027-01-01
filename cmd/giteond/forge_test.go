@@ -29,16 +29,17 @@ type fakeForge struct {
 	users     map[int64]string
 	members   map[int64][]int64 // who may see a repository
 	content   map[int64]*content
-	slow      func(path string)      // called before each answer to Giteon's own account
-	locked    int64                  // an administrator has locked this account
-	git       http.HandlerFunc       // serves the repositories, if set
-	names     map[int64]string       // of repositories that were renamed
-	main      map[int64]string       // default branches, if not main
-	archived  int64                  // nobody can change this repository
-	refuse    func(call string) bool // called before each answer to anybody, with "GET /api/v1/user"
-	forbid    func(call string) bool // the same, for the answer that somebody may not do this
-	long      int64                  // the answer about this repository is too long
-	texts     map[int64]string       // something about a repository that Giteon doesn't need
+	slow      func(path string)                            // called before each answer to Giteon's own account
+	locked    int64                                        // an administrator has locked this account
+	git       http.HandlerFunc                             // serves the repositories, if set
+	tip       func(repository int64, branch string) string // the last commit of a branch there
+	names     map[int64]string                             // of repositories that were renamed
+	main      map[int64]string                             // default branches, if not main
+	archived  int64                                        // nobody can change this repository
+	refuse    func(call string) bool                       // called before each answer to anybody, with "GET /api/v1/user"
+	forbid    func(call string) bool                       // the same, for the answer that somebody may not do this
+	long      int64                                        // the answer about this repository is too long
+	texts     map[int64]string                             // something about a repository that Giteon doesn't need
 	consent   map[int64]*consent
 	narrow    map[int64][]string // the scopes of a person who agreed to fewer than Giteon asks for
 	codes     map[string]code

@@ -136,7 +136,7 @@ func assemble(cfg config.Config, pool *pgxpool.Pool, log *slog.Logger) (*giteond
 	if err != nil {
 		return nil, err
 	}
-	given, err := tasks.New(pool, forgejo, working, cfg.URL, cfg.TokenKey)
+	given, err := tasks.New(pool, forgejo, working, cfg.URL, cfg.TokenKey, log)
 	if err != nil {
 		return nil, err
 	}

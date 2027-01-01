@@ -59,8 +59,11 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 		}
 		missing(w)
 	})
-	in("GET branches/{branch}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+	in("GET branches/{branch}", false, func(w http.ResponseWriter, r *http.Request, repository int64, c *content) {
 		id := c.refs["refs/heads/"+r.PathValue("branch")]
+		if id == "" && f.tip != nil {
+			id = f.tip(repository, r.PathValue("branch"))
+		}
 		if id == "" {
 			missing(w)
 			return

@@ -11,12 +11,15 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/apitest"
+	"github.com/amiriteorg/giteon/internal/record"
 	"github.com/amiriteorg/giteon/internal/tasks"
 )
 
@@ -354,5 +357,74 @@ func TestTasks(t *testing.T) {
 		if raw, _ := json.Marshal(answer); !strings.Contains(string(raw), `"ended"`) {
 			t.Errorf("proposing after that: %s", raw)
 		}
+	})
+
+	// GIT-043: with the forge's own numbers and its own answers to a push.
+	t.Run("the record says who did what", func(t *testing.T) {
+		path := fmt.Sprintf("/api/v1/repos/%d/record", made.ID)
+		c.giteon(t, path, http.StatusForbidden)
+		copied := a.giteon(t, path, http.StatusOK)
+		if number, _, err := record.Check(strings.NewReader(copied), ""); err != nil || number != int64(strings.Count(copied, "\n")) {
+			t.Errorf("the copy: %d, %v", number, err)
+		}
+		if _, _, err := record.Check(strings.NewReader(strings.Replace(copied, `"what":"merged"`, `"what":"ended"`, 1)), ""); !errors.Is(err, record.ErrChanged) {
+			t.Errorf("control, with a change: %v", err)
+		}
+		pullOf := func(of map[string]any) int64 { return int64(of["pull_request"].(float64)) }
+		id := func(u *user) int64 {
+			var me struct{ ID int64 }
+			env.api(t, u, "GET", "/user", nil, http.StatusOK, &me)
+			return me.ID
+		}
+		bobID, aliceID := id(bob), id(alice)
+		old, yes := first["commit"].(string), true
+		began := map[int64]string{}
+		want := []record.Entry{
+			{What: record.Allowed, Person: aliceID, Agent: bobs.name},
+			{What: record.Given, Person: aliceID, Issue: 1, Into: "main"},
+			{What: record.Read, Agent: bobs.name, Issue: 1},
+			{What: record.Pushing, Agent: bobs.name, Refs: []record.Ref{{Name: branch, After: old}}},
+			{What: record.Pushed, Agent: bobs.name, Refs: []record.Ref{{Name: branch, After: old, Taken: &yes}}},
+			{What: record.Proposing, Agent: bobs.name, Issue: 1, Branch: branch, Commit: old},
+			{What: record.Proposed, Agent: bobs.name, Issue: 1, Branch: branch, Commit: old, Pull: pullOf(first)},
+			{What: record.Pushed, Agent: alices.name, Refs: []record.Ref{{Name: otherBranch, After: otherCommit, Taken: &yes}}},
+			{What: record.Proposed, Agent: alices.name, Issue: 1, Branch: otherBranch, Commit: otherCommit, Pull: pullOf(second)},
+			{What: record.Pushed, Agent: bobs.name, Refs: []record.Ref{{Name: branch, Before: old, After: commit, Taken: &yes}}},
+			{What: record.Proposed, Agent: bobs.name, Issue: 1, Branch: branch, Commit: commit, Pull: pullOf(first)},
+			{What: record.Describing, Agent: bobs.name, Issue: 1, Branch: branch, Commit: commit, Pull: pullOf(first)}, // without the summary
+			{What: record.Described, Agent: bobs.name, Issue: 1, Branch: branch, Commit: commit, Pull: pullOf(first)},
+			{What: record.Merging, Person: bobID, Agent: bobs.name, Issue: 1, Branch: branch, Into: "main", Commit: commit, Pull: pullOf(first)},
+			{What: record.Unmerged, Person: bobID, Agent: bobs.name, Issue: 1, Branch: branch, Into: "main", Commit: commit, Pull: pullOf(first)},
+			{What: record.Merging, Person: aliceID, Agent: bobs.name, Issue: 1, Branch: branch, Into: "main", Commit: commit, Pull: pullOf(first)},
+			{What: record.Merged, Person: aliceID, Agent: bobs.name, Issue: 1, Branch: branch, Into: "main", Commit: commit, Pull: pullOf(first)},
+		}
+		for line := range strings.Lines(copied) {
+			var l struct{ Entry record.Entry }
+			if err := json.Unmarshal([]byte(line), &l); err != nil {
+				t.Fatal(err)
+			}
+			e := l.Entry
+			begins := map[string]string{record.Pushed: record.Pushing, record.Proposed: record.Proposing, record.Described: record.Describing, record.Merged: record.Merging, record.Unmerged: record.Merging}[e.What]
+			if (begins != "") != (len(e.Ends) > 0) || slices.ContainsFunc(e.Ends, func(n int64) bool { return began[n] != begins }) {
+				t.Errorf("%s ends %v, and those are %v", e.What, e.Ends, began)
+			}
+			began[e.Number] = e.What
+			e.Repository, e.Number, e.At, e.Until, e.Previous, e.Ends = 0, 0, time.Time{}, time.Time{}, "", nil
+			if e.What == record.Given {
+				e.Agents, e.Commit = nil, ""
+			}
+			if len(want) > 0 && reflect.DeepEqual(e, want[0]) { // others can come between, such as a second try
+				want = want[1:]
+			}
+		}
+		if len(want) > 0 {
+			t.Errorf("the record lacks %+v, or it comes too early:\n%s", want[0], copied)
+		}
+		for _, text := range []string{alice.name, bob.name, carol.name, "high water", "Add the third"} {
+			if strings.Contains(copied, text) {
+				t.Errorf("the record has %q: %s", text, copied)
+			}
+		}
+		has(c, "What happened", alice.name+" gave it to ", bobs.name+" proposed "+commit[:10]+" as #", alice.name+" merged "+commit[:10]+" of "+bobs.name)
 	})
 }

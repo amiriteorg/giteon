@@ -48,7 +48,8 @@ program for something, and three need prompts and resources. That test doesn't c
   about one, the list says in how many repositories tasks may be missing, but not in which. It doesn't say that it ends after 100 tasks.
 - If the forge has locked the account of the agent's owner, or their consent covers too little, the list is empty. Reading a task, proposing and asking
   for a lease say that the owner may not write.
-- Giteon's log doesn't say which agent used which tool. That comes with GIT-043.
+- Nothing says whether an agent used a tool or the API. What it has read and proposed is in the record ([ADR 0013](0013-record.md)), and its lists
+  aren't.
 - The protocol describes a sign-in with OAuth, where a person agrees in the browser and never copies a key. Giteon doesn't have that, so
   programs that only know that way can't connect. The protocol allows other ways to sign in.
 - Whoever runs the agent decides whether it may use a tool without being asked. Giteon says of each tool whether it only reads, but the

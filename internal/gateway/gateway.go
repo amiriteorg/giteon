@@ -36,10 +36,11 @@ type Limits struct {
 	Wait   time.Duration // but not longer than this
 	Turns  int           // so many pushes the forge works on at the same time, for all people
 	Turn   time.Duration // after this, the next one begins, even if the forge isn't done with this one
+	Last   time.Duration // for so long after the access has ended, the forge can still say how a push ended
 }
 
 // Usual are the limits outside of tests. The forge runs on the same machine, so it has as many processors.
-var Usual = Limits{Idle: time.Minute, Again: 10 * time.Second, Wanted: 16 << 20, Pushed: 1 << 30, Most: 20, Line: 200, Wait: 5 * time.Minute, Turns: max(2, runtime.NumCPU()), Turn: 10 * time.Second}
+var Usual = Limits{Idle: time.Minute, Again: 10 * time.Second, Wanted: 16 << 20, Pushed: 1 << 30, Most: 20, Line: 200, Wait: 5 * time.Minute, Turns: max(2, runtime.NumCPU()), Turn: 10 * time.Second, Last: 5 * time.Second}
 
 type gateway struct {
 	agents *agents.Service
@@ -219,7 +220,7 @@ func (g *gateway) refs(w http.ResponseWriter, r *http.Request) {
 		}
 		in := g.input(w, r, l, 0)
 		defer in.done()
-		g.forward(w, r, l, q, in)
+		_ = g.forward(w, r, l, q, in, io.Discard)
 	}
 }
 
@@ -228,7 +229,7 @@ func (g *gateway) fetch(w http.ResponseWriter, r *http.Request) {
 		defer end()
 		in := g.input(w, r, l, g.limits.Wanted)
 		defer in.done()
-		g.forward(w, r, l, forge.GitRequest{Method: http.MethodPost, Path: "git-upload-pack", Header: r.Header, Body: in}, in)
+		_ = g.forward(w, r, l, forge.GitRequest{Method: http.MethodPost, Path: "git-upload-pack", Header: r.Header, Body: in}, in, io.Discard)
 	}
 }
 
@@ -246,21 +247,35 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 	defer in.done()
 	body := bufio.NewReader(in)
 	var p push
-	err := g.watched(r.Context(), l, in, func(context.Context) (err error) {
-		p, err = readPush(body)
+	var stay map[string]string // why it is refused, as far as that was clear before the access was checked again
+	err := g.watched(r.Context(), l, in, func(ctx context.Context) (err error) {
+		if p, err = readPush(body); err != nil {
+			return err
+		}
+		if stay = p.refusal(l); stay == nil { // otherwise it stays refused, because nobody has looked where the branches are
+			stay, err = g.deletions(ctx, l, p)
+		}
 		return err
 	})
 	if err != nil {
 		g.fail(w, r, err)
 		return
 	}
-	// The client decides how long that took. Meanwhile the access can have ended, or somebody else's repository can have
+	// The client and the forge decide how long that took. Meanwhile the access can have ended, or somebody else's repository can have
 	// got the name.
+	name := l.Repository.FullName
 	if l, ok = g.check(w, r); !ok {
+		return
+	} else if p.deletes() > 0 && l.Repository.FullName != name { // the forge was asked about the branches under the old one
+		g.fail(w, r, errRenamed)
 		return
 	}
 	note := []any{"id", w.Header().Get(api.RequestID), "agent", l.Agent.ID, "repository", l.Repository.ID, "refs", len(p.refs)}
-	if why := p.refusal(l); why != nil {
+	why := p.refusal(l)
+	if why == nil {
+		why = stay
+	}
+	if why != nil {
 		g.log.InfoContext(r.Context(), "push refused", note...)
 		// Git reads the answer only after it has sent everything.
 		if err := g.watched(r.Context(), l, in, func(context.Context) error {
@@ -279,36 +294,106 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 		"Content-Type": {"application/x-git-receive-pack-request"}, "Accept": {"application/x-git-receive-pack-result"}},
 		Body: io.MultiReader(bytes.NewReader(p.raw), body)}
 	g.log.InfoContext(r.Context(), "push", note...)
-	g.forward(w, r, l, q, in)
+	if len(p.refs) == 0 { // Git asks with an empty push whether it may send a large one
+		_ = g.forward(w, r, l, q, in, io.Discard)
+		return
+	}
+	// The forge names the agent's owner as the one who pushed, so this is the only place that knows better.
+	began, err := g.agents.Push(r.Context(), l, p.changes)
+	if err != nil {
+		g.fail(w, r, err)
+		return
+	}
+	var said answer
+	var failed error
+	defer func() { // also if the client goes away before the end
+		list := p.taken(said.kept)
+		if errors.Is(failed, forge.ErrForbidden) || in.passed < int64(len(p.raw)) { // without the end of its list, Git does nothing
+			list = p.none()
+		}
+		if list != nil {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+			defer cancel()
+			if err := g.agents.Pushed(ctx, l, began, list); err != nil {
+				g.log.ErrorContext(ctx, "the record doesn't say how a push ended", "id", w.Header().Get(api.RequestID), "error", err)
+			}
+		}
+	}()
+	failed = g.forward(w, r, l, q, in, &said)
 }
 
-// forward passes a request on, and the answer back. in is where the request comes from.
-func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease, q forge.GitRequest, in *input) {
-	answering, answered := false, false
-	err := g.watched(r.Context(), l, in, func(ctx context.Context) error {
-		if q.Path == "git-receive-pack" {
-			body := g.turns.hold(ctx, l.Agent.Owner, q.Body)
+// deletions says for each ref why it can't be deleted, or returns nil if that is possible. If Git doesn't have the commit that a client
+// names as the last one, it deletes the branch wherever that is. Then the record would say that something else is gone.
+func (g *gateway) deletions(ctx context.Context, l agents.Lease, p push) (map[string]string, error) {
+	why := map[string]string{}
+	for i, change := range p.changes {
+		if change.After != "" {
+			continue
+		}
+		tip, err := g.agents.Tip(ctx, l, change.Name)
+		if errors.Is(err, forge.ErrNotFound) {
+			why[p.refs[i]] = "there is no such branch"
+		} else if err != nil {
+			return nil, err
+		} else if tip != change.Before {
+			why[p.refs[i]] = "it is at another commit. Fetch that first"
+		}
+	}
+	return p.all(why), nil
+}
+
+// forward passes a request on, and the answer back. in is where the request comes from, and also gets the answer too. If there is none,
+// the client gets the error, and so does the caller. Once all of a push has come and it is its turn, it goes on if the agent hangs up.
+// Before that, the forge says what it makes of a push without its end. Otherwise nobody would know what it has done. So it also has a
+// short while for that when the access ends.
+func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease, q forge.GitRequest, in *input, also io.Writer) error {
+	answering, answered, push, all := false, false, q.Path == "git-receive-pack", r.Context()
+	if push {
+		all = context.WithoutCancel(all)
+	}
+	err := g.watched(all, l, in, func(ctx context.Context) error {
+		var body *held
+		if push {
+			if ctx.Err() != nil { // writing the first entry can take a while, and nothing may begin after the access
+				return context.Cause(ctx)
+			}
+			body = g.turns.hold(ctx, l.Agent.Owner, q.Body)
+			defer func() { in.passed = body.passed.Load() }()
 			defer body.end()
+			defer context.AfterFunc(r.Context(), body.leave)()
 			q.Body = body
+			longer, end := g.longer(ctx)
+			defer end()
+			ctx = longer
 		}
 		answer, err := g.agents.Forward(ctx, l, q)
 		if err != nil {
 			return err
 		}
 		defer answer.Body.Close()
+		if push && body.cut.Load() { // this is only for also
+			_, err := io.Copy(also, answer.Body)
+			return cmp.Or(err, errStopped)
+		}
 		answering = true
 		g.answers(w)
 		w.Header().Set("Content-Type", answer.ContentType)
-		control := http.NewResponseController(w)
-		buffer := make([]byte, 32<<10)
+		control, from := http.NewResponseController(w), io.TeeReader(answer.Body, also)
+		if push {
+			from = readAhead(ctx, from)
+		}
+		buffer, gone := make([]byte, 32<<10), false
 		for {
-			n, err := answer.Body.Read(buffer)
+			n, err := from.Read(buffer)
 			if n > 0 {
-				g.answers(w)
-				if _, err := w.Write(buffer[:n]); err != nil {
-					return nil // the client has gone
+				if !gone {
+					g.answers(w)
+					_, err := w.Write(buffer[:n])
+					if gone = err != nil; gone && !push {
+						return nil
+					}
+					_ = control.Flush() // progress, and signs of life
 				}
-				_ = control.Flush() // progress, and signs of life
 			}
 			if errors.Is(err, io.EOF) {
 				answered = true
@@ -319,7 +404,7 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease
 		}
 	})
 	if answered && !in.cut {
-		return
+		return nil
 	}
 	if answering && (err != nil || in.cut) { // the header is out, so it can't say any more that the connection closes
 		g.log.WarnContext(r.Context(), "git answer ended early", "id", w.Header().Get(api.RequestID), "error", err)
@@ -327,6 +412,22 @@ func (g *gateway) forward(w http.ResponseWriter, r *http.Request, l agents.Lease
 	} else if err != nil {
 		g.fail(w, r, err)
 	}
+	return err
+}
+
+// longer returns a context for what the forge does with a push. When the access ends, the agent can't send anything more, and never gets the last
+// byte to the forge. But it may have sent all that Git needs before, and a byte too much. Whoever wants to know what it did needs the answer.
+func (g *gateway) longer(ctx context.Context) (longer context.Context, end func()) {
+	longer, stop := context.WithCancelCause(context.WithoutCancel(ctx))
+	forget := context.AfterFunc(ctx, func() {
+		cause := context.Cause(ctx)
+		if errors.Is(cause, errRenamed) { // Forgejo looks up the name again in the end, and that can be another repository's now
+			stop(cause)
+			return
+		}
+		time.AfterFunc(g.limits.Last, func() { stop(cause) })
+	})
+	return longer, func() { forget(); stop(nil) }
 }
 
 // watched does a part of a transfer for as long as the agent has access. If that ends, so does the part, and the reason
@@ -410,6 +511,7 @@ type input struct {
 	until   time.Time
 	body    io.Reader
 	failed  atomic.Pointer[error] // why not everything has come
+	passed  int64                 // bytes of a push that the forge has got in the end
 
 	mu         sync.Mutex
 	all        bool // has come

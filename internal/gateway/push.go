@@ -7,10 +7,13 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/amiriteorg/giteon/internal/agents"
+	"github.com/amiriteorg/giteon/internal/record"
 )
 
 // A push begins with a list of commands, one for each ref: the old object, the new one, and the name. Git writes each
@@ -19,20 +22,25 @@ import (
 type push struct {
 	raw          []byte // the list as it came, up to and with its end
 	refs         []string
-	capabilities []string // what the client wants from the server
+	changes      []record.Ref // what it does with each of them
+	capabilities []string     // what the client wants from the server
 }
 
-const mostCommands = 64 << 10 // bytes in memory, enough for some 500 refs
+const (
+	mostCommands = 64 << 10 // bytes in memory, enough for some 500 refs
+	mostName     = 255      // bytes of a branch's name. The index of the record takes no very long ones
+)
 
 var (
 	errPush = errors.New("the list of refs is not as Git writes it")
 
-	command = regexp.MustCompile(`^(?:[0-9a-f]{40} [0-9a-f]{40}|[0-9a-f]{64} [0-9a-f]{64}) (refs/[^\x00-\x20\x7f]+)$`)
-	shallow = regexp.MustCompile(`^shallow (?:[0-9a-f]{40}|[0-9a-f]{64})$`)
+	printable = regexp.MustCompile(`^[ -~]*$`)
+	command   = regexp.MustCompile(`^([0-9a-f]{40} [0-9a-f]{40}|[0-9a-f]{64} [0-9a-f]{64}) (refs/[^\x00-\x20\x7f]+)$`)
+	shallow   = regexp.MustCompile(`^shallow (?:[0-9a-f]{40}|[0-9a-f]{64})$`)
 )
 
 // readPush reads the list and leaves the objects in body. It refuses whatever it doesn't know, because Forgejo might
-// understand that in another way.
+// understand that in another way, and also what would hide how the push ends.
 func readPush(body *bufio.Reader) (p push, err error) {
 	for {
 		size := make([]byte, 4)
@@ -45,6 +53,17 @@ func readPush(body *bufio.Reader) (p push, err error) {
 			return p, fmt.Errorf("%w: a line of the length %q", errPush, size)
 		}
 		if n == 0 {
+			if len(p.refs) > 0 && !p.wants("report-status") && !p.wants("report-status-v2") {
+				return p, fmt.Errorf("%w: it doesn't ask for a report", errPush)
+			}
+			if !p.onlyDeletes() {
+				return p, nil
+			}
+			if _, err := body.Peek(1); err == nil { // no objects belong to that
+				return p, fmt.Errorf("%w: something follows, although it only deletes", errPush)
+			} else if !errors.Is(err, io.EOF) {
+				return p, err
+			}
 			return p, nil
 		}
 		line := make([]byte, n-4)
@@ -57,6 +76,9 @@ func readPush(body *bufio.Reader) (p push, err error) {
 		if found && len(p.refs) > 0 || strings.Contains(capabilities, "\x00") {
 			return p, fmt.Errorf("%w: capabilities at a wrong place", errPush)
 		}
+		if !printable.MatchString(capabilities) { // Git ends a word at characters that others don't know as spaces
+			return p, fmt.Errorf("%w: capabilities with odd characters", errPush)
+		}
 		if shallow.MatchString(text) && !found && len(p.refs) == 0 {
 			continue
 		}
@@ -64,12 +86,106 @@ func readPush(body *bufio.Reader) (p push, err error) {
 		if parts == nil {
 			return p, fmt.Errorf("%w: a line that is no command", errPush)
 		}
-		p.refs = append(p.refs, parts[1])
+		if slices.Contains(p.refs, parts[2]) { // Git may do one of both, and say no to both
+			return p, fmt.Errorf("%w: a ref is there twice", errPush)
+		}
+		before, after, _ := strings.Cut(parts[1], " ")
+		p.refs = append(p.refs, parts[2])
+		p.changes = append(p.changes, record.Ref{Name: strings.TrimPrefix(parts[2], "refs/heads/"), Before: some(before), After: some(after)})
 		if found {
-			p.capabilities = strings.Fields(capabilities)
+			p.capabilities = strings.Split(capabilities, " ")
 		}
 	}
 }
+
+// some returns an object's id, or nothing for the zeros that Git writes if there is none.
+func some(id string) string {
+	if strings.Trim(id, "0") == "" {
+		return ""
+	}
+	return id
+}
+
+const mostAnswer = 1 << 20 // bytes of the forge's answer to a push that are kept
+
+// answer keeps what the forge says to a push. If that gets too long, it keeps nothing, because a part could say something else.
+type answer struct {
+	kept []byte
+	long bool
+}
+
+func (a *answer) Write(b []byte) (int, error) {
+	if a.long = a.long || len(a.kept)+len(b) > mostAnswer; a.long {
+		a.kept = nil
+	} else {
+		a.kept = append(a.kept, b...)
+	}
+	return len(b), nil
+}
+
+// lines reads pkt-lines up to the end of a list, or up to where they aren't as Git writes them.
+func lines(b []byte) (list [][]byte) {
+	for len(b) >= 4 {
+		n, err := strconv.ParseUint(string(b[:4]), 16, 16)
+		if err != nil || n <= 4 || int(n) > len(b) {
+			break
+		}
+		list, b = append(list, b[4:n]), b[n:]
+	}
+	return list
+}
+
+// taken says for each ref whether the forge has changed it, as far as its answer says so. Nil means that it doesn't say that about any.
+// See gitprotocol-pack(5), "Report Status". The reasons aren't kept, because they can have any text.
+func (p push) taken(answer []byte) []record.Ref {
+	if p.wants("side-band-64k") { // the report is in the first of three bands
+		var report []byte
+		for _, part := range lines(answer) {
+			if part[0] == 1 {
+				report = append(report, part[1:]...)
+			}
+		}
+		answer = report
+	}
+	said := map[string]bool{}
+	for i, line := range lines(answer) {
+		how, rest, _ := strings.Cut(strings.TrimSuffix(string(line), "\n"), " ")
+		if name, _, _ := strings.Cut(rest, " "); i > 0 && (how == "ok" || how == "ng") {
+			said[name] = how == "ok"
+		}
+	}
+	var list []record.Ref
+	for i, ref := range p.refs {
+		if ok, found := said[ref]; found {
+			if list == nil {
+				list = slices.Clone(p.changes)
+			}
+			list[i].Taken = &ok
+		}
+	}
+	return list
+}
+
+// none says that the forge has changed nothing.
+func (p push) none() []record.Ref {
+	list, no := slices.Clone(p.changes), false
+	for i := range list {
+		list[i].Taken = &no
+	}
+	return list
+}
+
+// deletes counts the refs that it deletes.
+func (p push) deletes() (n int) {
+	for _, change := range p.changes {
+		if change.After == "" {
+			n++
+		}
+	}
+	return n
+}
+
+func (p push) onlyDeletes() bool { return len(p.refs) > 0 && p.deletes() == len(p.refs) }
 
 func (p push) wants(capability string) bool {
 	for _, c := range p.capabilities {
@@ -90,6 +206,10 @@ func (p push) refusal(l agents.Lease) map[string]string {
 			why[ref] = "the repository is empty, and only a person can push its first branch"
 		} else if ref == "refs/heads/"+l.Repository.DefaultBranch {
 			why[ref] = "this is the repository's default branch, which only people can change"
+		} else if len(ref) > len("refs/heads/")+mostName {
+			why[ref] = fmt.Sprintf("the name of a branch can have at most %d bytes", mostName)
+		} else if !utf8.ValidString(ref) { // the record can't keep others
+			why[ref] = "the name of a branch has to be valid UTF-8"
 		}
 	}
 	if p.wants("push-options") {
@@ -97,6 +217,11 @@ func (p push) refusal(l agents.Lease) map[string]string {
 			why[ref] = "push options are not allowed here"
 		}
 	}
+	return p.all(why)
+}
+
+// all also gives a reason for the other refs if there is one for some, and returns nil otherwise.
+func (p push) all(why map[string]string) map[string]string {
 	if len(why) == 0 {
 		return nil
 	}

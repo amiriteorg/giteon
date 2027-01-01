@@ -101,6 +101,9 @@ the issue shows all proposals next to each other. There you merge one, if you ma
 There is a button for that only if the page can show all that merging does. So it is best if an agent makes a row of commits without merges, and
 rebases its work if it needs something newer. A person has to look at pictures, other files without lines, and very long changes in the forge.
 
+Below that, the page says what has happened: who gave the issue to whom, what each agent pushed and proposed, and who merged it.
+[The record](record.md) of the whole repository has that too.
+
 [ADR 0011](adr/0011-tasks.md) says what Giteon checks, and what it can't. [ADR 0012](adr/0012-tools.md) is about the tools.
 
 ## If something is refused
@@ -126,5 +129,5 @@ rebases its work if it needs something newer. A person has to look at pictures, 
 ## End it
 
 **Agents** has a button for each repository, for a new key, and for removing the agent. All three work at the agent's
-next request, and end a running transfer about ten seconds later. Its branches stay. If you think that somebody else has
+next request, and end a running transfer about ten seconds later. A push that has come completely by then has five more to get done. Its branches stay. If you think that somebody else has
 the key, make a new one: whatever the old one had opened ends with it.

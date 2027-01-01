@@ -127,9 +127,33 @@ func TestOnlyTheEndOfAPushWaits(t *testing.T) {
 func TestPushesThatNeverHadATurn(t *testing.T) {
 	broken := errors.New("broken")
 	turns := newTurns(1, time.Hour)
-	h := turns.hold(t.Context(), 1, io.MultiReader(strings.NewReader("begin"), iotest.ErrReader(broken)))
-	if got, err := io.ReadAll(h); !errors.Is(err, broken) || turns.free != 1 { // the forge must not see an end
-		t.Errorf("a line that breaks: %q, %v, and %d are free", got, err, turns.free)
+	breaks := func() io.Reader {
+		once := iotest.ErrReader(broken)
+		return io.MultiReader(strings.NewReader("begin"), readerFunc(func(b []byte) (n int, err error) {
+			n, err = once.Read(b)
+			once = strings.NewReader("")
+			return n, err
+		}), strings.NewReader(" and goes on"))
+	}
+	h := turns.hold(t.Context(), 1, breaks())
+	for range 2 {
+		// The forge gets an end, so that it says what it has done. But without the last byte, which could be all that is missing.
+		if got, err := io.ReadAll(h); strings.TrimPrefix(string(got), "begi") != "" || err != nil || !h.cut.Load() || turns.free != 1 {
+			t.Errorf("a line that breaks: %q, %v, and %d are free", got, err, turns.free)
+		}
+	}
+	h.end()
+	ctx, over := context.WithCancel(t.Context())
+	over()
+	h = turns.hold(ctx, 1, breaks())
+	if got, err := io.ReadAll(h); string(got) != "begi" || err != nil || !h.cut.Load() || h.passed.Load() != 4 {
+		t.Errorf("the access has ended: %q, %v", got, err)
+	}
+	h.end()
+	// All has come and it is its turn, but the access has ended in the same moment.
+	h = turns.hold(ctx, 1, strings.NewReader("all"))
+	if got, err := io.ReadAll(h); string(got) != "al" || err != nil || !h.cut.Load() || turns.free != 1 {
+		t.Errorf("the access has ended before its turn: %q, %v, and %d are free", got, err, turns.free)
 	}
 	h.end()
 
@@ -147,6 +171,22 @@ func TestPushesThatNeverHadATurn(t *testing.T) {
 		if turns.free != 1 || len(turns.waiting) != 0 {
 			t.Errorf("%d are free, and %v wait", turns.free, turns.waiting)
 		}
+		_ = turns.take(t.Context(), 1)
+		h = turns.hold(t.Context(), 2, strings.NewReader("all"))
+		go func() {
+			got, err := io.ReadAll(h)
+			if string(got) != "al" {
+				t.Errorf("the forge has got %q", got)
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		h.leave()
+		if err := <-done; err != nil || !h.cut.Load() {
+			t.Errorf("without the client: %v", err)
+		}
+		h.end()
+		turns.give()
 		// net/http can go on reading after the end.
 		late := turns.hold(t.Context(), 3, strings.NewReader("all"))
 		late.end()
