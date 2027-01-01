@@ -19,7 +19,7 @@ remembers who works on what, at which commit that begins, and which commit each 
   nothing. While one call is at work, others for the same agent and task are refused, because the forge would open a pull request for each.
   If the forge doesn't answer, it may still be at work, so that lasts until a minute after the call began. A call goes on if the agent hangs up,
   and the agent gets the answer when it asks again.
-- **There is no open pull request from a task that its page doesn't mention.** The forge can open one and not say so, for instance if it counts the
+- **There is no open pull request from a task that its page doesn't mention**, except in rare cases under Limits. The forge can open one and not say so, for instance if it counts the
   lines of a large change for too long. Before Giteon asks the forge for one, it writes down for which commit, and which pull request is the last one
   so far. From then on, the page says that the agent is proposing something, or that Giteon doesn't know how that ended. Giteon looks for it when
   the agent proposes something valid again, as long as the task is open and the issue has the same text, and when somebody gives the issue again. It goes through all that are newer, open or not, and
@@ -104,7 +104,9 @@ link to another place, or that Git doesn't show what is in it.
 - If somebody changes the text of a pull request that Giteon doesn't know yet, and also closes it or gives its branch another name, Giteon doesn't
   recognize it. The page doesn't mention it then, and the agent can open another one, although a person may have decided.
 - Whoever writes the first sentence of another agent into a pull request that Giteon doesn't know yet can make it appear as the proposal of that agent.
-  Nobody can merge it on the page, as it isn't at the commit that the agent has named.
+  Nobody can merge it on the page, as it isn't at the commit that the agent has named. If somebody then gives the issue of the agent
+  that it really belongs to again, the page of that issue doesn't mention it until the agent proposes again. If somebody has closed it by then, the agent
+  can open another one.
 - If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it.
 - An organization can let somebody write who may not see pull requests. If they give an issue again, a proposal that somebody has closed
   stays on the page until somebody gives the issue who may see it.

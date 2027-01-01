@@ -305,7 +305,9 @@ paths:
                   skipped:
                     type: integer
                     minimum: 1
-                    description: How many repositories with tasks are missing, because the forge says more about each than Giteon reads
+                    description: >-
+                      In how many more repositories the agent has tasks that may be missing here. Giteon asks the forge about the 100 with the
+                      newest tasks, and can't use an answer that is too long. Tasks that are missing because the list has 100 already don't count.
                 required: [tasks]
                 additionalProperties: false
         default: { $ref: "#/components/responses/Error" }

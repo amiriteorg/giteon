@@ -44,6 +44,10 @@ program for something, and three need prompts and resources. That test doesn't c
   and a list costs one for each repository with a task.
 - If the forge fails for one repository, an agent gets an error instead of its list, as the forge could be away for the others too. It can still
   read a task whose number it knows.
+- Giteon asks the forge about 100 repositories for a list, those with the newest tasks. If the agent has tasks in more, or if the forge says too much
+  about one, the list says in how many repositories tasks may be missing, but not in which. It doesn't say that it ends after 100 tasks.
+- If the forge has locked the account of the agent's owner, or their consent covers too little, the list is empty. Reading a task, proposing and asking
+  for a lease say that the owner may not write.
 - Giteon's log doesn't say which agent used which tool. That comes with GIT-043.
 - The protocol describes a sign-in with OAuth, where a person agrees in the browser and never copies a key. Giteon doesn't have that, so
   programs that only know that way can't connect. The protocol allows other ways to sign in.
