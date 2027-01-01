@@ -107,3 +107,26 @@ func TestTheConnectionIsForOthers(t *testing.T) {
 		t.Errorf("afterwards: %d, %v", n, err)
 	}
 }
+
+// What is left is for the day on which a push began. After that, its bytes count for the next one.
+func TestAPushOverMidnight(t *testing.T) {
+	for name, tc := range map[string]struct {
+		until time.Duration
+		want  error
+	}{"on the same day": {time.Hour, agents.ErrDay}, "after midnight": {-time.Second, nil}} {
+		t.Run(name, func(t *testing.T) {
+			in := &input{}
+			body := &within{readerFunc(func(b []byte) (int, error) {
+				in.came.Add(int64(len(b)))
+				return len(b), nil
+			}), in, 10, time.Now().Add(tc.until)}
+			if n, err := body.Read(make([]byte, 10)); n != 10 || err != nil {
+				t.Errorf("control: what is left = %d, %v", n, err)
+			}
+			n, err := body.Read(make([]byte, 1))
+			if !errors.Is(err, tc.want) || (n == 1) != (tc.want == nil) || (in.failed.Load() != nil) != (tc.want != nil) {
+				t.Errorf("a byte more = %d, %v", n, err)
+			}
+		})
+	}
+}

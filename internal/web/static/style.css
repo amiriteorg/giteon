@@ -237,6 +237,8 @@ pre { overflow-x: auto; overflow-wrap: normal; line-height: 1.65; }
 .place { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem 1.25rem; margin-block-start: .9rem; padding-block-start: .9rem; border-block-start: 1px solid var(--line); color: var(--quiet); }
 .place a { color: var(--ink); }
 .place p:first-of-type { flex: 1 1 14rem; }
+.place .used { flex: 1 0 100%; font-size: .95rem; }
+.agent .used { order: 1; }
 .place button, .let button, details button, .copy button { padding: .35rem .95rem; }
 .let { display: flex; flex-wrap: wrap; align-items: end; gap: .8rem; margin-block-start: 1rem; padding-block-start: 1rem; border-block-start: 1px solid var(--line); }
 .let label { display: grid; gap: .3rem; font-size: .95rem; }

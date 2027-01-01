@@ -31,6 +31,8 @@ const (
 	mostName     = 255      // bytes of a branch's name. The index of the record takes no very long ones
 )
 
+const dayIsOver = "this agent has done as much today as it may here. It can go on after midnight UTC"
+
 var (
 	errPush = errors.New("the list of refs is not as Git writes it")
 
@@ -229,6 +231,15 @@ func (p push) all(why map[string]string) map[string]string {
 		if why[ref] == "" {
 			why[ref] = "nothing was pushed, because another ref was refused"
 		}
+	}
+	return why
+}
+
+// each refuses all refs for the same reason.
+func (p push) each(reason string) map[string]string {
+	why := map[string]string{}
+	for _, ref := range p.refs {
+		why[ref] = reason
 	}
 	return why
 }

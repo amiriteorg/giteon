@@ -234,6 +234,7 @@ paths:
                         name: { type: string }
                         owner: { type: string, description: "The person's name. Empty if the forge doesn't list them among those who can write here, such as a site administrator or somebody who lost that right." }
                         until: { type: string, format: date-time }
+                        today: { $ref: "#/components/schemas/Today", description: Only for those who may write to the repository }
                       required: [id, name, owner, until]
                       additionalProperties: false
                 required: [agents]
@@ -409,6 +410,7 @@ components:
         changed, no_pull_requests, moved, other_base, nothing_new, other_branch, other_task or decided, 410 cursor_lost, 429 too_many, 500 internal, 503 unavailable
       headers:
         X-Request-Id: { schema: { type: string, format: uuid } }
+        Retry-After: { description: "The seconds until an agent can go on that has called more than 600 times in this minute, or has done all it may today. Another too_many has none", schema: { type: integer } }
       content: { application/json: { schema: { $ref: "#/components/schemas/Error" } } }
   schemas:
     Id: { type: string, pattern: "^[1-9][0-9]{0,18}$" }
@@ -445,7 +447,18 @@ components:
       properties:
         id: { $ref: "#/components/schemas/Id" }
         until: { type: string, format: date-time }
+        today: { $ref: "#/components/schemas/Today" }
       required: [id, until]
+      additionalProperties: false
+    Today:
+      type: object
+      description: What the agent has done in the repository since midnight UTC, and how much that may be. Afterwards Giteon refuses its pushes and new proposals until the next midnight.
+      properties:
+        changes: { type: integer, minimum: 0, description: "Each branch that a push made, moved or deleted, and each commit, title or text that it proposed, also if the forge refused it" }
+        most_changes: { type: integer }
+        bytes: { type: integer, minimum: 0, description: That it pushed }
+        most_bytes: { type: integer }
+      required: [changes, most_changes, bytes, most_bytes]
       additionalProperties: false
     Agent:
       type: object

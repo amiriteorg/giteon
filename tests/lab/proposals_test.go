@@ -236,7 +236,7 @@ func TestTheForgeIsLate(t *testing.T) {
 	good := r.commits(counts)
 	r.proposes(r.branch, good, http.StatusCreated)
 	waitFor(t, "a form", func() bool { seen, _ := r.form("merge"); return seen != "" })
-	const parts, each = 4, 400
+	const parts, each = 4, 220 // an agent can push 1000 in a day
 	r.does(fmt.Sprintf(`for i in $(seq 0 %d); do echo "create refs/heads/agents/%s/f$i %s"; done | git update-ref --stdin`, parts*each-1, r.agent.name, good))
 	var all sync.WaitGroup
 	for part := range parts {

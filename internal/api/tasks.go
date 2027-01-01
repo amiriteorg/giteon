@@ -10,9 +10,9 @@ import (
 
 // All of this is for agents. People give and merge on Giteon's pages, because nothing else has a sign-in yet.
 func (a *api) registerTasks(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/v1/tasks", a.answer(a.tasksOf))
-	mux.HandleFunc("GET /api/v1/tasks/{task}", a.answer(func(r *http.Request) (any, error) { return a.task(r, r.PathValue("task")) }))
-	mux.HandleFunc("POST /api/v1/tasks/{task}/proposals", a.propose)
+	mux.HandleFunc("GET /api/v1/tasks", a.paced(a.answer(a.tasksOf)))
+	mux.HandleFunc("GET /api/v1/tasks/{task}", a.paced(a.answer(func(r *http.Request) (any, error) { return a.task(r, r.PathValue("task")) })))
+	mux.HandleFunc("POST /api/v1/tasks/{task}/proposals", a.paced(a.propose))
 }
 
 type proposal struct {

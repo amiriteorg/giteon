@@ -52,8 +52,7 @@ what, and which person let it in, gave it the issue and merged the result. That 
 - Pushes that Giteon has refused are only in its log. Nothing has happened then.
 - If an access runs out by itself, there is no entry. The one that began it says until when it was.
 - Entries stay when the repository or a person is deleted in the forge. Then their numbers don't lead to anything any more.
-- An agent can make entries without an end, by pushing again and again. One with very many branches has up to some 200 kilobytes. Limits for agents are the next part
-  of GIT-043.
+- An agent can make the record longer with every push. One entry has up to some 200 kilobytes if it is about very many branches. [ADR 0014](0014-limits.md) limits how many an agent can make in a day.
 - If the forge needs more than five seconds after the access of an agent has ended, or the repository gets another name meanwhile, nobody knows how the push ended, and the page
   says so. An agent can bring that about with a push that takes long and comes just before its access is over.
 - A push with a byte too much can wait for its end until the access is over. Until then, the page says that Giteon hasn't heard how it ended, although the branch may have changed.

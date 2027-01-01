@@ -178,6 +178,8 @@ func over(l agents.Lease) bool { return !time.Now().Before(l.Until) }
 func (g *gateway) fail(w http.ResponseWriter, r *http.Request, err error) {
 	var large *http.MaxBytesError
 	switch {
+	case errors.Is(err, agents.ErrDay): // not 429, because Git would try that again, or say nothing but that it has to wait for too long
+		g.refuse(w, http.StatusForbidden, dayIsOver+".")
 	case errors.As(err, &large):
 		g.refuse(w, http.StatusRequestEntityTooLarge, "This is more than Giteon takes at once.")
 	case errors.Is(err, errPush):
@@ -214,6 +216,12 @@ func (g *gateway) refs(w http.ResponseWriter, r *http.Request) {
 	}
 	if l, end, ok := g.start(w, r); ok {
 		defer end()
+		if service == "git-receive-pack" { // Git shows the reason here, and it has not sent anything yet
+			if err := g.agents.Left(r.Context(), l, 1); err != nil {
+				g.fail(w, r, err)
+				return
+			}
+		}
 		q := forge.GitRequest{Method: http.MethodGet, Path: "info/refs", Query: url.Values{"service": {service}}, Header: http.Header{}}
 		if service == "git-upload-pack" { // a push knows only the first version of the protocol
 			q.Header.Set("Git-Protocol", r.Header.Get("Git-Protocol"))
@@ -252,7 +260,13 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 		if p, err = readPush(body); err != nil {
 			return err
 		}
-		if stay = p.refusal(l); stay == nil { // otherwise it stays refused, because nobody has looked where the branches are
+		if stay = p.refusal(l); stay != nil || p.deletes() == 0 { // it stays refused, because nobody has looked where the branches are
+			return nil
+		}
+		if err = g.agents.Left(ctx, l, len(p.refs)); errors.Is(err, agents.ErrDay) { // asking the forge would be for nothing
+			stay = p.each(dayIsOver)
+			return nil
+		} else if err == nil {
 			stay, err = g.deletions(ctx, l, p)
 		}
 		return err
@@ -270,11 +284,22 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 		g.fail(w, r, errRenamed)
 		return
 	}
-	note := []any{"id", w.Header().Get(api.RequestID), "agent", l.Agent.ID, "repository", l.Repository.ID, "refs", len(p.refs)}
 	why := p.refusal(l)
 	if why == nil {
 		why = stay
 	}
+	var began, left int64
+	midnight := agents.Midnight() // before Push says what is left of this day, because that can take until the next one
+	if why == nil && len(p.refs) > 0 {
+		// The forge names the agent's owner as the one who pushed, so this is the only place that knows better.
+		if began, left, err = g.agents.Push(r.Context(), l, p.changes); errors.Is(err, agents.ErrDay) {
+			why = p.each(dayIsOver)
+		} else if err != nil {
+			g.fail(w, r, err)
+			return
+		}
+	}
+	note := []any{"id", w.Header().Get(api.RequestID), "agent", l.Agent.ID, "repository", l.Repository.ID, "refs", len(p.refs)}
 	if why != nil {
 		g.log.InfoContext(r.Context(), "push refused", note...)
 		// Git reads the answer only after it has sent everything.
@@ -298,12 +323,8 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 		_ = g.forward(w, r, l, q, in, io.Discard)
 		return
 	}
-	// The forge names the agent's owner as the one who pushed, so this is the only place that knows better.
-	began, err := g.agents.Push(r.Context(), l, p.changes)
-	if err != nil {
-		g.fail(w, r, err)
-		return
-	}
+	in.pays = true
+	q.Body = &within{q.Body, in, left, midnight}
 	var said answer
 	var failed error
 	defer func() { // also if the client goes away before the end
@@ -311,12 +332,10 @@ func (g *gateway) push(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(failed, forge.ErrForbidden) || in.passed < int64(len(p.raw)) { // without the end of its list, Git does nothing
 			list = p.none()
 		}
-		if list != nil {
-			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
-			defer cancel()
-			if err := g.agents.Pushed(ctx, l, began, list); err != nil {
-				g.log.ErrorContext(ctx, "the record doesn't say how a push ended", "id", w.Header().Get(api.RequestID), "error", err)
-			}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
+		defer cancel()
+		if err := g.agents.Pushed(ctx, l, in.came.Load()-in.paid, began, list); err != nil {
+			g.log.ErrorContext(ctx, "the record doesn't say how a push ended", "id", w.Header().Get(api.RequestID), "error", err)
 		}
 	}()
 	failed = g.forward(w, r, l, q, in, &said)
@@ -440,7 +459,7 @@ func (g *gateway) watched(ctx context.Context, l agents.Lease, in *input, do fun
 	var ended error
 	go func() {
 		defer close(watching)
-		if ended = g.watch(ctx, l, finished); ended != nil {
+		if ended = g.watch(ctx, l, in, finished); ended != nil {
 			stop(ended)
 			in.end()
 		}
@@ -471,7 +490,7 @@ func (g *gateway) watched(ctx context.Context, l agents.Lease, in *input, do fun
 
 // watch returns why a transfer has to end, or nil once it has finished. If the forge or the database doesn't answer, it
 // goes on until the lease ends.
-func (g *gateway) watch(ctx context.Context, l agents.Lease, finished <-chan struct{}) error {
+func (g *gateway) watch(ctx context.Context, l agents.Lease, in *input, finished <-chan struct{}) error {
 	again := time.NewTicker(g.limits.Again)
 	defer again.Stop()
 	for {
@@ -495,6 +514,18 @@ func (g *gateway) watch(ctx context.Context, l agents.Lease, finished <-chan str
 			if err == nil && now.Repository.FullName != l.Repository.FullName {
 				return errRenamed // Forgejo looks up the name again when everything has come
 			}
+			if came, _ := in.sofar(); in.pays && came > in.paid {
+				// The agent can push several at once, and together they have to stay below its limit.
+				whole, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second) // or the same bytes count again if the push ends now
+				err := g.agents.Spend(whole, l, came-in.paid)
+				cancel()
+				if over := errors.Is(err, agents.ErrDay); err == nil || over {
+					in.paid = came
+					if _, all := in.sofar(); over && !all { // otherwise nothing more comes, and the forge is at work
+						return err
+					}
+				}
+			}
 		}
 	}
 }
@@ -512,10 +543,32 @@ type input struct {
 	body    io.Reader
 	failed  atomic.Pointer[error] // why not everything has come
 	passed  int64                 // bytes of a push that the forge has got in the end
+	came    atomic.Int64          // bytes
+
+	// Only for a push that goes on to the forge: its bytes count for the agent's day.
+	pays bool
+	paid int64
 
 	mu         sync.Mutex
 	all        bool // has come
 	ended, cut bool // cut means that something could still have come
+}
+
+// within passes on what comes from a client, up to what is left for this day. Some of that has come before anybody asks for it, and counts too.
+type within struct {
+	io.Reader
+	in    *input
+	most  int64
+	until time.Time // Then another day begins, and watch notices if that is used up as well
+}
+
+func (w *within) Read(b []byte) (int, error) {
+	n, err := w.Reader.Read(b)
+	if w.in.came.Load() > w.most && time.Now().Before(w.until) {
+		n, err = 0, agents.ErrDay
+		w.in.failed.Store(&err)
+	}
+	return n, err
 }
 
 func (g *gateway) input(w http.ResponseWriter, r *http.Request, l agents.Lease, most int64) *input {
@@ -539,6 +592,7 @@ func (i *input) Read(b []byte) (int, error) {
 	_ = i.control.SetReadDeadline(limit)
 	i.mu.Unlock()
 	n, err := i.body.Read(b)
+	i.came.Add(int64(n))
 	if errors.Is(err, io.EOF) {
 		i.mu.Lock()
 		if i.all = true; !i.ended { // the answer may take longer than the last part of the request
@@ -549,6 +603,13 @@ func (i *input) Read(b []byte) (int, error) {
 		i.failed.Store(&err)
 	}
 	return n, err
+}
+
+// sofar returns how many bytes have come so far, and whether that is all.
+func (i *input) sofar() (came int64, all bool) {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.came.Load(), i.all
 }
 
 // end stops a Read that waits, and all later ones.
