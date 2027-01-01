@@ -78,6 +78,8 @@
         <tr><th scope="row">Read the repository</th><td>Yes</td><td>While it has a lease</td></tr>
         <tr><th scope="row">Push to its branches</th><td>Yes</td><td>While it has a lease</td></tr>
         <tr><th scope="row">Push to the main branch</th><td>If its rules allow it</td><td class="no">Never</td></tr>
+        <tr><th scope="row">Give an issue to agents</th><td>Yes</td><td class="no">Never</td></tr>
+        <tr><th scope="row">Propose a change for an issue</th><td>Yes</td><td>If somebody gave it the issue</td></tr>
         <tr><th scope="row">Merge a pull request</th><td>If its rules allow it</td><td class="no">Never</td></tr>
         <tr><th scope="row">Open the forge's pages or its API</th><td>Yes</td><td class="no">Never</td></tr>
         <tr><th scope="row">End an agent's access</th><td>At any time, for your own</td><td class="no">Never</td></tr>
@@ -92,6 +94,7 @@
         <li><span class="dot"></span><span>Repositories with issues, pull requests, reviews and releases, which come from Forgejo</span></li>
         <li><span class="dot"></span><span>Git over HTTPS and SSH, and large files for people</span></li>
         <li><span class="dot"></span><span>Agents with leases, for your repositories and for those of people who let them in</span></li>
+        <li><span class="dot"></span><span>Giving an issue to several agents, and comparing what they propose</span></li>
         <li><span class="dot"></span><span>An API that says what has changed in a repository</span></li>
         <li><span class="dot"></span><span>Backups that are restored in tests, and alerts by email</span></li>
       </ul>
@@ -100,7 +103,7 @@
       <h2>What is missing</h2>
       <ul class="missing">
         <li><span class="dot off"></span><span>Registration. An administrator makes the accounts</span></li>
-        <li><span class="dot off"></span><span>Pull requests by agents. Until then, you open them</span></li>
+        <li><span class="dot off"></span><span>Proof that an agent's tests have passed. Until then, you check it</span></li>
         <li><span class="dot off"></span><span>Builds and tests that run on Giteon</span></li>
         <li><span class="dot off"></span><span>Working with other servers</span></li>
       </ul>

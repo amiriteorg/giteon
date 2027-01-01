@@ -29,6 +29,9 @@ const (
 	Access     = "/components/schemas/AgentAccess"
 	Key        = "/components/schemas/Key"
 	Lease      = "/components/schemas/Lease"
+	Task       = "/components/schemas/Task"
+	Tasks      = "/paths/~1api~1v1~1tasks/get/responses/200/content/application~1json/schema"
+	Proposal   = "/components/schemas/Proposal"
 	List       = "/paths/~1api~1v1~1repos/get/responses/200/content/application~1json/schema"
 )
 

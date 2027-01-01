@@ -49,6 +49,9 @@ type repositoryPage struct {
 	Wide, Small tracks.Picture
 	Latest      []forge.Commit // of the main line, if it could be read
 	Commits     int            // in all
+	ToDo        []issue        // open, those that agents work on first
+	MoreIssues  bool
+	NoIssues    bool // they couldn't be read
 }
 
 // work is a branch or a pull request that isn't merged.
@@ -144,14 +147,10 @@ func (l *looks) next() {
 
 var errBusy = errors.New("too many pages about repositories at once")
 
-func (s *site) repository(w http.ResponseWriter, r *http.Request) {
-	c := content{Forge: s.publicURL}
-	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil {
-		s.notFound(w)
-		return
-	}
-	err = s.auth.Do(r, func(ctx context.Context, access string) error {
+// look makes a page about a repository, for which somebody may have to wait in line. It returns false if it has shown
+// something else instead. After signing in, people get to what they wanted.
+func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted string, do func(ctx context.Context, access string, user forge.User) error) bool {
+	err := s.auth.Do(r, func(ctx context.Context, access string) error {
 		user, err := s.forge.User(ctx, access)
 		if err != nil {
 			return err
@@ -164,6 +163,31 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return errBusy
 		}
 		defer end()
+		return do(ctx, access, user)
+	})
+	switch {
+	case errors.Is(err, forge.ErrSignedOut):
+		s.signInFor(w, r, wanted)
+	case errors.Is(err, forge.ErrNotFound):
+		s.notFound(w)
+	case errors.Is(err, errBusy):
+		w.Header().Set("Retry-After", "5")
+		s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once",
+			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.Path, Action: "Try again"})
+	case err != nil:
+		s.fail(w, r, err)
+	}
+	return err == nil
+}
+
+func (s *site) repository(w http.ResponseWriter, r *http.Request) {
+	c := content{Forge: s.publicURL}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		s.notFound(w)
+		return
+	}
+	if s.look(w, r, &c, strconv.FormatInt(id, 10), func(ctx context.Context, access string, _ forge.User) error {
 		p := &repositoryPage{}
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
@@ -173,36 +197,29 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		if !p.Archived { // nobody can write there
-			if p.Agents, err = s.agents.In(ctx, id); err != nil {
+			if p.Agents, _, err = s.workers(ctx, access, p.Repository); err != nil {
 				return err
 			}
-		}
-		if len(p.Agents) > 0 { // an agent can do what its owner may, and that can change
-			writers, err := s.forge.Writers(ctx, access, p.Repository)
-			if err != nil {
-				return err
-			}
-			p.Agents = slices.DeleteFunc(p.Agents, func(a agents.Access) bool { return writers[a.Agent.Owner] == "" })
 		}
 		if p.Empty {
 			return nil
 		}
 		return s.readWork(ctx, access, p)
-	})
-	switch {
-	case errors.Is(err, forge.ErrSignedOut):
-		s.signInFor(w, r, id)
-	case errors.Is(err, forge.ErrNotFound):
-		s.notFound(w)
-	case errors.Is(err, errBusy):
-		w.Header().Set("Retry-After", "5")
-		s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once",
-			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.Path, Action: "Try again"})
-	case err != nil:
-		s.fail(w, r, err)
-	default:
+	}) {
 		s.show(w, http.StatusOK, c)
 	}
+}
+
+// workers returns the agents that may work in a repository, and the names of the people who may write there. An agent can
+// do what its owner may, and that can change.
+func (s *site) workers(ctx context.Context, access string, r forge.Repository) (list []agents.Access, writers map[int64]string, err error) {
+	if list, err = s.agents.In(ctx, r.ID); err != nil || len(list) == 0 {
+		return nil, nil, err
+	}
+	if writers, err = s.forge.Writers(ctx, access, r); err != nil {
+		return nil, nil, err
+	}
+	return slices.DeleteFunc(list, func(a agents.Access) bool { return writers[a.Agent.Owner] == "" }), writers, nil
 }
 
 // each calls do for 0 to n-1, a few at once.
@@ -232,9 +249,15 @@ func (s *site) readWork(ctx context.Context, access string, p *repositoryPage) e
 		asked    int // pull requests
 		errs     [3]error
 	)
-	each(2, func(i int) {
-		if i > 0 {
+	each(3, func(i int) {
+		switch i {
+		case 1:
 			pulls, p.Missing, asked, errs[2] = s.pulls(ctx, access, p)
+			return
+		case 2:
+			if err := s.readIssues(ctx, access, p); err != nil { // the rest of the page doesn't need them
+				s.log.WarnContext(ctx, "issues are missing on a page", "error", err)
+			}
 			return
 		}
 		quick, cancel := context.WithTimeout(ctx, LongestLook/3)

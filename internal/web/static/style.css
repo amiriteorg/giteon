@@ -146,6 +146,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .work .button { padding: .35rem .95rem; }
 .added, .removed { font: .875rem var(--mono); }
 .added { margin-inline-start: .6rem; color: var(--ink); }
+.facts > .added:first-child { margin: 0; }
 .note a { color: var(--ink); }
 .work + .note { padding-block-end: 0; }
 .note + .note { padding-block-start: .4rem; }
@@ -160,6 +161,59 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .get .copy { margin-block-start: 1rem; }
 .get pre { flex: 1 1 100%; font-size: .8125rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .here p { margin-block-start: .6rem; }
+
+/* A task: what agents propose, side by side, and what somebody has asked for */
+.up a { color: var(--quiet); text-decoration-color: transparent; }
+.up a:hover { text-decoration-color: var(--accent); }
+.up + h1 { margin-block-start: .5rem; }
+.work .merge { grid-column: 1 / -1; margin-block-start: .5rem; color: var(--quiet); }
+.merge form { padding: 1rem 1.2rem; border: 1px solid var(--line); background: var(--page); }
+.merge .button { white-space: normal; }
+.to-do { border-block-start: 1px solid var(--line); }
+.to-do .legend, .beside .legend { padding-block-start: 1.6rem; }
+.to-do .rows:last-child { border-block-end: 0; }
+.beside details { margin: 0; border-block-start: 1px solid var(--line); }
+.beside summary { display: flex; flex-wrap: wrap; align-items: baseline; gap: .3rem 1.6rem; inline-size: auto; padding: .85rem var(--side); color: var(--ink); }
+.beside summary::before { content: ""; align-self: center; inline-size: .42rem; block-size: .42rem; margin-inline-end: -.9rem; border: solid var(--quiet); border-width: 0 1.5px 1.5px 0; rotate: -45deg; transition: rotate .15s; }
+.beside summary::-webkit-details-marker { display: none; }
+.beside [open] > summary::before { rotate: 45deg; }
+.beside summary:hover { background: var(--raised); }
+.beside code { white-space: pre-wrap; } /* a name can have several spaces */
+.who-does { display: flex; flex-wrap: wrap; gap: .3rem 1.4rem; margin-inline-start: auto; }
+.who-does .ring { margin-inline-end: .35rem; }
+.who-does .added { margin-inline-start: .25rem; }
+.meets, .same { flex: none; inline-size: 9.5rem; text-align: end; }
+.meets { color: var(--bad); }
+.same { color: var(--quiet); }
+.columns { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(min(30rem, 86vw), 1fr); overflow-x: auto; border-block-start: 1px solid var(--line); }
+.change { min-inline-size: 0; padding: 1rem var(--gap) 1.4rem; }
+.change:first-child { padding-inline-start: var(--side); }
+.change:last-child { padding-inline-end: var(--side); }
+.change + .change { border-inline-start: 1px solid var(--line); }
+.change:focus-visible { outline-offset: -2px; }
+.change p { color: var(--quiet); }
+.change pre { margin-block-start: .9rem; color: var(--ink); font-size: .8125rem; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+.change .where { color: var(--quiet); }
+ins, del { display: block; margin-inline: -.6rem; padding-inline: .6rem; text-decoration: none; }
+ins { background: light-dark(#dff5e5, #0f2419); }
+del { background: light-dark(#ffe6e3, #2b1518); }
+.asked { padding: 1.5rem var(--gap) 2.4rem var(--side); }
+.asked > p { margin-block-start: .4rem; color: var(--quiet); }
+.asked .problem { margin: 1.2rem 0 0; color: var(--bad); }
+.text { max-inline-size: 48rem; margin-block-start: 1.4rem; padding-block-start: 1.4rem; border-block-start: 1px solid var(--line); font-size: 1.0625rem; line-height: 1.6; white-space: pre-wrap; }
+.on-it p, .give p { margin-block-start: .5rem; color: var(--quiet); }
+.on-it ul { display: grid; gap: .5rem; margin-block-start: 1rem; }
+.on-it li span:not(.dot) { color: var(--quiet); }
+.on-it form { margin-block-start: 1.2rem; }
+.give { border-block-start: 1px solid var(--line); }
+.give fieldset { display: grid; gap: .1rem; margin-block: .8rem .9rem; padding: 0; border: 0; }
+.give label { display: flex; align-items: center; gap: .7rem; padding-block: .4rem; color: var(--ink); cursor: pointer; }
+.give label span { color: var(--quiet); }
+.give .button { margin-block-start: 1rem; }
+input[type="checkbox"] { flex: none; display: grid; place-items: center; inline-size: 1.25rem; block-size: 1.25rem; min-block-size: 0; padding: 0; cursor: pointer; }
+input[type="checkbox"]::before { content: ""; inline-size: .7rem; block-size: .7rem; scale: 0; background: var(--page); clip-path: polygon(14% 44%, 0 62%, 40% 98%, 100% 18%, 82% 4%, 38% 64%); }
+input[type="checkbox"]:checked { border-color: var(--ink); background: var(--ink); }
+input[type="checkbox"]:checked::before { scale: 1; }
 
 .problem { margin: 0 var(--side) 1.6rem; padding: .85rem 1.1rem; border: 1px solid var(--bad); color: var(--bad); }
 .key { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1rem; margin: 0 var(--side) 2rem; padding: 1.4rem 1.5rem 1.5rem; border: 1px solid var(--line); border-block-start: 4px solid var(--field); background: var(--raised); }
@@ -321,6 +375,7 @@ tbody th { font-weight: 700; }
   .work .facts { grid-column: 1; grid-row: 3; }
   .work .behind { display: inline; margin-inline-start: .6rem; }
   .work .when { grid-column: 2; grid-row: 1 / 4; }
+  .asked { padding-inline: var(--side); }
   /* Now the hour runs down. */
   .lease { display: none; }
   .hour ol { grid-template-columns: 1fr; margin: 2.2rem var(--side) 0; border: 0; }
@@ -347,6 +402,8 @@ tbody th { font-weight: 700; }
   .find, .find input { inline-size: 100%; }
   .find { order: 1; }
   .work .behind { display: block; margin: 0; }
+  .who-does { inline-size: 100%; margin: 0; }
+  .meets, .same { inline-size: auto; text-align: start; }
   header { flex-wrap: wrap; gap: .5rem 1rem; padding-block-end: .5rem; }
   header nav { order: 1; inline-size: 100%; gap: 1.4rem; }
   .brand { margin-inline-end: auto; }
@@ -373,6 +430,7 @@ tbody th { font-weight: 700; }
 @media (forced-colors: active) {
   .dot { forced-color-adjust: none; }
   .try label:has(:checked) { outline: 2px solid Highlight; }
+  input[type="checkbox"]::before { background: CanvasText; }
 }
 /* The tracks appear in the order in which the work was done. */
 @media (prefers-reduced-motion: no-preference) {

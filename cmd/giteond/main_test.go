@@ -258,7 +258,8 @@ func TestAPIContract(t *testing.T) {
 		covered[tc.operation] = true
 	}
 	for _, path := range spec.Paths {
-		if !covered[path] && !strings.Contains(path, "agent") && path != "/api/v1/leases" { // for those, see TestAgentsAPI
+		// For the others, see TestAgentsAPI and TestTask.
+		if !covered[path] && !strings.Contains(path, "agent") && path != "/api/v1/leases" && !strings.HasPrefix(path, "/api/v1/tasks") {
 			t.Errorf("no test for %s", path)
 		}
 	}

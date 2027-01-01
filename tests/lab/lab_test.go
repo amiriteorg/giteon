@@ -376,6 +376,11 @@ func (l *lab) newRepo(t *testing.T, owner *user, name string) (repo, dir string)
 	l.commit(t, owner, dir, "README.md", "# "+name+"\n")
 	l.mustGit(t, owner, dir, "remote", "add", "origin", l.httpsRemote(repo))
 	l.mustGit(t, owner, dir, "push", "-q", "origin", "main")
+	waitFor(t, "the forge to know that the repository isn't empty", func() bool { // a queue does that, and until then files are missing
+		var made struct{ Empty bool }
+		l.api(t, owner, "GET", "/repos/"+repo, nil, http.StatusOK, &made)
+		return !made.Empty
+	})
 	return repo, dir
 }
 

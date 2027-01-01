@@ -110,7 +110,7 @@ func (c *content) history(w http.ResponseWriter, r *http.Request) {
 // branch, also after the merge.
 func (c *content) between(w http.ResponseWriter, r *http.Request) {
 	for _, p := range c.pulls {
-		if p.from == r.PathValue("head") && r.PathValue("base") == "main" && p.source != 77 {
+		if p.from == r.PathValue("head") && r.PathValue("base") == cmp.Or(p.into, "main") && p.source != 77 {
 			p.head = c.refs["refs/heads/"+p.from]
 			answer(w, 200, p.answer())
 			return
@@ -144,7 +144,12 @@ func (f *fakeForge) listed(w http.ResponseWriter, r *http.Request, repositories 
 			}
 		}
 	}
-	slices.SortStableFunc(list, func(a, b found) int { return b.updated.Compare(a.updated) })
+	slices.SortStableFunc(list, func(a, b found) int {
+		if r.FormValue("sort") == "latest" {
+			return cmp.Compare(b.number, a.number)
+		}
+		return b.updated.Compare(a.updated)
+	})
 	page(w, r, list, func(p found) any {
 		all := p.answer()
 		for _, missing := range []string{"head", "base", "draft", "merged", "additions", "deletions"} {

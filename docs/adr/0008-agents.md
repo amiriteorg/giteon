@@ -75,7 +75,8 @@ at once.
 - A person can use up 200 names, with those of removed agents.
 - An agent can put workflow files into its branches. Nothing runs them today. When builds come, they have to treat these
   branches like those of a stranger.
-- An agent can't open a pull request yet. A person does that from the agent's branch. That is GIT-041.
+- An agent opens a pull request only for a task that a person has given it ([ADR 0011](0011-tasks.md)). For everything else, a person
+  does that from the agent's branch.
 - Forgejo's sign-in for Giteon ends if nobody uses it for about 30 days. Then the owner has to sign in again.
 - Whoever takes over a running giteond can act as every person whose sign-in it keeps ([ADR 0006](0006-sign-in.md)).
 - Restoring a backup also brings back what was ended since then: an agent that was removed, and its old key. Their time

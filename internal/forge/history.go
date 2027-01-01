@@ -61,8 +61,9 @@ func cut(text string) string {
 }
 
 // Commits returns the last ones up to from, without those that not has too, if it is set. The newest come first. Total
-// says how many there are, also with ErrTooLarge. If people have written much into them, it returns fewer. It doesn't ask how many lines they change, because the forge has to
-// compare every commit for that, and somebody can make one that takes seconds.
+// says how many there are, also with ErrTooLarge. If people have written much into them, it returns fewer. It doesn't ask
+// how many lines they change, because the forge has to compare every commit for that, and somebody can make one that takes
+// seconds.
 func (c *Client) Commits(ctx context.Context, access string, r Repository, from, not string, most int) (list []Commit, total int, err error) {
 	query := url.Values{"sha": {from}, "stat": {"false"}, "files": {"false"}, "verification": {"false"}, "page": {"1"}}
 	if not != "" {
@@ -133,6 +134,7 @@ type Work struct {
 		Ref string `json:"ref"`
 		ID  string `json:"sha"`
 	} `json:"base"`
+	Files     int `json:"changed_files"`
 	Additions int `json:"additions"`
 	Deletions int `json:"deletions"`
 }
@@ -152,15 +154,35 @@ func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, mos
 }
 
 // OpenPull returns what one of them asks for.
-func (c *Client) OpenPull(ctx context.Context, access string, r Repository, number int64) (w Work, err error) {
-	_, err = c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &w)
-	if err == nil && w.Base.Ref == "" {
+func (c *Client) OpenPull(ctx context.Context, access string, r Repository, number int64) (Work, error) {
+	p, err := c.Pull(ctx, access, r, number)
+	return p.Work, err
+}
+
+// Pull is a pull request that can be decided already.
+type Pull struct {
+	Work
+	Title     string    `json:"title"`
+	Text      string    `json:"body"`
+	HTMLURL   string    `json:"html_url"`
+	State     string    `json:"state"`
+	Draft     bool      `json:"draft"`
+	Merged    bool      `json:"merged"`
+	UpdatedAt time.Time `json:"updated_at"`
+	Fits      bool      `json:"mergeable"`  // the forge has tried it, and nothing in the files is against merging it
+	Begins    string    `json:"merge_base"` // the last commit that it has in common with the branch that it is for
+}
+
+// Pull returns one, open or not.
+func (c *Client) Pull(ctx context.Context, access string, r Repository, number int64) (p Pull, err error) {
+	_, err = c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10), nil, &p)
+	if err == nil && p.Base.Ref == "" {
 		err = fmt.Errorf("%w: a pull request into nothing", ErrUnavailable)
 	}
-	if strings.HasPrefix(w.Head.Ref, "refs/pull/") { // the forge's own name for it, because the branch is gone
-		w.Head.Ref = ""
+	if strings.HasPrefix(p.Head.Ref, "refs/pull/") { // the forge's own name for it, because the branch is gone
+		p.Head.Ref = ""
 	}
-	return w, err
+	return p, err
 }
 
 // Merged says whether everything on a branch, up to its last commit id, was merged by a pull request into base. After a
@@ -177,8 +199,15 @@ func (c *Client) Merged(ctx context.Context, access string, r Repository, base, 
 	} else if err != nil {
 		return false, err
 	}
-	// Its answer has the branch as it is now. This ref stays where it was when somebody merged it.
-	name := fmt.Sprintf("refs/pull/%d/head", pull.Number)
+	// Its answer has the branch as it is now.
+	last, err := c.LastOf(ctx, access, r, pull.Number)
+	return last == id && id != "", err
+}
+
+// LastOf returns the last commit of a pull request, or nothing if the forge has none. The forge keeps a copy of the
+// branch for that. After a push it is behind for a moment, or longer if there is much to do. After a merge it stays.
+func (c *Client) LastOf(ctx context.Context, access string, r Repository, number int64) (id string, err error) {
+	name := fmt.Sprintf("refs/pull/%d/head", number)
 	var refs []struct {
 		Ref    string `json:"ref"`
 		Object struct {
@@ -186,14 +215,14 @@ func (c *Client) Merged(ctx context.Context, access string, r Repository, base, 
 		} `json:"object"`
 	}
 	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/git/"+name, nil, &refs); err != nil && !errors.Is(err, ErrNotFound) {
-		return false, err
+		return "", err
 	}
 	for _, ref := range refs {
 		if ref.Ref == name {
-			return ref.Object.ID == id, nil
+			return ref.Object.ID, nil
 		}
 	}
-	return false, nil
+	return "", nil
 }
 
 // Waiting is an open pull request in any repository.

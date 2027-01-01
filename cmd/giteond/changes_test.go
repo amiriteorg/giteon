@@ -41,6 +41,17 @@ type content struct {
 	failed   int
 	commits  map[string]commit
 	blind    int64 // this person may not see the pull requests
+	issues   []issue
+	diffs    map[string]string // what a pull request with this last commit changes
+	needs    int               // so many have to approve what goes into a branch
+	unmerged string            // why the forge refuses to merge
+	lost     bool              // it merges or opens something, and nobody gets the answer
+	style    string            // how it merges, if not with a merge commit
+}
+
+type issue struct {
+	number             int64
+	title, text, state string
 }
 
 // ours returns the hooks that send messages to Giteon.
@@ -66,18 +77,62 @@ type pull struct {
 	text    string
 	long    bool // the answer about it is too long, however short each text in it is
 	draft   bool
-	added   int
+
+	added, removed, files int
+	broken                func(diff string) string // the forge sends this instead
 
 	title, from, head, base string // the last two are commits
 	into                    string // main, if not set
 	source                  int64  // the repository of the branch from
+	by                      int64  // who has opened it: Carol, if not set
+
+	live               bool // it follows its branches
+	conflicts          bool
+	mergeBase, decided string // the latter is who merged it
+	reviews            []map[string]any
+
+	// The forge isn't done with the last push: its copy of the branch, and where it believes that the work begins.
+	lateHead, lateBase string
+	odd                map[string]any // what the forge says about the issue that it is too, instead of the truth
+}
+
+// follow brings a pull request up to date with its branches.
+func (c *content) follow(p *pull) {
+	if !p.live || p.state != "open" {
+		return
+	}
+	p.head, p.base = c.refs["refs/heads/"+p.from], c.refs["refs/heads/"+cmp.Or(p.into, "main")]
+	p.files, p.added, p.removed = numbers(c.diffs[p.head])
+	theirs := c.from(p.base)
+	for id := range c.from(p.head) {
+		if theirs[id] && (p.mergeBase == "" || !theirs[p.mergeBase] || c.commits[id].at.After(c.commits[p.mergeBase].at)) {
+			p.mergeBase = id
+		}
+	}
+}
+
+// numbers is how the forge counts what a change does. If a file becomes something else, as a link, Git says that as two.
+func numbers(diff string) (files, added, removed int) {
+	names := map[string]bool{}
+	for line := range strings.Lines(diff) {
+		switch {
+		case strings.HasPrefix(line, "diff --git "):
+			names[line] = true
+		case strings.HasPrefix(line, "+++ "), strings.HasPrefix(line, "--- "):
+		case line[0] == '+':
+			added++
+		case line[0] == '-':
+			removed++
+		}
+	}
+	return len(names), added, removed
 }
 
 func (p pull) answer() map[string]any {
 	return map[string]any{"number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
-		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": 9, "login": "carol"},
+		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": cmp.Or(p.by, 9), "login": "carol"},
 		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
-		"draft": p.draft, "additions": p.added, "deletions": 0}
+		"draft": p.draft, "changed_files": p.files, "additions": p.added, "deletions": p.removed, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {
@@ -126,7 +181,17 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			answer(w, 502, nil)
 			return
 		}
-		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || r.FormValue("sort") != "recentupdate" {
+		if r.FormValue("type") == "issues" && r.FormValue("state") == "open" && r.FormValue("sort") == "recentupdate" {
+			var open []issue
+			for _, i := range c.issues {
+				if i.state == "open" {
+					open = append(open, i)
+				}
+			}
+			page(w, r, open, issue.answer)
+			return
+		}
+		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || !slices.Contains([]string{"recentupdate", "latest"}, r.FormValue("sort")) {
 			answer(w, 422, nil)
 			return
 		}
@@ -143,17 +208,33 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	in("GET git/refs/pull/{number}/head", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		name := "refs/pull/" + r.PathValue("number") + "/head"
-		answer(w, 200, []any{map[string]any{"ref": name, "object": map[string]string{"sha": c.refs[name]}}})
+		id := c.refs[name]
+		for _, p := range c.pulls {
+			if p.live && strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+				id = cmp.Or(p.lateHead, p.head)
+			}
+		}
+		answer(w, 200, []any{map[string]any{"ref": name, "object": map[string]string{"sha": id}}})
 	})
 	in("GET pulls/{number}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
-		for _, p := range c.pulls {
-			if !blind(r, c) && strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+		number, diff := strings.CutSuffix(r.PathValue("number"), ".diff")
+		for i := range c.pulls {
+			if p := &c.pulls[i]; !blind(r, c) && strconv.FormatInt(p.number, 10) == number {
+				if c.follow(p); diff {
+					text := c.diffs[cmp.Or(p.lateHead, p.head)]
+					if p.broken != nil {
+						text = p.broken(text)
+					}
+					_, _ = w.Write([]byte(text))
+					return
+				}
 				answer(w, 200, p.answer())
 				return
 			}
 		}
 		answer(w, 404, map[string]any{"message": "secret detail"})
 	})
+	f.registerProposals(in, blind)
 	in("PUT collaborators/{who}", true, func(w http.ResponseWriter, r *http.Request, id int64, _ *content) {
 		var body struct{ Permission string }
 		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Permission != "read" || r.PathValue("who") != "giteon" {

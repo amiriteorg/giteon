@@ -74,6 +74,29 @@
     <p class="note">{{if .More}}Giteon shows ten at most, pull requests first. {{end}}See all <a href="{{.HTMLURL}}/branches">branches</a>{{if .PullRequests}} and <a href="{{.HTMLURL}}/pulls">pull requests</a>{{end}}</p>
     {{- end}}
   </section>
+  {{- if or .ToDo .NoIssues}}
+  <section class="to-do" aria-labelledby="issues">
+    <div class="legend"><h2 id="issues">Issues</h2></div>
+    {{- if .ToDo}}
+    <ul class="rows work">
+      {{- range .ToDo}}
+      <li>
+        <h3><a href="/repositories/{{$.ID}}/tasks/{{.Number}}">{{.Title}}</a></h3>
+        <p class="about">#{{.Number}}{{with .User.Login}} by {{.}}{{end}}</p>
+        <p class="facts">{{if .Agents}}<span class="dot"></span>{{range $i, $name := .Agents}}{{if $i}}, {{end}}{{$name}}{{end}}
+          <span class="behind">{{if .Proposals}}{{.Proposals}} proposal{{if ne .Proposals 1}}s{{end}}{{else}}Nothing proposed yet{{end}}</span>{{end}}</p>
+        <p class="when"><a class="button plain" href="/repositories/{{$.ID}}/tasks/{{.Number}}">{{if .Proposals}}Compare{{else if .Agents}}See{{else if $.Gives}}Give to agents{{else}}See{{end}}<span class="hidden"> #{{.Number}}</span></a></p>
+      </li>
+      {{- end}}
+    </ul>
+    {{- end}}
+    {{- if .NoIssues}}
+    <p class="note">Giteon couldn't read the issues. <a href="{{.HTMLURL}}/issues">See them in the forge</a></p>
+    {{- else if .MoreIssues}}
+    <p class="note">There are more. <a href="{{.HTMLURL}}/issues">See all issues</a></p>
+    {{- end}}
+  </section>
+  {{- end}}
   {{- end}}
   <div class="sides">
     <div>

@@ -30,6 +30,8 @@ var (
 	// first time, and anybody can send people a link to its page that asks for fewer.
 	ErrConsent  = fmt.Errorf("%w: the person's consent does not cover it", ErrForbidden)
 	ErrNotFound = errors.New("the forge has no such thing, or does not say")
+	// ErrConflict means that something else is there already, or has changed.
+	ErrConflict = errors.New("the forge has something else there")
 	// ErrUnavailable covers everything else, from a timeout to an answer that makes no sense.
 	ErrUnavailable = errors.New("the forge did not answer as expected")
 	// ErrTooLarge means that the answer is longer than Giteon wants to read.
@@ -205,6 +207,7 @@ type Repository struct {
 	Issues        bool      `json:"has_issues"`
 	PullRequests  bool      `json:"has_pull_requests"` // mirrors have none, and an administrator can switch them off
 	DefaultBranch string    `json:"default_branch"`
+	MergeStyle    string    `json:"default_merge_style"`
 	ObjectFormat  string    `json:"object_format_name"`
 	HTMLURL       string    `json:"html_url"`
 	CloneURL      string    `json:"clone_url"`
@@ -337,10 +340,24 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 		return nil, ErrForbidden
 	case http.StatusNotFound:
 		return nil, ErrNotFound
+	case http.StatusConflict, http.StatusMethodNotAllowed: // the latter if a rule of the repository is against it
+		var why struct{ Message string }
+		_ = json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&why)
+		if refused := (&Refused{why.Message}); res.StatusCode == http.StatusConflict {
+			return nil, fmt.Errorf("%w: %w", ErrConflict, refused)
+		} else {
+			return nil, refused
+		}
 	default:
 		return nil, fmt.Errorf("%w: status %d", ErrUnavailable, res.StatusCode)
 	}
 	if into == nil {
+		return res.Header, nil
+	}
+	if text, plain := into.(*strings.Builder); plain {
+		if _, err := io.Copy(text, io.LimitReader(res.Body, limit.kept)); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		}
 		return res.Header, nil
 	}
 	return res.Header, c.read(ctx, res.Body, limit, into)
