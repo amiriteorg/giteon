@@ -178,6 +178,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .beside summary::-webkit-details-marker { display: none; }
 .beside [open] > summary::before { rotate: 45deg; }
 .beside summary:hover { background: var(--raised); }
+.beside code { white-space: pre-wrap; } /* a name can have several spaces */
 .who-does { display: flex; flex-wrap: wrap; gap: .3rem 1.4rem; margin-inline-start: auto; }
 .who-does .ring { margin-inline-end: .35rem; }
 .who-does .added { margin-inline-start: .25rem; }
