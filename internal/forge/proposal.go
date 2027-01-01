@@ -61,8 +61,8 @@ const mostPages = 10 // of 50 pull requests
 type Sign struct {
 	Author int64
 	Branch string
-	Begins string // what its text begins with
-	Agents string // what those of all agents begin with
+	Begins string  // what its text begins with
+	Others []int64 // the numbers of those that are certainly from another branch
 }
 
 // pulls reads a page of the pull requests, the last that somebody has opened first. The forge doesn't count their lines for that.
@@ -96,7 +96,7 @@ func (c *Client) FindPull(ctx context.Context, access string, r Repository, newe
 			case i.User.ID != s.Author:
 			case strings.HasPrefix(i.Text, s.Begins):
 				return i.Number, true, nil
-			case i.State == "open" && !strings.HasPrefix(i.Text, s.Agents):
+			case i.State == "open" && !slices.Contains(s.Others, i.Number):
 				others = append(others, i.Number)
 			}
 		}

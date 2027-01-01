@@ -33,6 +33,6 @@ CREATE TABLE task_agents (
   FOREIGN KEY (task_id, repository_id) REFERENCES tasks (id, repository_id) ON DELETE CASCADE,
   UNIQUE (repository_id, branch), -- for the same target, the forge has one open pull request for a branch, so there can't be two tasks on it
   CHECK (num_nulls(commit, pull, proposed_at) IN (0, 3) AND (branch IS NOT NULL AND offered IS NULL AND NOT off OR commit IS NULL)),
-  CHECK (branch IS NOT NULL AND newest IS NOT NULL AND busy_until IS NOT NULL OR offered IS NULL AND newest IS NULL)
+  CHECK (num_nulls(offered, newest) = 2 OR num_nulls(offered, newest, branch, busy_until) = 0)
 );
 CREATE INDEX ON task_agents (agent_id);

@@ -179,8 +179,9 @@ func (s *Service) hash(i forge.Issue) []byte {
 // Seen names the text of an issue, so that a person can give away only what they have read.
 func (s *Service) Seen(i forge.Issue) string { return hex.EncodeToString(s.hash(i)) }
 
-func whole(i forge.Issue) bool {
-	written, err := json.Marshal(i.Text)
+// fits says whether the forge's answers have all of a text.
+func fits(text string) bool {
+	written, err := json.Marshal(text)
 	return err == nil && len(written) <= mostText
 }
 
@@ -203,7 +204,7 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 		return err
 	case i.State != "open":
 		return ErrEnded
-	case !whole(i):
+	case !fits(i.Text):
 		return ErrTooLong
 	case s.Seen(i) != seen:
 		return ErrChanged
@@ -292,7 +293,12 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 
 // find asks the forge whether there is a pull request from a call, whether it is still open or not.
 func (s *Service) find(ctx context.Context, access string, r forge.Repository, t Task, c Call) (pull int64, sure bool, err error) {
-	return s.forge.FindPull(ctx, access, r, c.newest, sign(c.Agent, c.Branch, t.Issue))
+	its := sign(c.Agent, c.Branch, t.Issue)
+	// An agent has one branch for a task, and no other agent or task has the same.
+	if err := s.db.QueryRow(ctx, "SELECT array_agg(pull) FROM task_agents WHERE repository_id = $1 AND pull > $2", r.ID, c.newest).Scan(&its.Others); err != nil {
+		return 0, false, err
+	}
+	return s.forge.FindPull(ctx, access, r, c.newest, its)
 }
 
 // settle writes down what the forge has said about a call, unless another has begun since then.
@@ -544,6 +550,8 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 		return p, false, err
 	} else if !Usable(l.Repository) {
 		return p, false, ErrNoPulls
+	} else if !fits(s.text(l, t, i, o)) {
+		return p, false, ErrSummary
 	}
 	turn, err := s.hold(ctx, id, l.Agent.ID)
 	if err != nil {
@@ -619,7 +627,7 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 				return s.know(ctx, turn, &p)
 			}
 			turn.goesOn = errors.Is(err, forge.ErrUnavailable)
-			turn.unclear = was || turn.goesOn
+			turn.unclear = was
 			if !errors.Is(err, forge.ErrConflict) {
 				return err
 			}
@@ -662,8 +670,7 @@ func (s *Service) know(ctx context.Context, t *turn, p *Proposal) error {
 // sign is how Giteon recognizes an agent's pull request if the forge's answer got lost. Only the agent's owner could write the same into
 // another one, as Giteon looks at who has opened it.
 func sign(a agents.Agent, branch string, issue int64) forge.Sign {
-	const all = "The agent `"
-	return forge.Sign{Author: a.Owner, Branch: branch, Begins: fmt.Sprintf(all+"%s` proposes `%s` for #%d.", a.Name, branch, issue), Agents: all}
+	return forge.Sign{Author: a.Owner, Branch: branch, Begins: fmt.Sprintf("The agent `%s` proposes `%s` for #%d.", a.Name, branch, issue)}
 }
 
 // text is that of the pull request. Everything that the agent has written is in a block of code, where the forge doesn't
@@ -689,14 +696,10 @@ func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 
 func closing(issue int64) string { return "Closes #" + strconv.FormatInt(issue, 10) }
 
-// Closes says whether the text of a pull request still has the line in it that closes the issue.
+// Closes says whether the text of a pull request still ends with the line that closes the issue. Elsewhere, the agent can have written it,
+// and then the forge doesn't act on it.
 func Closes(text string, issue int64) bool {
-	for line := range strings.Lines(text) {
-		if strings.TrimSpace(line) == closing(issue) {
-			return true
-		}
-	}
-	return false
+	return strings.HasSuffix("\n"+strings.TrimSpace(text), "\n"+closing(issue))
 }
 
 // So much of a change can people see here. Whoever wants to merge a longer one has to look at it in the forge.

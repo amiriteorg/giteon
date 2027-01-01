@@ -349,7 +349,11 @@ func TestAProposalThatSomebodyChanges(t *testing.T) {
 		change func(t *testing.T, r *trial, number int64)
 		stays  bool
 	}{
-		"its text":   {alters("issues", map[string]any{"body": "I look at this on Monday."}), true},
+		"its text": {alters("issues", map[string]any{"body": "I look at this on Monday."}), true},
+		"its first sentence": {func(t *testing.T, r *trial, number int64) {
+			sentence := fmt.Sprintf("The agent `%s` proposes `%s` for #1", r.agent.name, r.branch)
+			alters("issues", map[string]any{"body": sentence + " and #2. It began"})(t, r, number)
+		}, true},
 		"its target": {alters("pulls", map[string]any{"base": "release"}), true},
 		"closed":     {alters("issues", map[string]any{"state": "closed"}), false},
 		"its branch is gone": {func(_ *testing.T, r *trial, _ int64) {

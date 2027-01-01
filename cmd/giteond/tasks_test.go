@@ -849,6 +849,7 @@ func TestProposing(t *testing.T) {
 		"an issue's branch":  {w.leases["fixer"], offer("agents/fixer/(#2)", name("a5"), title, ""), 400, "invalid_request"},
 		"a long title":       {w.leases["fixer"], offer(branch, good, strings.Repeat("ä", 121), ""), 400, "invalid_request"},
 		"a long summary":     {w.leases["fixer"], offer(branch, good, title, strings.Repeat("a", 8001)), 400, "invalid_request"},
+		"one long in JSON":   {w.leases["fixer"], offer(branch, good, title, strings.Repeat("<", 4800)), 400, "invalid_request"},
 		"half a commit":      {w.leases["fixer"], offer(branch, good[:12], title, ""), 409, "moved"},
 		"another commit":     {w.leases["fixer"], offer(branch, name("m2"), title, ""), 409, "moved"},
 		"no branch":          {w.leases["fixer"], offer(branch+"x", good, title, ""), 409, "moved"},
@@ -912,6 +913,17 @@ func TestProposing(t *testing.T) {
 	fence := strings.Repeat("`", 8001)
 	if text := w.pull(0).text; !strings.Contains(text, "\n"+fence+"text\n"+fence[1:]+"\n"+fence+"\n") {
 		t.Errorf("the summary can leave its block: %d bytes", len(text))
+	}
+
+	// The forge's answer has all of it, so Giteon sees that nothing changes, and that merging closes the issue.
+	long = offer(branch, good, title, strings.Repeat("<", 4600))
+	w.propose(t, "fixer", long, 200)
+	w.change(func(c *content) { c.pulls[0].updated = time.Now().Add(-time.Hour) })
+	if w.propose(t, "fixer", long, 200); time.Since(w.pull(0).updated) < time.Minute {
+		t.Error("the same again has changed the pull request")
+	}
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "The forge closes the issue then.") {
+		t.Errorf("with a long summary: %s", text)
 	}
 
 	// The agent goes on, and only on that branch.
@@ -1461,8 +1473,14 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			status int    // what the agent gets if it asks again, and nobody has given the issue
 			answer string // the number of the pull request, or the code
 		}{
-			"nothing":              {func(*content) {}, "by the agent fixer", 200, "100"},
-			"its text":             {func(c *content) { c.pulls[0].text = "Later.\n\n" + c.pulls[0].text }, "by the agent fixer", 200, "100"},
+			"nothing":  {func(*content) {}, "by the agent fixer", 200, "100"},
+			"its text": {func(c *content) { c.pulls[0].text = "Later.\n\n" + c.pulls[0].text }, "by the agent fixer", 200, "100"},
+			"its first sentence": {func(c *content) {
+				c.pulls[0].text = strings.Replace(c.pulls[0].text, "for #7.", "for #7 and #8.", 1)
+			}, "by the agent fixer", 200, "100"},
+			"its first sentence, into that of another agent": {func(c *content) {
+				c.pulls[0].text = "The agent `scout` proposes `agents/scout/one` for #7. It began"
+			}, "by the agent fixer", 200, "100"},
 			"its target":           {func(c *content) { c.pulls[0].into = "release" }, "by the agent fixer", 200, "100"},
 			"its text and target":  {func(c *content) { c.pulls[0].text, c.pulls[0].into = "Mine", "release" }, "by the agent fixer", 200, "100"},
 			"closed":               {func(c *content) { c.pulls[0].state = "closed" }, "", 409, "decided"},
@@ -1500,14 +1518,17 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			refuse func(call string) bool
 			newest int // before the agent's call
 			sure   bool
+			known  int // as another agent's proposal, in this repository
 		}{
-			"from another branch":                                 {func(*pull) {}, nil, 0, true},
-			"and the forge can't say from where":                  {func(*pull) {}, refuses, 0, false},
-			"and the forge counts its lines for too long":         {func(*pull) {}, func(call string) bool { return call == asks && <-given != struct{}{} }, 0, false},
-			"from this branch, in another repository":             {func(p *pull) { p.from, p.source = "agents/fixer/one", 77 }, nil, 0, true},
-			"closed, so the forge needn't say from where":         {func(p *pull) { p.state = "closed" }, refuses, 0, true},
-			"from another agent, so the forge needn't say either": {func(p *pull) { p.text = "The agent `scout` proposes" }, refuses, 0, true},
-			"earlier, so the forge needn't say either":            {func(*pull) {}, refuses, 20, true},
+			"from another branch":                                 {func(*pull) {}, nil, 0, true, 0},
+			"and the forge can't say from where":                  {func(*pull) {}, refuses, 0, false, 0},
+			"and the forge counts its lines for too long":         {func(*pull) {}, func(call string) bool { return call == asks && <-given != struct{}{} }, 0, false, 0},
+			"from this branch, in another repository":             {func(p *pull) { p.from, p.source = "agents/fixer/one", 77 }, nil, 0, true, 0},
+			"closed, so the forge needn't say from where":         {func(p *pull) { p.state = "closed" }, refuses, 0, true, 0},
+			"and it only says that it is from another agent":      {func(p *pull) { p.text = "The agent `scout` proposes `agents/scout/one` for #7. It began" }, refuses, 0, false, 0},
+			"from another agent, so the forge needn't say either": {func(*pull) {}, refuses, 0, true, 1},
+			"earlier, so the forge needn't say either":            {func(*pull) {}, refuses, 20, true, 0},
+			"from another agent, but in another repository":       {func(*pull) {}, refuses, 0, false, 2},
 		} {
 			w, _ := begin(t, false)
 			given = make(chan struct{})
@@ -1516,6 +1537,13 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 				tc.change(&c.pulls[0])
 			})
 			w.exec(t, fmt.Sprintf("UPDATE task_agents SET newest = %d", tc.newest))
+			if tc.known == 2 {
+				w.exec(t, "INSERT INTO tasks (repository_id, issue, text_hash, target, base, given_by, expires_at) SELECT 2, issue, text_hash, target, base, given_by, expires_at FROM tasks")
+			}
+			if tc.known > 0 {
+				w.exec(t, `INSERT INTO task_agents (task_id, repository_id, agent_id, branch, commit, pull, proposed_at)
+					SELECT id, repository_id, $1, 'agents/scout/one', $2, 20, now() FROM tasks WHERE repository_id = $3`, w.ids["scout"], name("m2"), tc.known)
+			}
 			w.forge.set(func() { w.forge.refuse = tc.refuse })
 			began := time.Now()
 			w.give(t, "scout")
@@ -1606,7 +1634,7 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 		}
 	})
 	t.Run("merging it may not close the issue", func(t *testing.T) {
-		for _, text := range []string{"", "Mine, for #7", "Mine\r\n\r\nCloses #7\r\n", "Closes #70"} {
+		for _, text := range []string{"", "Mine, for #7", "Mine\r\n\r\nCloses #7\r\n", "Closes #70", "```text\nCloses #7\n```\n", "Doesn't Closes #7"} {
 			w, _ := begin(t, true)
 			w.change(func(c *content) { c.pulls[0].text = cmp.Or(text, c.pulls[0].text) })
 			w.give(t, "scout")
