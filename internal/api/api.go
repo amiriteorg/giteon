@@ -40,6 +40,7 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, f
 	a := &api{service, client, followed, working, given, url, log}
 	a.registerAgents(mux)
 	a.registerTasks(mux)
+	a.registerTools(mux)
 	mux.HandleFunc("GET /api/v1/me", a.me)
 	mux.HandleFunc("GET /api/v1/repos", a.repositories)
 	mux.HandleFunc("GET /api/v1/repos/{id}", a.with(func(forge.Repository) bool { return true },
@@ -154,10 +155,15 @@ func number(r *http.Request, name string, otherwise, most int) (int, bool) {
 
 var errInvalid = errors.New("invalid request")
 
-// fail answers with the same envelope as the contract with Hostile. The message is fixed text, so it can't
-// give anything away.
+// fail answers with the same envelope as the contract with Hostile.
 func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
-	status, code, message := http.StatusInternalServerError, "internal", "Something went wrong here. Try again later."
+	status, code, message := a.problem(w, r, err)
+	write(w, status, map[string]any{"error": map[string]string{"code": code, "message": message, "correlation_id": w.Header().Get(RequestID)}})
+}
+
+// problem says what to answer to an error. The message is fixed text, so it can't give anything away.
+func (a *api) problem(w http.ResponseWriter, r *http.Request, err error) (status int, code, message string) {
+	status, code, message = http.StatusInternalServerError, "internal", "Something went wrong here. Try again later."
 	switch {
 	case errors.Is(err, errInvalid), errors.Is(err, changes.ErrCursor):
 		status, code, message = http.StatusBadRequest, "invalid_request", "A parameter has a value that is not allowed."
@@ -182,11 +188,10 @@ func (a *api) fail(w http.ResponseWriter, r *http.Request, err error) {
 			status, code, message = s, c, m
 		}
 	}
-	id := w.Header().Get(RequestID)
 	if status >= 500 {
-		a.log.ErrorContext(r.Context(), "request failed", "id", id, "error", err)
+		a.log.ErrorContext(r.Context(), "request failed", "id", w.Header().Get(RequestID), "error", err)
 	}
-	write(w, status, map[string]any{"error": map[string]string{"code": code, "message": message, "correlation_id": id}})
+	return status, code, message
 }
 
 func write(w http.ResponseWriter, status int, body any) {

@@ -11,7 +11,8 @@ repositories, Git over HTTPS and SSH, LFS, reviewed merges, tested backups, and 
 same setup [installs on a server](docs/runbooks/server.md). Giteon's own part is young: people sign in with their
 forge account and see their repositories, on a page and through [an API](api/openapi.yaml), which also tells what has
 changed in them. [Agents](docs/agents.md) are members too: a person lets one into a repository for a while, and it
-pushes to branches of its own. There is no command line, CI runner or federation yet.
+pushes to branches of its own. People give issues to several agents as a task, compare what they propose, and merge one. Agents
+find their tasks [with tools](docs/agents.md#with-tools) that Claude Code and others can use. There is no command line, CI runner or federation yet.
 [docs/status.md](docs/status.md) says what is done and how it was checked.
 
 ## Run the lab

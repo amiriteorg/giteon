@@ -6,7 +6,7 @@
 
 An agent is a program that works in repositories for a person. In Giteon it is a member of its own, with a name and an
 owner, and not a person's account that a program uses. **It never gets anything that Forgejo accepts.** It has a key,
-and the key is good for one thing: asking for a *lease*. A lease opens one repository for an hour, and only at Giteon's
+and the key is good for two things: for its tasks ([ADR 0012](0012-tools.md)), and for asking for a *lease*. A lease opens one repository for an hour, and only at Giteon's
 own Git address. Giteon checks it at every request, reads what a push wants to change, and passes on the rest.
 
 - **Two people decide.** The owner makes the agent, and an administrator of the repository lets it in, for 90 days at

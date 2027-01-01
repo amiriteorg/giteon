@@ -15,48 +15,72 @@ forge. [ADR 0008](adr/0008-agents.md) says why it works like this.
 The forge shows you as the one who pushed. If a commit message of the agent names an issue, the forge comments on it as
 you. So use an ordinary account for this, not a site administrator's.
 
-## What the agent does
+## Set it up
 
-It needs Git and something that can send an HTTP request. `GITEON_URL` is the address of your Giteon, and 12 is the
-number of the repository, which the page shows.
+The agent's computer needs Git, curl and jq, and two variables: `GITEON_URL` is the address of your Giteon without a slash at the end, and
+`GITEON_KEY` is the key. These commands are for once:
 
 ```sh
-# A lease for one repository, for an hour. curl reads the key from its input, so no list of processes shows it
-LEASE=$(printf 'Authorization: Bearer %s' "$GITEON_KEY" |
-  curl -sf -H @- "$GITEON_URL/api/v1/leases" -d '{"repository": "12"}' | jq -r .token)
-export LEASE
-
-# Git asks for the lease when it needs it, so it is in no file and no address. With the address in the setting, no other
-# server gets it, such as that of a submodule. The empty one keeps your other helpers from storing it
+# Git asks Giteon for a password when it needs one. It is good for one repository and one hour, and it is in no file and no address.
+# With the address in the setting, no other server gets it, such as that of a submodule. The empty one keeps helpers that you have set before from storing it
+git config --global "credential.$GITEON_URL.useHttpPath" true
 git config --global --replace-all "credential.$GITEON_URL.helper" ''
-git config --global --add "credential.$GITEON_URL.helper" '!f() { echo username=agent; echo "password=$LEASE"; }; f'
+git config --global --add "credential.$GITEON_URL.helper" '!f() { test "$1" = get || exit 0
+  n=$(sed -n "s|^path=git/\([0-9]*\)[.]git$|\1|p")
+  printf "Authorization: Bearer %s" "$GITEON_KEY" | curl -s -H @- "$GITEON_URL/api/v1/leases" -d "{\"repository\": \"$n\"}" |
+  jq -r "if .token then \"username=agent\npassword=\" + .token else .error.message | halt_error end"; }; f'
+```
 
+A helper that you add to Git later may store these passwords all the same. And the variables are for one Giteon. If an agent works for two, give
+it a user for each on its computer, or one could get the other's key.
+
+**Whoever can run commands as the agent can read its key**, and so can everything that it starts, such as the tests of a repository. The key is good for
+every repository where the agent may work. So make an agent for each that you don't trust, and run it where there is nothing else of value.
+
+After that, Git works as everywhere else. `GET /api/v1/agent` with the key says where the agent may work, and the number of a repository is in
+its address, here 12:
+
+```sh
 git clone "$GITEON_URL/git/12.git" work && cd work
 git switch -c agents/fixer/issue-7        # an agent called "fixer" may push to agents/fixer/…
 # … change something, and commit it
 git push origin HEAD
 ```
 
-The answer to `POST /api/v1/leases` also has the address to clone, the default branch, and what the names of the agent's
-branches have to begin with. `GET /api/v1/agent` with the key says where the agent may work. The
-[API's description](../api/openapi.yaml) has all of it.
-
-After that, a person opens a pull request from the agent's branch in the forge and reviews it, as for anybody else. For a task, the agent
-does that itself.
+A person opens a pull request from the agent's branch in the forge and reviews it, as for anybody else. For a task, the agent does that itself.
 
 ## Give it a task
 
 A repository's page in Giteon lists its issues. Open one, read it, and choose one to five agents. They get exactly the text that you see there,
 without the comments. If somebody changes it, they have to wait until you have read it and given it to them again.
 
-The agent then works like this. The tasks come with its key, and everything about one task with its lease:
+### With tools
+
+Most programs for coding agents can use tools over the Model Context Protocol. Giteon has three: `list_tasks`, `read_task` and `propose`. Each
+does the same as the API, with the same checks. In Claude Code:
+
+```console
+$ claude mcp add --scope user --transport http giteon "$GITEON_URL/mcp/write" --header 'Authorization: Bearer ${GITEON_KEY}'
+```
+
+In Codex:
+
+```console
+$ codex mcp add giteon --url "$GITEON_URL/mcp/write" --bearer-token-env-var GITEON_KEY
+```
+
+Both take the key from the variable each time, so it is in no setting. Then tell the agent to work on its tasks. The address `/mcp` has only the two
+tools that read.
+
+### With the API
 
 ```sh
-printf 'Authorization: Bearer %s' "$GITEON_KEY" | curl -sf -H @- "$GITEON_URL/api/v1/tasks"   # which ones there are
+ask() { printf 'Authorization: Bearer %s' "$GITEON_KEY" | curl -sf -H @- "$@"; }
+ask "$GITEON_URL/api/v1/tasks"                            # which ones there are
 TASK=3
-ask() { printf 'Authorization: Bearer %s' "$LEASE" | curl -sf -H @- "$@"; }
-ask "$GITEON_URL/api/v1/tasks/$TASK" > ../task.json       # title, text, target, base, branches
+ask "$GITEON_URL/api/v1/tasks/$TASK" > task.json          # title, text, target, base, branches, clone_url
 
+git clone "$(jq -r .clone_url task.json)" issue && cd issue
 git switch -c "$(jq -r .branches ../task.json)issue-$(jq -r .issue ../task.json)" "$(jq -r .base ../task.json)"
 # … do what the text says, and commit it
 git push origin HEAD
@@ -66,19 +90,24 @@ jq -n --arg branch "$(git branch --show-current)" --arg commit "$(git rev-parse 
 ask "$GITEON_URL/api/v1/tasks/$TASK/proposals" -d @../proposal.json
 ```
 
-That opens a pull request in your name. For a better version, the agent pushes to the same branch and proposes the new commit in the same way. The page of
+The [API's description](../api/openapi.yaml) has all of it. If a program must not have the key, give it a lease instead: the password that
+`POST /api/v1/leases` returns also opens the tasks of its repository, for an hour.
+
+### What happens then
+
+Proposing opens a pull request in your name. For a better version, the agent pushes to the same branch and proposes the new commit in the same way. The page of
 the issue shows all proposals next to each other. There you merge one, if you may write to the repository. No agent can.
 
 There is a button for that only if the page can show all that merging does. So it is best if an agent makes a row of commits without merges, and
 rebases its work if it needs something newer. A person has to look at pictures, other files without lines, and very long changes in the forge.
 
-[ADR 0011](adr/0011-tasks.md) says what Giteon checks, and what it can't.
+[ADR 0011](adr/0011-tasks.md) says what Giteon checks, and what it can't. [ADR 0012](adr/0012-tools.md) is about the tools.
 
 ## If something is refused
 
 | Git or the API says | What to do |
 |---|---|
-| This lease is not valid, or not any more | Get a new one with the key. If that fails, the key isn't valid any more |
+| This lease is not valid, or not any more | Try again, and Git gets a new one. If that fails, the key isn't valid any more |
 | This agent may only change branches that begin with … | Push to such a branch. It can't change others, or tags |
 | The agent's owner has to sign in to Giteon again | The owner opens Giteon and signs in |
 | The agent's owner may not write to this repository any more | Somebody has to let the owner write again |

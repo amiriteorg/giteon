@@ -16,6 +16,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -102,6 +103,8 @@ const (
 	mostTitle   = 120
 	mostSummary = 8000
 	mostTasks   = 100 // in a list
+	atOnce      = 8   // requests to the forge for one list
+	longestList = 20 * time.Second
 
 	// So long can a call take that proposes something, once it has begun. The next one can begin after longestHold, even if
 	// Giteon ended meanwhile.
@@ -400,28 +403,72 @@ func (s *Service) In(ctx context.Context, repository int64) ([]Task, error) {
 	return s.list(ctx, "repository_id = $1 AND expires_at > now()", repository)
 }
 
-// For returns the agent that has a key, and its open tasks in the repositories where it may work.
-func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []Task, err error) {
+// For returns the agent that has a key, and its tasks in the repositories where it may work at this moment. Skipped are repositories
+// with tasks about which the forge says too much.
+func (s *Service) For(ctx context.Context, key string) (a agents.Agent, list []Task, skipped int, err error) {
 	a, places, err := s.agents.Who(ctx, key)
 	if err != nil {
-		return a, nil, err
+		return a, nil, 0, err
 	}
 	var here []int64
 	for _, x := range places {
 		here = append(here, x.Repository)
 	}
-	list, err = s.list(ctx, "expires_at > now() AND repository_id = ANY($1) AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND agent_id = $2 AND NOT off)", here, a.ID)
-	return a, list, err
+	const its = "expires_at > now() AND repository_id = ANY($1) AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND agent_id = $2 AND NOT off)"
+	rows, err := s.db.Query(ctx, "SELECT repository_id FROM tasks t WHERE "+its+" GROUP BY repository_id ORDER BY max(given_at) DESC LIMIT $3", here, a.ID, mostTasks)
+	if err != nil {
+		return a, nil, 0, err
+	} else if here, err = pgx.CollectRows(rows, pgx.RowTo[int64]); err != nil {
+		return a, nil, 0, err
+	} else if here, skipped, err = s.usable(ctx, a, here); err != nil {
+		return a, nil, 0, err
+	}
+	list, err = s.list(ctx, its, here, a.ID)
+	return a, list, skipped, err
 }
 
-// open returns a task for the agent that has a lease, and the issue as the agent's owner sees it now.
-func (s *Service) open(ctx context.Context, lease string, id int64) (l agents.Lease, t Task, i forge.Issue, err error) {
+// usable asks the forge in which of these repositories an agent's owner may write. Skipped are those about which it says too much.
+func (s *Service) usable(ctx context.Context, a agents.Agent, repositories []int64) (list []int64, skipped int, err error) {
+	ctx, stop := context.WithTimeout(ctx, longestList)
+	defer stop()
+	var (
+		all   sync.WaitGroup
+		mu    sync.Mutex
+		turns = make(chan struct{}, atOnce)
+	)
+	for _, id := range repositories {
+		turns <- struct{}{}
+		all.Go(func() {
+			defer func() { <-turns }()
+			_, wrong := s.agents.Open(ctx, a, id)
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case err != nil || errors.Is(wrong, agents.ErrOwner):
+			case errors.Is(wrong, forge.ErrTooLarge):
+				skipped++
+			case wrong == nil:
+				list = append(list, id)
+			case errors.Is(ctx.Err(), context.DeadlineExceeded):
+				err = fmt.Errorf("%w: it takes too long for all repositories of an agent", forge.ErrUnavailable)
+			default:
+				err = wrong
+				stop() // nobody needs the other answers
+			}
+		})
+	}
+	all.Wait()
+	return list, skipped, err
+}
+
+// open returns a task for the agent that has a key or a lease, and the issue as the agent's owner sees it now.
+func (s *Service) open(ctx context.Context, token string, id int64) (l agents.Lease, t Task, i forge.Issue, err error) {
 	t, err = one(s.list(ctx, "id = $1", id))
 	if err != nil && !errors.Is(err, ErrNoTask) {
 		return l, t, i, err
 	}
-	// Without a task, this still says whether the lease is any good.
-	if l, err = s.agents.Check(ctx, lease, t.Repository); errors.Is(err, agents.ErrNotAllowed) {
+	// Without a task, this still says whether the key or the lease is any good.
+	if l, err = s.agents.Enter(ctx, token, t.Repository); errors.Is(err, agents.ErrNotAllowed) {
 		err = ErrNoTask
 	}
 	if err != nil {
@@ -448,8 +495,8 @@ func (s *Service) open(ctx context.Context, lease string, id int64) (l agents.Le
 }
 
 // Read returns a task to an agent, with the text of its issue.
-func (s *Service) Read(ctx context.Context, lease string, id int64) (Task, forge.Issue, error) {
-	l, t, i, err := s.open(ctx, lease, id)
+func (s *Service) Read(ctx context.Context, token string, id int64) (Task, forge.Issue, error) {
+	l, t, i, err := s.open(ctx, token, id)
 	if err == nil {
 		_, err = s.db.Exec(ctx, "UPDATE task_agents SET read_at = now() WHERE task_id = $1 AND agent_id = $2 AND read_at IS NULL", id, l.Agent.ID)
 	}
@@ -550,8 +597,8 @@ func (s *Service) claim(ctx context.Context, t *turn, branch, commit, base strin
 
 // Propose opens a pull request for an agent's work, as the agent's owner, or changes the one that is there. New says that
 // there was none. Doing it again changes nothing.
-func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) (p Proposal, isNew bool, err error) {
-	l, t, i, err := s.open(ctx, lease, id)
+func (s *Service) Propose(ctx context.Context, token string, id int64, o Offer) (p Proposal, isNew bool, err error) {
+	l, t, i, err := s.open(ctx, token, id)
 	if err != nil {
 		return p, false, err
 	} else if err := o.check(l.Agent); err != nil {

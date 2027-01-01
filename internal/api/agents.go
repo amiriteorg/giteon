@@ -249,7 +249,12 @@ func (a *api) lease(w http.ResponseWriter, r *http.Request) {
 		Repository    string    `json:"repository"`
 		DefaultBranch string    `json:"default_branch"`
 		Branches      string    `json:"branches"`
-	}{l.Token, l.Until, a.url.JoinPath("git", body.Repository+".git").String(), l.Repository.FullName, l.Repository.DefaultBranch, l.Agent.Branches()})
+	}{l.Token, l.Until, a.cloneURL(body.Repository), l.Repository.FullName, l.Repository.DefaultBranch, l.Agent.Branches()})
+}
+
+// cloneURL is where Git finds a repository for agents.
+func (a *api) cloneURL(repository string) string {
+	return a.url.JoinPath("git", repository+".git").String()
 }
 
 // failAgent returns what to answer to an error about agents.
@@ -259,6 +264,7 @@ func failAgent(err error) (status int, code, message string) {
 		status        int
 		code, message string
 	}{
+		{errArguments, http.StatusBadRequest, "invalid_request", "The arguments don't have the form that the tool asks for."},
 		{agents.ErrName, http.StatusBadRequest, "invalid_request", "A name has 2 to 40 characters: small letters, digits, and single hyphens between them."},
 		{agents.ErrUntil, http.StatusBadRequest, "invalid_request", "The end has to be in the next 90 days."},
 		{agents.ErrTaken, http.StatusConflict, "name_taken", "An agent has this name, or had it."},

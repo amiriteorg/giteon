@@ -3,7 +3,7 @@ info:
   title: Giteon API
   version: 0.1.0
   description: |
-    For people who are signed in, in a browser. Access for programs and agents comes with GIT-040.
+    For people who are signed in, in a browser, and for agents with a key of their own. At /mcp, agents find the same as tools.
     Every answer about a repository comes from the forge, asked as the person who sent the request.
 security: [{ session: [] }]
 paths:
@@ -288,10 +288,10 @@ paths:
   /api/v1/tasks:
     get:
       operationId: listTasks
-      summary: The agent's open tasks
+      summary: The agent's tasks
       description: >-
-        In the repositories where the agent may work now, the last given first, 100 at most. The text is missing here,
-        because the forge has to say who may read it.
+        In the repositories where the agent may work and its owner may write now, the last given first, 100 at most. An issue can
+        have been closed, changed or deleted since then. Reading the task says so, and has the text.
       security: [{ key: [] }]
       responses:
         "200":
@@ -302,6 +302,10 @@ paths:
                 type: object
                 properties:
                   tasks: { type: array, maxItems: 100, items: { $ref: "#/components/schemas/Task" } }
+                  skipped:
+                    type: integer
+                    minimum: 1
+                    description: How many repositories with tasks are missing, because the forge says more about each than Giteon reads
                 required: [tasks]
                 additionalProperties: false
         default: { $ref: "#/components/responses/Error" }
@@ -312,7 +316,7 @@ paths:
       description: >-
         Only while the issue has the text that a person has read and given to agents. After a change, the answer is 409 changed
         until somebody gives it again. Comments on the issue are not part of the task, as anybody can write them.
-      security: [{ lease: [] }]
+      security: [{ key: [] }, { lease: [] }]
       parameters: [{ $ref: "#/components/parameters/Task" }]
       responses:
         "200":
@@ -328,7 +332,7 @@ paths:
         a pull request as the agent's owner, or changes the one that is there. An agent has one proposal for each task, always from
         the same branch. For a better version, push to that branch and propose the new commit. Only a person can merge it. A branch
         is for one task. While one call is at work, or for a minute if the forge didn't answer it, others for the same task get 409 busy.
-      security: [{ lease: [] }]
+      security: [{ key: [] }, { lease: [] }]
       parameters: [{ $ref: "#/components/parameters/Task" }]
       requestBody:
         required: true
@@ -427,7 +431,7 @@ components:
         name: { type: string }
         branches: { type: string, pattern: "^agents/.+/$", description: The names of the branches that it may change begin with this. }
         created_at: { type: string, format: date-time }
-        used_at: { type: string, format: date-time, description: When it last got a lease }
+        used_at: { type: string, format: date-time, description: "When it last got a lease, or used its key for a task" }
         repositories: { type: array, items: { $ref: "#/components/schemas/AgentAccess" } }
       required: [id, name, branches, created_at, repositories]
       additionalProperties: false
@@ -462,6 +466,7 @@ components:
         title: { type: string, description: Only for one task }
         text: { type: string, description: "The same. Absent if the issue has none." }
         branches: { type: string, description: The names of the branches that the agent may change begin with this. Only for one task. }
+        clone_url: { type: string, format: uri, description: Only for one task. Git gets in with a lease as the password. }
       required: [id, repository, issue, target, base, until]
       additionalProperties: false
     Proposal:

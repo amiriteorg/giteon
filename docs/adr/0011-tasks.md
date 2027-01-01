@@ -117,7 +117,7 @@ link to another place, or that Git doesn't show what is in it.
 - A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. There can be
   more for a while, if some were taken off while they proposed something. The text may have about 28 KB.
 - Giving again an issue with proposals keeps their beginning and those that are open. An agent whose proposal was closed can make a new one.
-- People can do all of this only on the page, not through the API yet. That comes with GIT-042.
+- People can do all of this only on the page. A program that gives tasks or merges in a person's name would be what [ADR 0008](0008-agents.md) avoids.
 - Whoever owns the agent can change the pull request in the forge, as they have opened it.
 
 The tests are in `cmd/giteond/tasks_test.go`, `internal/compare`, `internal/web` (`visible_test.go`) and `tests/lab`: `tasks_test.go` and `proposals_test.go` (with the real

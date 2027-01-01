@@ -14,12 +14,16 @@
       <p>Copy it now, because Giteon doesn't show it again. Whoever has it can do what this agent may do.</p>
     </div>
     <div class="copy"><pre id="key">{{.Key}}</pre><button class="plain" type="button" data-copy="key" hidden>Copy key</button></div>
-    <p>Give it to the agent as <code>GITEON_KEY</code>. With it, the agent asks for one hour in one repository, here number 12:</p>
-    <div class="copy"><pre id="ask">export LEASE=$(printf 'Authorization: Bearer %s' "$GITEON_KEY" |
-  curl -s -H @- {{.URL}}api/v1/leases -d '{"repository": "12"}' | jq -r .token)
-git clone -c credential.{{.URL}}.helper= \
-  -c credential.{{.URL}}.helper='!f() { echo username=agent; echo "password=$LEASE"; }; f' \
-  {{.URL}}git/12.git</pre><button class="plain" type="button" data-copy="ask" hidden>Copy commands</button></div>
+    <p>Give it to the agent as <code>GITEON_KEY</code>. With these commands on its computer, Git gets its passwords by itself. Each is good for one repository and one hour.</p>
+    <div class="copy"><pre id="ask">git config --global credential.{{.URL}}.useHttpPath true
+git config --global --replace-all credential.{{.URL}}.helper ''
+git config --global --add credential.{{.URL}}.helper '!f() { test "$1" = get || exit 0
+  n=$(sed -n "s|^path=git/\([0-9]*\)[.]git$|\1|p")
+  printf "Authorization: Bearer %s" "$GITEON_KEY" | curl -s -H @- "{{.URL}}api/v1/leases" -d "{\"repository\": \"$n\"}" |
+  jq -r "if .token then \"username=agent\npassword=\" + .token else .error.message | halt_error end"; }; f'
+</pre><button class="plain" type="button" data-copy="ask" hidden>Copy commands</button></div>
+    <p>Agents find their tasks with tools. In Claude Code, this adds them. <a href="https://github.com/amiriteorg/giteon/blob/main/docs/agents.md">The guide</a> has others, and a way without tools.</p>
+    <div class="copy"><pre id="tools">claude mcp add --scope user --transport http giteon {{.URL}}mcp/write --header 'Authorization: Bearer ${GITEON_KEY}'</pre><button class="plain" type="button" data-copy="tools" hidden>Copy command</button></div>
   </section>
   {{- end}}
   <div class="sides">
