@@ -57,27 +57,65 @@ func (c *Client) IsDecided(ctx context.Context, access string, r Repository, num
 
 const mostPages = 10 // of 50 pull requests
 
-// FindPull returns the number of the open pull request that this person has opened, and whose text begins like this. If there is
-// certainly none, it returns 0. The forge counts no lines for this either.
-func (c *Client) FindPull(ctx context.Context, access string, r Repository, author int64, begins string) (number int64, err error) {
+// FindPull returns the number of the open pull request that somebody has opened with a text that begins like this, whatever branch it
+// goes into now, or else of the one between two branches, whatever its text. If there is none, sure says whether that is certain.
+func (c *Client) FindPull(ctx context.Context, access string, r Repository, from, into string, author int64, begins string) (number int64, sure bool, err error) {
+	// If somebody closes one between two pages, another moves from the second to the first, and this would miss it. So several pages
+	// have to be the same twice.
+	var before []int64
+	for range 3 {
+		number, all, pages, err := c.pullWith(ctx, access, r, author, begins)
+		if err != nil || number > 0 {
+			return number, false, err
+		}
+		if sure = pages == 1 || pages > 1 && slices.Equal(all, before); sure || pages == 0 {
+			break
+		}
+		before = all
+	}
+	quick, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	number, never := c.named(quick, access, r, from, into)
+	return number, sure && never, nil
+}
+
+// pullWith goes through the open pull requests, the last first. The forge doesn't count their lines for that. If the one isn't there,
+// all are the numbers of the others, and how many pages they have, or 0 if these aren't all.
+func (c *Client) pullWith(ctx context.Context, access string, r Repository, author int64, begins string) (number int64, all []int64, pages int, err error) {
 	for page := 1; page <= mostPages; page++ {
 		list, skipped, total, err := readPage[Issue](ctx, c, access, "repos/"+r.FullName+"/issues",
-			url.Values{"type": {"pulls"}, "state": {"open"}, "sort": {"recentupdate"}}, page, 50, maxAnswer)
+			url.Values{"type": {"pulls"}, "state": {"open"}, "sort": {"latest"}}, page, 50, maxAnswer)
 		if err != nil {
-			return 0, err
+			return 0, nil, 0, err
 		}
 		for _, i := range list {
 			if i.Number > 0 && i.User.ID == author && strings.HasPrefix(i.Text, begins) {
-				return i.Number, nil
+				return i.Number, nil, 0, nil
 			}
+			all = append(all, i.Number)
 		}
 		if skipped > 0 {
 			break
 		} else if page*50 >= total {
-			return 0, nil
+			return 0, all, page, nil
 		}
 	}
-	return 0, fmt.Errorf("%w: too much to find a pull request in", ErrUnavailable)
+	return 0, nil, 0, nil
+}
+
+// named asks for the open pull request between two branches. The forge has an address for those inside a repository. If there were
+// several, it may name one that somebody has closed long ago. Never says that there wasn't any. The forge counts the lines of the one
+// that it names, and that can take long.
+func (c *Client) named(ctx context.Context, access string, r Repository, from, into string) (number int64, never bool) {
+	var one struct {
+		Number int64  `json:"number"`
+		State  string `json:"state"`
+	}
+	_, err := c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+url.PathEscape(into)+"/"+url.PathEscape(from), nil, &one)
+	if err == nil && one.Number > 0 && one.State == "open" {
+		return one.Number, false
+	}
+	return 0, errors.Is(err, ErrNotFound)
 }
 
 // OpenIssues returns those that changed last, and whether there are more.
@@ -133,16 +171,11 @@ func (c *Client) OpenNewPull(ctx context.Context, access string, r Repository, p
 	return made.Number, err
 }
 
-// Between finds the open pull request between two branches. The forge has an address for those inside a repository, but there
-// it may name one that somebody has closed long ago. Then this looks at those that changed last.
+// Between finds the open pull request between two branches, when it is certain that there is one. If the forge names one that is
+// closed, this looks at those that changed last.
 func (c *Client) Between(ctx context.Context, access string, r Repository, from, into string) (int64, error) {
-	var named struct {
-		Number int64  `json:"number"`
-		State  string `json:"state"`
-	}
-	if _, err := c.get(ctx, access, "repos/"+r.FullName+"/pulls/"+url.PathEscape(into)+"/"+url.PathEscape(from), nil, &named); err == nil &&
-		named.Number > 0 && named.State == "open" {
-		return named.Number, nil
+	if number, _ := c.named(ctx, access, r, from, into); number > 0 {
+		return number, nil
 	}
 	list, _, _, err := c.OpenPulls(ctx, access, r, 50) // the last changed first
 	if err != nil {

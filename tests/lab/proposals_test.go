@@ -93,6 +93,11 @@ func (r *trial) commits(script string) string {
 
 const counts = "printf 'one\\nmany\\nthree\\n' > waves.txt; git commit -q -m 'Count them' waves.txt"
 
+// heavy adds a commit whose lines the forge counts for longer than Giteon waits.
+const heavy = `
+	h=$(awk 'BEGIN { for (i = 0; i < 240000; i++) print "a line of some eighty characters, so that there are many of them in this big file" }' | git hash-object -w --stdin)
+	for i in $(seq 1500); do printf '100644 %s\theavy/%d\n' $h $i; done | git update-index --add --index-info; git commit -q -m Heavy`
+
 func (r *trial) proposes(branch, commit string, want int) map[string]any {
 	r.Helper()
 	schema := apitest.Proposal
@@ -129,6 +134,19 @@ func (r *trial) merges(seen string) (int, string) {
 type opened struct {
 	Number  int64
 	Updated time.Time `json:"updated_at"`
+}
+
+// waiting returns the open ones. The forge counts no lines for this list.
+func (r *trial) waiting() (list []opened) {
+	env.api(r.T, r.alice, "GET", "/repos/"+r.repo+"/issues?type=pulls&state=open", nil, http.StatusOK, &list)
+	return list
+}
+
+// another makes one more agent that may work in the repository, and returns its number.
+func (r *trial) another() (id string) {
+	id = r.a.ask(r.T, "", "POST", "/agents", map[string]string{"name": "agent-" + randomHex(4)}, http.StatusCreated, apitest.Key)["agent"].(map[string]any)["id"].(string)
+	r.a.ask(r.T, "", "PUT", fmt.Sprintf("/repos/%d/agents/%s", r.agent.repository, id), map[string]any{"until": time.Now().Add(time.Hour)}, http.StatusOK, apitest.Access)
+	return id
 }
 
 func (r *trial) pulls() (list []opened) {
@@ -295,24 +313,24 @@ func TestProposingAgain(t *testing.T) {
 // answer in time. The page says so, and Giteon finds it without counting anything.
 func TestAProposalThatTakesTooLong(t *testing.T) {
 	r := newTrial(t, nil)
-	commit := r.commits(counts + `
-		h=$(awk 'BEGIN { for (i = 0; i < 240000; i++) print "a line of some eighty characters, so that there are many of them in this big file" }' | git hash-object -w --stdin)
-		for i in $(seq 1500); do printf '100644 %s\theavy/%d\n' $h $i; done | git update-index --add --index-info; git commit -q -m Heavy`)
+	commit := r.commits(counts + heavy)
 	r.proposes(r.branch, commit, http.StatusServiceUnavailable)
-	open := func() (list []opened) {
-		env.api(t, r.alice, "GET", "/repos/"+r.repo+"/issues?type=pulls&state=open", nil, http.StatusOK, &list)
-		return list
-	}
-	if list := open(); len(list) != 1 {
+	if list := r.waiting(); len(list) != 1 {
 		t.Fatalf("control: there are %d pull requests", len(list))
 	}
 	const unknown = "Giteon doesn't know whether "
+	if _, text := r.form("give"); !strings.Contains(text, r.agent.name+" is proposing something at the moment") {
+		t.Errorf("in the first minute: %s", text)
+	}
 	waitUpTo(t, 75*time.Second, "the page to say that", func() bool {
 		_, text := r.form("give")
 		return strings.Contains(text, unknown+r.agent.name) && !strings.Contains(text, "1 proposal")
 	})
-	other := r.a.ask(t, "", "POST", "/agents", map[string]string{"name": "agent-" + randomHex(4)}, http.StatusCreated, apitest.Key)["agent"].(map[string]any)["id"].(string)
-	r.a.ask(t, "", "PUT", fmt.Sprintf("/repos/%d/agents/%s", r.agent.repository, other), map[string]any{"until": time.Now().Add(time.Hour)}, http.StatusOK, apitest.Access)
+	r.proposes(r.branch, r.does("git rev-parse HEAD~1"), http.StatusConflict) // which doesn't make Giteon forget it
+	if _, text := r.form("give"); !strings.Contains(text, unknown+r.agent.name) {
+		t.Errorf("after another call: %s", text)
+	}
+	other := r.another()
 	seen, _ := r.form("give")
 	began := time.Now()
 	if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {other}}); status != http.StatusSeeOther || time.Since(began) > 5*time.Second {
@@ -322,8 +340,48 @@ func TestAProposalThatTakesTooLong(t *testing.T) {
 		t.Errorf("the page: %s", text)
 	}
 	began = time.Now()
-	if r.proposes(r.branch, commit, http.StatusOK); time.Since(began) > 5*time.Second || len(open()) != 1 {
-		t.Errorf("proposing again took %v, and there are %d pull requests", time.Since(began), len(open()))
+	if r.proposes(r.branch, commit, http.StatusOK); time.Since(began) > 5*time.Second || len(r.waiting()) != 1 {
+		t.Errorf("proposing again took %v, and there are %d pull requests", time.Since(began), len(r.waiting()))
+	}
+}
+
+// Somebody changes a pull request in the forge before Giteon knows it, and the agent pushes something else meanwhile.
+func TestAProposalThatSomebodyChanges(t *testing.T) {
+	for what, change := range map[string]func(r *trial, number int64){
+		"its text": func(r *trial, number int64) {
+			env.api(t, r.alice, "PATCH", fmt.Sprintf("/repos/%s/issues/%d", r.repo, number), map[string]any{"body": "I look at this on Monday."}, http.StatusCreated, nil)
+		},
+		"its target": func(r *trial, number int64) {
+			r.owns("git push -q origin main:release")
+			env.api(t, r.alice, "PATCH", fmt.Sprintf("/repos/%s/pulls/%d", r.repo, number), map[string]any{"base": "release"}, http.StatusCreated, nil)
+		},
+	} {
+		t.Run(what, func(t *testing.T) {
+			r := newTrial(t, nil)
+			commit, began := r.commits(counts+heavy), time.Now()
+			r.proposes(r.branch, commit, http.StatusServiceUnavailable)
+			list := r.waiting()
+			if len(list) != 1 {
+				t.Fatalf("control: there are %d pull requests", len(list))
+			}
+			// The forge can count these lines. But the work begins before the task does, so nobody can propose it.
+			r.commits("git reset -q --hard $(git rev-list --max-parents=0 origin/main); echo evil > never.txt; git add never.txt; git commit -q -m Evil")
+			change(r, list[0].Number)
+			seen, _ := r.form("give")
+			if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {r.another()}}); status != http.StatusSeeOther {
+				t.Fatalf("giving it to another one = %d %s", status, problem)
+			}
+			form, text := r.form("merge")
+			if form != "" || !strings.Contains(text, "1 proposal") || !strings.Contains(text, "by the agent "+r.agent.name+", at "+commit[:10]) {
+				t.Errorf("the page: %s", text)
+			}
+			light := r.commits("git reset -q --hard " + commit + "~1")
+			time.Sleep(time.Until(began.Add(75 * time.Second))) // the forge could still be at work for the first call
+			r.proposes(r.branch, light, http.StatusOK)
+			if list := r.waiting(); len(list) != 1 {
+				t.Errorf("there are %d pull requests", len(list))
+			}
+		})
 	}
 }
 

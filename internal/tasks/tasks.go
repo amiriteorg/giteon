@@ -159,11 +159,12 @@ type Proposal struct {
 	At             time.Time
 }
 
-// Call is an agent's attempt to propose a branch of which nobody knows how it ended, because the forge didn't answer or Giteon
-// ended. There may be a pull request. Somebody may have taken the agent off the task since then.
+// Call is an agent's attempt to propose a branch. There may be a pull request that Giteon doesn't know: the call is at work, or
+// nobody knows how it ended, because the forge didn't answer or Giteon ended. Somebody may have taken the agent off the task since then.
 type Call struct {
 	Agent  agents.Agent
 	Branch string
+	AtWork bool // or another call for the same agent is
 	until  time.Time
 }
 
@@ -251,19 +252,17 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 			RETURNING id`, r.ID, issue, s.hash(i), r.DefaultBranch, tip.Commit.ID, person, Life).Scan(&id); err != nil {
 			return err
 		}
-		// A branch without a commit is from a call that is at work, that proposed nothing in the end, or of which nobody knows how
-		// it ended. If Giteon ended in the middle of any other, there is nothing to find out.
-		if _, err := tx.Exec(ctx, `UPDATE task_agents SET branch = CASE WHEN commit IS NULL THEN branch END,
-			busy_until = CASE WHEN busy_until > now() OR commit IS NULL AND branch IS NOT NULL THEN busy_until END, commit = NULL, pull = NULL, proposed_at = NULL, read_at = NULL
+		if _, err := tx.Exec(ctx, `UPDATE task_agents SET branch = CASE WHEN commit IS NULL THEN branch END, commit = NULL, pull = NULL, proposed_at = NULL, read_at = NULL
 			WHERE task_id = $1 AND (pull = ANY($2) OR commit IS NULL)`, id, decided); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE tasks SET target = $2, base = $3 WHERE id = $1
-			AND NOT EXISTS (SELECT FROM task_agents WHERE task_id = $1 AND (commit IS NOT NULL OR busy_until IS NOT NULL))`, id, r.DefaultBranch, tip.Commit.ID); err != nil {
+			AND NOT EXISTS (SELECT FROM task_agents WHERE task_id = $1 AND (commit IS NOT NULL OR offered IS NOT NULL))`, id, r.DefaultBranch, tip.Commit.ID); err != nil {
 			return err
 		}
-		// What a call at work does can't be stopped. If it proposes something, that counts as if it had been quicker.
-		if _, err := tx.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id <> ALL($2) AND commit IS NULL AND busy_until IS NULL", id, chosen); err != nil {
+		// A call that hasn't asked the forge yet won't do it any more. If one has, that can't be stopped. What it proposes counts as if
+		// it had been quicker.
+		if _, err := tx.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id <> ALL($2) AND commit IS NULL AND offered IS NULL", id, chosen); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, "UPDATE task_agents SET off = true WHERE task_id = $1 AND agent_id <> ALL($2) AND commit IS NULL", id, chosen); err != nil {
@@ -283,22 +282,18 @@ func (s *Service) Give(ctx context.Context, access string, person int64, r forge
 	})
 }
 
-// settle finds out whether there is a pull request from a call of which nobody knows how it ended. If the forge can't say, or not
-// to this person, it stays unclear.
+// settle finds out whether there is a pull request from a call. If the forge can't say, or not to this person, it stays unclear.
 func (s *Service) settle(ctx context.Context, access string, r forge.Repository, t Task, c Call) error {
-	var commit *string
-	pull, err := s.forge.FindPull(ctx, access, r, c.Agent.Owner, opening(c.Agent, c.Branch, t.Issue))
-	if err == nil && pull > 0 {
-		var last string
-		last, err = s.forge.LastOf(ctx, access, r, pull)
-		commit = &last
-	}
-	if err != nil || commit != nil && *commit == "" {
+	pull, sure, err := s.forge.FindPull(ctx, access, r, c.Branch, t.Target, c.Agent.Owner, opening(c.Agent, c.Branch, t.Issue))
+	switch {
+	case err != nil:
 		return nil
+	case pull > 0: // also if a call is at work, as that can only change this one
+		_, err = s.db.Exec(ctx, `UPDATE task_agents SET commit = offered, offered = NULL, pull = $4, proposed_at = now(), off = false
+			WHERE task_id = $1 AND agent_id = $2 AND branch = $3 AND offered IS NOT NULL`, t.ID, c.Agent.ID, c.Branch, pull)
+	case sure && !c.AtWork: // and none has begun since then
+		_, err = s.db.Exec(ctx, "UPDATE task_agents SET offered = NULL WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3", t.ID, c.Agent.ID, c.until)
 	}
-	_, err = s.db.Exec(ctx, `UPDATE task_agents SET busy_until = NULL, commit = $4, pull = CASE WHEN $4::text IS NOT NULL THEN $5::bigint END,
-		proposed_at = CASE WHEN $4::text IS NOT NULL THEN now() END, off = off AND $4::text IS NULL
-		WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3 AND commit IS NULL`, t.ID, c.Agent.ID, c.until, commit, pull)
 	return err
 }
 
@@ -330,8 +325,8 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 	for i, t := range list {
 		ids[i] = t.ID
 	}
-	rows, err = s.db.Query(ctx, `SELECT m.task_id, m.read_at, m.branch, m.commit, m.pull, m.proposed_at, m.off, m.busy_until,
-		m.commit IS NULL AND m.branch IS NOT NULL AND coalesce(m.busy_until <= now(), false), a.id, a.name, a.owner_id, a.created_at, a.used_at
+	rows, err = s.db.Query(ctx, `SELECT m.task_id, m.read_at, m.branch, m.commit, m.pull, m.proposed_at, m.off, m.offered IS NOT NULL, m.busy_until,
+		coalesce(m.busy_until > now(), false), a.id, a.name, a.owner_id, a.created_at, a.used_at
 		FROM task_agents m JOIN agents a ON a.id = m.agent_id WHERE m.task_id = ANY($1) ORDER BY m.proposed_at, a.name`, ids)
 	if err != nil {
 		return nil, err
@@ -345,8 +340,9 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 			pull           *int64
 			at, until      *time.Time
 			off, unclear   bool
+			busy           bool
 		)
-		if err := rows.Scan(&task, &m.ReadAt, &branch, &commit, &pull, &at, &off, &until, &unclear, &m.Agent.ID, &m.Agent.Name, &m.Agent.Owner, &m.Agent.CreatedAt, &m.Agent.UsedAt); err != nil {
+		if err := rows.Scan(&task, &m.ReadAt, &branch, &commit, &pull, &at, &off, &unclear, &until, &busy, &m.Agent.ID, &m.Agent.Name, &m.Agent.Owner, &m.Agent.CreatedAt, &m.Agent.UsedAt); err != nil {
 			return nil, err
 		}
 		if commit != nil {
@@ -354,7 +350,7 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 		}
 		t := &list[slices.Index(ids, task)]
 		if unclear {
-			t.Unclear = append(t.Unclear, Call{m.Agent, *branch, *until})
+			t.Unclear = append(t.Unclear, Call{m.Agent, *branch, busy, *until})
 		}
 		if !off {
 			t.Members = append(t.Members, m)
@@ -477,7 +473,7 @@ type turn struct {
 func (s *Service) hold(ctx context.Context, task, agent int64) (*turn, error) {
 	t := turn{task: task, agent: agent}
 	err := s.db.QueryRow(ctx, `UPDATE task_agents SET busy_until = now() + $3 WHERE task_id = $1 AND agent_id = $2
-		AND (busy_until IS NULL OR busy_until <= now()) RETURNING new.busy_until, old.busy_until IS NOT NULL AND old.branch IS NOT NULL`,
+		AND (busy_until IS NULL OR busy_until <= now()) RETURNING busy_until, offered IS NOT NULL`,
 		task, agent, longestHold).Scan(&t.until, &t.unclear)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrBusy
@@ -492,24 +488,35 @@ func (s *Service) release(ctx context.Context, t *turn) {
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	_, _ = s.db.Exec(ctx, "UPDATE task_agents SET busy_until = CASE WHEN $4 THEN now() END WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3",
-		t.task, t.agent, t.until, t.unclear)
+	_, _ = s.db.Exec(ctx, `UPDATE task_agents SET busy_until = CASE WHEN $4 THEN now() END, offered = CASE WHEN $4 THEN offered END
+		WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3`, t.task, t.agent, t.until, t.unclear)
 	// If somebody has taken the agent off meanwhile, it can use the branch for another task now.
-	_, _ = s.db.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id = $2 AND off AND busy_until IS NULL", t.task, t.agent)
+	_, _ = s.db.Exec(ctx, "DELETE FROM task_agents WHERE task_id = $1 AND agent_id = $2 AND off AND offered IS NULL", t.task, t.agent)
 }
 
-// claim makes a branch the one that an agent proposes for a task. It can't have another for the same one, or this one for two.
-func (s *Service) claim(ctx context.Context, task, agent int64, branch string) error {
-	var has string
-	err := s.db.QueryRow(ctx, "UPDATE task_agents SET branch = coalesce(branch, $3) WHERE task_id = $1 AND agent_id = $2 RETURNING branch", task, agent, branch).Scan(&has)
+// claim makes a branch the one that an agent proposes for a task, before the forge hears of it. It can't have another for the same
+// one, or this one for two. The work has been compared with a commit at which the task began, and that has to be true still.
+func (s *Service) claim(ctx context.Context, t *turn, branch, commit, base string) error {
+	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// Whoever gives the issue in this moment waits for this, or this waits for them and sees what they did.
+		var begins, has string
+		if err := tx.QueryRow(ctx, "SELECT base FROM tasks WHERE id = $1 FOR SHARE", t.task).Scan(&begins); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `UPDATE task_agents SET branch = coalesce(branch, $4), offered = CASE WHEN commit IS NULL THEN $5 END
+			WHERE task_id = $1 AND agent_id = $2 AND busy_until = $3 RETURNING branch`, t.task, t.agent, t.until, branch, commit).Scan(&has)
+		if err == nil && has != branch {
+			err = &OtherBranch{has}
+		} else if err == nil && begins != base {
+			err = ErrBase
+		}
+		return err
+	})
 	var pg *pgconn.PgError
-	switch {
-	case errors.As(err, &pg) && pg.Code == "23505": // unique
-		return ErrOtherTask
-	case errors.Is(err, pgx.ErrNoRows): // somebody has given the task to others in this moment
-		return ErrNoTask
-	case err == nil && has != branch:
-		return &OtherBranch{has}
+	if errors.As(err, &pg) && pg.Code == "23505" { // unique
+		err = ErrOtherTask
+	} else if errors.Is(err, pgx.ErrNoRows) { // somebody has given the task to others in this moment
+		err = ErrNoTask
 	}
 	return err
 }
@@ -558,12 +565,25 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 			return ErrNothingNew
 		}
 		// From now on, this is the agent's branch for the task.
-		if err := s.claim(ctx, id, l.Agent.ID, o.Branch); err != nil {
+		if err := s.claim(ctx, turn, o.Branch, o.Commit, t.Base); err != nil {
 			return err
 		}
 		text := s.text(l, t, i, o)
 		p = Proposal{Branch: o.Branch, Commit: o.Commit}
-		if before == nil {
+		find := func() (sure bool, err error) {
+			p.Pull, sure, err = s.forge.FindPull(ctx, access, l.Repository, o.Branch, t.Target, l.Agent.Owner, opening(l.Agent, o.Branch, t.Issue))
+			return sure, err
+		}
+		if before != nil {
+			p.Pull = before.Pull
+		} else if !turn.unclear {
+			// The forge will say whether there is one.
+		} else if sure, err := find(); err != nil { // there can be one that goes into another branch now. The forge would open a second one
+			return err
+		} else if sure {
+			turn.unclear = false
+		}
+		if p.Pull == 0 {
 			was := turn.unclear
 			turn.unclear = true // until the database has its number
 			var err error
@@ -575,14 +595,12 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 				turn.unclear = was || turn.goesOn
 				return err
 			}
-			if p.Pull, err = s.forge.FindPull(ctx, access, l.Repository, l.Agent.Owner, opening(l.Agent, o.Branch, t.Issue)); p.Pull == 0 { // it isn't from an agent
+			if _, err = find(); p.Pull == 0 { // it isn't from an agent
 				p.Pull, err = s.forge.Between(ctx, access, l.Repository, o.Branch, t.Target)
 			}
 			if err != nil {
 				return err
 			}
-		} else {
-			p.Pull = before.Pull
 		}
 		// It is there already: from the agent's last proposal, from a person, or from a call that didn't end.
 		if now, err := s.forge.PullIssue(ctx, access, l.Repository, p.Pull); err != nil {
@@ -597,7 +615,7 @@ func (s *Service) Propose(ctx context.Context, lease string, id int64, o Offer) 
 	if err != nil {
 		return Proposal{}, false, err
 	}
-	err = s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, off = false, proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
+	err = s.db.QueryRow(ctx, `UPDATE task_agents SET commit = $4, pull = $5, offered = NULL, off = false, proposed_at = CASE WHEN commit = $4 THEN proposed_at ELSE now() END
 		WHERE task_id = $1 AND agent_id = $2 AND branch = $3 RETURNING proposed_at`, id, l.Agent.ID, o.Branch, o.Commit, p.Pull).Scan(&p.At)
 	if errors.Is(err, pgx.ErrNoRows) { // somebody has decided about the last one and given the task again in this moment
 		err = ErrNoTask

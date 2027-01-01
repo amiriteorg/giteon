@@ -17,8 +17,11 @@
   <p class="problem">The issue has changed since {{with .By}}{{.}}{{else}}somebody{{end}} gave it to agents. They can't go on until somebody has read it and given it to them again.</p>
   {{- end}}
   {{- with .Task}}{{range .Unclear}}
+  {{- if .AtWork}}
+  <p class="problem">{{.Agent.Name}} is proposing something at the moment. It isn't on this page yet.</p>
+  {{- else}}
   <p class="problem">Giteon doesn't know whether {{.Agent.Name}} has proposed something, because the forge didn't answer. There may be a pull request that isn't on this page.{{if $page.May}} Give the issue to agents again, and Giteon looks for it.{{end}}</p>
-  {{- end}}{{end}}
+  {{- end}}{{end}}{{end}}
   {{- if .Proposals}}
   <section class="proposals" aria-labelledby="proposals">
     <div class="legend">

@@ -20,10 +20,13 @@ remembers who works on what, at which commit that begins, and which commit each 
   If the forge doesn't answer, it may still be at work, so that lasts until a minute after the call began. A call goes on if the agent hangs up,
   and the agent gets the answer when it asks again.
 - **There is no open pull request from a task that its page doesn't mention.** The forge can open one and not say so, for instance if it counts the
-  lines of a large change for too long. The page then says that Giteon doesn't know. Giteon looks for it when the agent asks again, and when somebody
-  gives the issue again. It knows it by who has opened it and by the first sentence of its text, and for that the forge doesn't have to count anything.
-  Nobody can take back what a call does that is at work. So if somebody takes the agent off in this moment, its proposal appears all the same, as
-  if it had been quicker.
+  lines of a large change for too long. Before Giteon asks the forge for one, it writes down for which commit. From then on, the page says that the agent
+  is proposing something, or that Giteon doesn't know how that ended. Giteon looks for it when the agent asks again, and when somebody gives the issue
+  again. It knows it by who has opened it and by the first sentence of its text, and for that the forge doesn't have to count anything. If somebody has
+  changed the text, it knows it by its two branches. Only if neither finds one, and the list of open ones hasn't changed meanwhile, does it believe that there is
+  none. What it finds appears as a proposal of the commit that the agent had named, and not of what it has pushed since then.
+- **Nobody can take back what the forge has been asked for.** So if somebody takes the agent off in this moment, its proposal appears all the same, as
+  if it had been quicker, and the beginning of the task stays. A call that hasn't come that far yet proposes nothing any more.
 - **A branch is for one task.** For the same target, the forge has one open pull request for a branch. With two tasks on it, the page of one
   would show what belongs to the other, and merging would close one issue and leave the other open.
 - **Nothing that an agent says in a proposal makes the forge act.** Forgejo comments on issues, tells people and closes issues because of what
@@ -89,9 +92,14 @@ link to another place, or that Git doesn't show what is in it.
 - Of a file that Git LFS keeps elsewhere, the page shows only what is in Git: a hash and the size.
 - If the forge makes the message of a merge from the text of the pull request, what the agent says about its work gets into it. That is a
   setting of the repository.
-- If a person has already opened a pull request from the agent's branch, as the agent's owner, the agent's proposal takes it over, with
-  another title and text.
-- With more than 500 open pull requests, Giteon may not find one whose number it doesn't know. The page goes on saying so.
+- If a person has already opened a pull request from the agent's branch, the agent's proposal takes it over, with another title and text. That
+  can be somebody who may only read. They can still change both, and close it. The page then shows the new title, and nobody can merge what they
+  haven't seen.
+- Giteon may not find a pull request whose number it doesn't know if there are more than 500 open ones, if the agent had another one from the same
+  branch before, or if the forge needs more than three seconds for its lines and somebody has changed its text. The page goes on saying so, until the agent
+  proposes something again.
+- If somebody changes the text of a pull request and also lets it go into another branch, before Giteon knows its number, Giteon can't recognize it.
+- If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it.
 - An organization can let somebody write who may not see pull requests. If they give an issue again, a proposal that somebody has closed
   stays on the page until somebody gives the issue who may see it.
 - If a picture becomes a link, and the forge's answer ended exactly between the two without any error, the page would only say that the picture is gone.

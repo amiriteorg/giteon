@@ -191,7 +191,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			page(w, r, open, issue.answer)
 			return
 		}
-		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || r.FormValue("sort") != "recentupdate" {
+		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || !slices.Contains([]string{"recentupdate", "latest"}, r.FormValue("sort")) {
 			answer(w, 422, nil)
 			return
 		}
