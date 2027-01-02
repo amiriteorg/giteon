@@ -18,8 +18,9 @@ what, and which person let it in, gave it the issue and merged the result. That 
   secret later, and a person can want their name to go. Nobody could take it out of the record again. The page gets the names from the forge, when somebody opens it. There
   is one exception: an agent can choose any name for a branch after `agents/<its name>/`.
 - **Who may see an issue sees what happened with it.** For most of them, it is in the issue, its pull requests and its commits already. Somebody who may see
-  issues and no pull requests reads here who has proposed and merged which commit. The whole
-  record also says which agents work there, for whom and until when. So only those who may write to the repository get a copy of it.
+  issues and no pull requests doesn't see it on the page ([ADR 0009](0009-look.md)). The whole record also says which agents work there, for
+  whom and until when, and who has proposed and merged which commit. So only those who may write to the repository get a copy of it. Nothing is
+  missing in that, also if they may not see pull requests.
 - **The forge's answer to a push counts**, not that the agent has sent it. Giteon reads from Git's report which branches the forge took. So it refuses a push that
   doesn't ask for the report, or asks for it in a way that Git could read differently, or that names a branch twice: then Git can change it and say that it didn't. It reads the answer to its end as soon as it comes, also if the agent
   hangs up, sends more than a push, or takes its time with the answer.

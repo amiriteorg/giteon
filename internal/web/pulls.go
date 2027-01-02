@@ -119,8 +119,8 @@ func (s *site) readPull(ctx context.Context, access string, p *pullPage, person,
 		return forge.ErrSignedOut
 	}
 	if p.For > 0 { // not everybody who sees this can see the issue
-		if _, err := s.forge.Issue(ctx, access, p.Repository, p.For); errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) {
-			p.For = 0
+		if _, err := s.forge.Issue(ctx, access, p.Repository, p.For); err != nil {
+			p.For = 0 // also if the forge doesn't say it
 		}
 	}
 	p.Unread, p.Silent = errs[0] != nil, more || errs[1] != nil || errs[2] != nil

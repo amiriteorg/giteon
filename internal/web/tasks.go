@@ -282,7 +282,9 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 		}
 		one := p.Proposals[i-1]
 		look, err := s.tasks.Look(ctx, access, p.Repository, issue, one.Member)
-		look.Title = title(look.Title)
+		if look.State != "" { // the forge has said what it is called
+			look.Title = title(look.Title)
+		}
 		if one.Look = look; err != nil {
 			one.Unread = true
 			return
@@ -315,11 +317,10 @@ func (s *site) seesPulls(ctx context.Context, access string, r forge.Repository)
 	return err == nil, err
 }
 
-// asSeen leaves out of tasks what agents have proposed, if the person may not see that.
+// asSeen leaves out of tasks what agents have proposed, if the person may not see that. It asks the forge whether or not they have, because how long
+// the page takes would tell.
 func (s *site) asSeen(ctx context.Context, access string, r forge.Repository, list []tasks.Task) error {
-	if !slices.ContainsFunc(list, func(t tasks.Task) bool {
-		return len(t.Unclear) > 0 || slices.ContainsFunc(t.Members, func(m tasks.Member) bool { return m.Proposal != nil })
-	}) {
+	if len(list) == 0 {
 		return nil
 	} else if may, err := s.seesPulls(ctx, access, r); may || err != nil {
 		return err

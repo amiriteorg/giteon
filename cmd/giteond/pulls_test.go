@@ -442,7 +442,14 @@ func TestPullRequestOfAnAgent(t *testing.T) {
 	if body := w.want(t, w.alice, its, 200); !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != "" {
 		t.Errorf("without the issue, the page leads there: %s", body)
 	}
-	w.forge.set(func() { w.forge.forbid = nil })
+	w.forge.set(func() {
+		w.forge.forbid = nil
+		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues/7" }
+	})
+	if body := w.want(t, w.alice, its, 200); !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != "" {
+		t.Errorf("if the forge doesn't say whether she can see the issue, the page leads there: %s", body)
+	}
+	w.forge.set(func() { w.forge.refuse = nil })
 	w.change(func(c *content) { c.pulls[0].title = "\u00a0" })
 	if body := w.want(t, w.alice, its, 200); !strings.Contains(body, ">No title</h1>") || !strings.Contains(body, "<title>No title ") {
 		t.Errorf("the page of one without a title: %s", body)

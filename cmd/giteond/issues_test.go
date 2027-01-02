@@ -1240,7 +1240,7 @@ func TestProposalsAreForThoseWhoSeePullRequests(t *testing.T) {
 	w.forge.set(func() {
 		w.forge.refuse = func(call string) bool { return strings.HasSuffix(call, "/pulls/100") }
 	})
-	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it.") || !strings.Contains(text, "#100") {
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it.") || !strings.Contains(text, "Pull request #100 by the agent fixer") {
 		t.Errorf("without the pull request: %s", text)
 	}
 	// Nor is one for which the forge needs longer than Giteon waits.
@@ -1256,6 +1256,47 @@ func TestProposalsAreForThoseWhoSeePullRequests(t *testing.T) {
 	})
 	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it.") || !strings.Contains(text, "#100") {
 		t.Errorf("without the pull request in time: %s", text)
+	}
+}
+
+// Neither an answer nor how much Giteon does for it tells that there is something that somebody may not see.
+func TestNothingTellsOfProposals(t *testing.T) {
+	calls := map[bool]map[string]int{}
+	for _, proposed := range []bool{false, true} {
+		w := newWork(t)
+		w.give(t, "fixer", "scout")
+		work := w.commits("agents/fixer/count", "a1", "m2", "many") // everybody sees the branch
+		if proposed {
+			w.propose(t, "fixer", offer("agents/fixer/count", work, "Count them", ""), 201)
+			if status, body := w.merge(t, w.alice, "fixer", "x"); status != 422 || !strings.HasPrefix(problemOf(body), "Something has changed since you loaded the page") {
+				t.Errorf("control: for who sees it, merging is %d %s", status, problemOf(body))
+			}
+		}
+		w.change(func(c *content) { c.blind = alice })
+		for _, agent := range []string{"fixer", "scout"} {
+			if status, body := w.merge(t, w.alice, agent, "x"); status != 422 || problemOf(body) != "There is no such task or proposal any more." {
+				t.Errorf("proposed %v: merging what %s may have proposed is %d %s", proposed, agent, status, problemOf(body))
+			}
+		}
+		calls[proposed] = map[string]int{}
+		var one sync.Mutex
+		path := ""
+		w.forge.set(func() {
+			w.forge.refuse = func(string) bool {
+				one.Lock()
+				defer one.Unlock()
+				calls[proposed][path]++
+				return false
+			}
+		})
+		for _, path = range []string{"/repositories/1/issues", "/repositories/1"} {
+			w.want(t, w.alice, path, 200)
+		}
+	}
+	for path, n := range calls[false] {
+		if n == 0 || calls[true][path] != n {
+			t.Errorf("for %s, Giteon asks the forge %d times, and %d times if an agent has proposed something", path, n, calls[true][path])
+		}
 	}
 }
 

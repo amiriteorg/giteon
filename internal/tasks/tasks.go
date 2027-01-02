@@ -1207,7 +1207,9 @@ func (s *Service) Merge(ctx context.Context, access string, person int64, r forg
 	}
 	p := t.Members[at].Proposal
 	l, err := s.Look(ctx, access, r, issue, t.Members[at])
-	if err != nil {
+	if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) { // not everybody hears that there is one
+		return ErrNoTask
+	} else if err != nil {
 		return err
 	}
 	return s.merge(ctx, access, r, l, seen, record.Entry{Person: person, Agent: t.Members[at].Agent.Name, Issue: issue, Pull: p.Pull,
