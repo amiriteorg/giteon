@@ -198,6 +198,33 @@ func (p push) wants(capability string) bool {
 	return false
 }
 
+// unoffered takes push options out of what the forge offers before a push, because Giteon refuses them. Git only asks for them if somebody wants
+// to send some. But go-git, which many tools use, asks for them whenever a server offers them.
+func unoffered(from io.Reader) io.Reader {
+	rest, head := bufio.NewReader(from), []byte(nil)
+	for range 3 { // the name of the service, the end of that part, and the first ref. That has the list, after a zero byte
+		size, err := rest.Peek(4)
+		if err != nil {
+			break
+		}
+		n, err := strconv.ParseUint(string(size), 16, 16)
+		if err != nil {
+			break
+		}
+		line := make([]byte, max(n, 4))
+		read, err := io.ReadFull(rest, line)
+		if ref, list, found := strings.Cut(string(line[4:]), "\x00"); found && err == nil {
+			offered := strings.TrimSuffix(list, "\n")
+			words := slices.DeleteFunc(strings.Split(offered, " "), func(w string) bool { return w == "push-options" })
+			text := ref + "\x00" + strings.Join(words, " ") + list[len(offered):]
+			line = fmt.Appendf(nil, "%04x%s", len(text)+4, text)
+			read = len(line)
+		}
+		head = append(head, line[:read]...)
+	}
+	return io.MultiReader(bytes.NewReader(head), rest)
+}
+
 // refusal says for each ref why it may not be pushed, or returns nil if all may.
 func (p push) refusal(l agents.Lease) map[string]string {
 	prefix, why := l.Agent.Branches(), map[string]string{}

@@ -17,7 +17,8 @@ own Git address. Giteon checks it at every request, reads what a push wants to c
 - **An agent reads the repository, and writes only to branches that begin with `agents/<its name>/`.** Everything else
   is refused before it reaches Forgejo: other branches, tags, notes, `refs/for/` (which would open a pull request) and
   push options. So are the default branch, whatever its name is, and the first branch of an empty repository, which would
-  become the default one. If one ref of a push is refused, nothing is pushed.
+  become the default one. If one ref of a push is refused, nothing is pushed. Giteon also takes push options out of what the forge offers, because some clients
+  ask for everything that a server offers.
 - **Giteon passes everything on as the agent's owner**, with the sign-in that they gave it. See below.
 - **The database holds only keyed hashes** of keys and leases. Whoever can read or change it can't make one.
 - **A name is never given to another agent**, because it is in the names of the branches.

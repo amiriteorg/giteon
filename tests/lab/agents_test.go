@@ -359,7 +359,7 @@ func TestAgents(t *testing.T) {
 			gitRefused(t, "a push to "+ref, "this agent may only change branches that begin with agents/"+name+"/", out, err)
 		}
 		out, err := git(work, "push", "-o", "ci.skip", "origin", "HEAD:refs/heads/"+branch+"-2") // a new branch, or Git has nothing to send
-		gitRefused(t, "a push option", "push options are not allowed here", out, err)
+		gitRefused(t, "a push option", "does not support push options", out, err)
 		env.mustGit(t, alice, dir, "push", "-q", "origin", "main:refs/tags/v1") // control: the forge takes it from Alice
 		if status, _, body := nobody.visit(t, "POST", address+"/info/lfs/objects/batch", nil); status != http.StatusNotFound || !strings.Contains(body, "LFS") {
 			t.Errorf("large files = %d %s", status, body)

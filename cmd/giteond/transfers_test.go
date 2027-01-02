@@ -185,6 +185,24 @@ func slowly(text string, parts int, pause time.Duration) io.Reader {
 
 const push, fetch = "/git/1.git/git-receive-pack", "/git/1.git/git-upload-pack"
 
+// Giteon doesn't offer push options, but somebody can send them anyway.
+func TestPushOptions(t *testing.T) {
+	w := newWorking(t)
+	const ref = "refs/heads/agents/worker/options"
+	command := strings.Repeat("0", 40) + " " + w.head + " " + ref
+	for _, tc := range []struct{ name, body, want string }{
+		{"asked for", list("report-status push-options", command) + "000cci.skip0000" + w.pack, "ng " + ref + " push options are not allowed here"},
+		{"control", list("report-status", command) + w.pack, "ok " + ref},
+	} {
+		if got := send(t, "POST", w.plain(t)+push, w.token, -1, strings.NewReader(tc.body)); got.status != 200 || !strings.Contains(got.answer, tc.want) {
+			t.Errorf("%s: %+v, want %q", tc.name, got, tc.want)
+		}
+		if there := strings.Contains(w.refs(t, w.bare), ref); there != (tc.name == "control") {
+			t.Errorf("%s: the branch is there: %v", tc.name, there)
+		}
+	}
+}
+
 // giteond gives every request 30 seconds. A large repository over a slow line needs more, as long as something moves.
 func TestSlowTransfer(t *testing.T) {
 	w := newWorking(t)
