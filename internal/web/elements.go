@@ -3,6 +3,7 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"net/url"
 	"regexp"
 	"slices"
 	"strconv"
@@ -25,7 +26,8 @@ type cleaner struct {
 	heading   *strings.Builder // what the open one says, if it is from HTML
 	first     int              // where the text in a pre begins
 	seen      int              // so many times, there was something for people to see
-	addresses int              // bytes of them
+	bare      int              // the same without what has a title of its own. Nobody can read another one there
+	addresses int              // bytes of them and of the titles of links
 	odd       bool             // nobody writes this
 	used      map[string]bool  // addresses that stand elsewhere in the text, by their names
 	pictures  map[string]bool
@@ -42,9 +44,11 @@ func newCleaner(to whereTo) *cleaner {
 type element struct {
 	name   string // as a tag in the text calls it, or nothing if it is from Markdown
 	as     string // as the page calls it, or nothing if it isn't there
-	points bool   // there is more to read for somebody who points at it
+	leads  bool   // somebody who points at it sees where it leads
+	titled bool   // and what else it says
 	named  bool   // it gets its anchor at the end
 	seen   int    // as it was at the beginning
+	bare   int    // the same
 }
 
 func names(list string) map[string]bool {
@@ -109,8 +113,11 @@ func (c *cleaner) end(from int) {
 			c.anchor(c.call(c.heading.String()))
 			c.heading = nil
 		}
-		if e.points && e.seen == c.seen { // nobody can point at it
+		if e.leads && e.seen == c.seen || e.titled && e.bare == c.bare { // nobody can point at it
 			c.Hidden++
+		}
+		if e.titled {
+			c.bare = e.bare
 		}
 		if c.open = c.open[:len(c.open)-1]; e.as != "" {
 			c.made.WriteString("</" + e.as + ">")
@@ -128,7 +135,7 @@ func (c *cleaner) endParagraph() {
 	}
 }
 
-// room makes room for an element, as a browser does. If that isn't possible, the element can't be here.
+// room makes room for an element, as a browser does. A part of a table can't be anywhere else.
 func (c *cleaner) room(as string) bool {
 	if parts[as] {
 		return c.inTable(as)
@@ -136,7 +143,14 @@ func (c *cleaner) room(as string) bool {
 	c.inCell()
 	switch {
 	case as == "a":
-		return c.find("a") < 0
+		for i, e := range slices.Backward(c.open) {
+			if e.as == "a" {
+				c.end(i)
+				break
+			} else if parts[e.as] {
+				break
+			}
+		}
 	case as == "li", as == "dt", as == "dd":
 		for i, e := range slices.Backward(c.open) {
 			if e.as == as || as != "li" && (e.as == "dt" || e.as == "dd") {
@@ -206,10 +220,11 @@ func (c *cleaner) start(e element, attributes ...string) bool {
 	if e.as != "" {
 		c.begin(e.as, attributes...)
 		for i := 0; i < len(attributes); i += 2 {
-			e.points = e.points || attributes[i+1] != "" && (attributes[i] == "title" || attributes[i] == "href")
+			e.leads = e.leads || attributes[i] == "href"
+			e.titled = e.titled || attributes[i] == "title" && attributes[i+1] != ""
 		}
 	}
-	e.seen = c.seen
+	e.seen, e.bare = c.seen, c.bare
 	if e.named = heads[e.as] && e.name != "" && c.heading == nil; e.named {
 		c.heading = &strings.Builder{}
 	}
@@ -285,7 +300,7 @@ func (c *cleaner) flush() {
 	}
 	c.Unseen = c.Unseen || found
 	if strings.TrimSpace(shown) != "" {
-		c.seen++
+		c.sees()
 	}
 	if c.made.Len() == c.first { // a browser leaves out the first newline in a pre
 		if shown = strings.TrimPrefix(shown, "\n"); strings.HasPrefix(shown, "\n") {
@@ -293,6 +308,12 @@ func (c *cleaner) flush() {
 		}
 	}
 	c.made.WriteString(html.EscapeString(shown))
+}
+
+// sees is for everything that people see.
+func (c *cleaner) sees() {
+	c.seen++
+	c.bare++
 }
 
 func (c *cleaner) full() bool {
@@ -357,7 +378,10 @@ func (c *cleaner) tag(t html.Token, raw string) {
 		c.rule()
 	case "input":
 		if strings.EqualFold(a.left["type"], "checkbox") {
-			c.box(a.has("checked"))
+			c.box(a.has("checked"), "box")
+			delete(a.left, "type")
+		} else {
+			a.lost = true
 		}
 	case "img":
 		lost := c.picture(a.take("src"), c.words(a.take("alt")), c.words(a.take("title")), a.size("width"), a.size("height"))
@@ -400,7 +424,16 @@ func (c *cleaner) link(e element, from, title string) (lost bool) {
 	if to != "" {
 		e.as = "a"
 	}
-	return !c.start(e, "href", to, "title", title) && (from != "" || title != "")
+	return !c.start(e, "href", to, "title", title) && (from != "" || title != "") || partly(from)
+}
+
+// out is a folder in an address that goes out of it again.
+var out = regexp.MustCompile(`[^/]*[^/.][^/]*/+\.\.(/|$)`)
+
+// partly says whether the page leaves something of an address out. It only names the file that somebody finds there.
+func partly(from string) bool {
+	u, err := url.Parse(from)
+	return err == nil && u.Scheme == "" && u.Host == "" && (u.RawQuery != "" && u.RawQuery != "raw=true" || out.MatchString(u.Path))
 }
 
 // attributes are those of a tag in the text.
@@ -436,7 +469,7 @@ func (a *attributes) take(name string) string {
 // anchor takes one that can be on the page.
 func (a *attributes) anchor(name string) string {
 	id := anchor(a.left[name])
-	if id != "" && !aName.MatchString(a.take(name)) {
+	if id != "" && !aWord.MatchString(a.take(name)) {
 		a.lost = true // it is there, but nobody sees it
 	}
 	return id
@@ -446,19 +479,20 @@ var (
 	number = regexp.MustCompile(`^[0-9]{1,9}$`)
 	share  = regexp.MustCompile(`^([0-9]{1,4})(%|px)?$`)
 	length = regexp.MustCompile(`^[0-9.]{0,7}(%|px|em|rem)?$`)
-	yes    = regexp.MustCompile(`^[a-z]{0,8}$`)
-	colour = regexp.MustCompile(`^#?[0-9A-Za-z]{1,20}$`)
+	yes    = regexp.MustCompile(`^(true|false|checked|disabled|open|nowrap|noshade)?$`)
+	colour = regexp.MustCompile(`(?i)^(#?[0-9a-f]{3,8}|black|silver|gr[ae]y|white|maroon|red|purple|fuchsia|green|lime|olive|yellow|navy|blue|teal|aqua|orange)$`)
 	// aName is what nobody misses if the page doesn't show it, such as the language of some code. Whoever writes more there has something to say.
 	aName = regexp.MustCompile(`^[\pL\pN._+#/,-]{0,60}( [\pL\pN._+#/,-]{1,20})?$`)
+	aWord = regexp.MustCompile(`^[\pL\pN._+#/,-]{0,60}$`)
 )
 
 // harmless are attributes that the page can leave out without a word, if that is all that is in them.
 var harmless = map[string]*regexp.Regexp{
 	"align": regexp.MustCompile(`(?i)^(left|center|right|justify|top|middle|bottom)$`), "valign": regexp.MustCompile(`(?i)^(top|middle|bottom|baseline)$`),
 	"width": length, "height": length, "border": length, "cellpadding": length, "cellspacing": length, "hspace": length, "vspace": length, "size": length, "bgcolor": colour, "color": colour,
-	"target": regexp.MustCompile(`^_(blank|self|parent|top)$`), "rel": regexp.MustCompile(`^((nofollow|noopener|noreferrer) ?)+$`), "loading": yes, "decoding": yes, "type": yes,
-	"dir": yes, "checked": yes, "disabled": yes, "open": yes, "nowrap": yes, "noshade": yes, "lang": regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$`),
-	"role": regexp.MustCompile(`^(presentation|none|img)$`), "class": aName, "id": aName, "name": aName,
+	"target": regexp.MustCompile(`^_(blank|self|parent|top)$`), "rel": regexp.MustCompile(`^((nofollow|noopener|noreferrer) ?)+$`), "loading": regexp.MustCompile(`^(lazy|eager)$`),
+	"decoding": regexp.MustCompile(`^(async|sync|auto)$`), "type": regexp.MustCompile(`^(1|disc|circle|square)$`), "dir": regexp.MustCompile(`^(ltr|rtl|auto)$`), "checked": yes, "disabled": yes, "open": yes, "nowrap": yes, "noshade": yes, "lang": regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,4})?$`),
+	"role": regexp.MustCompile(`^(presentation|none|img)$`), "class": aName, "id": aWord, "name": aWord,
 }
 
 // hides says whether there is something in them that an agent reads and a person doesn't.
@@ -483,21 +517,31 @@ func (a *attributes) size(name string) string {
 
 // sides are the attributes that say where something stands.
 func (a *attributes) sides(name string) (list []string) {
-	if side := strings.ToLower(a.left["align"]); name == "center" || side == "center" || side == "right" {
-		if name == "center" {
-			side = "center"
-		}
-		list = append(list, "class", side)
+	class := ""
+	if side := strings.ToLower(a.left["align"]); name == "center" || side == "center" {
+		class = "center"
+	} else if side == "right" {
+		class = side
 	}
 	for _, one := range map[string][]string{"td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}, "ol": {"start"}, "li": {"value"}}[name] {
 		if value := a.left[one]; number.MatchString(value) && (name != "td" && name != "th" || len(value) <= 3) {
-			list = append(list, one, a.take(one))
+			if list = append(list, one, a.take(one)); name == "ol" || name == "li" {
+				class = strings.TrimSpace(class + " " + wide(value))
+			}
 		}
 	}
 	if name == "details" && a.has("open") {
 		list = append(list, "open", "open")
 	}
-	return list
+	return append(list, "class", class)
+}
+
+// wide is how the page calls a list with numbers that have no room beside it.
+func wide(number string) string {
+	if len(number) > 2 {
+		return "wide"
+	}
+	return ""
 }
 
 // words are the value of an attribute that somebody can read.
@@ -543,15 +587,15 @@ func (c *cleaner) call(words string) string {
 }
 
 // box is for a thing to do.
-func (c *cleaner) box(done bool) {
+func (c *cleaner) box(done bool, kind string) {
 	sign, says := "☐", "To do: "
 	if done {
 		sign, says = "☑", "Done: "
 	}
 	c.inCell()
 	c.flush()
-	c.seen++
-	c.made.WriteString(`<span class="box">` + sign + `</span><span class="hidden">` + says + "</span>")
+	c.sees()
+	c.made.WriteString(`<span class="` + kind + `">` + sign + `</span><span class="hidden">` + says + "</span>")
 }
 
 // picture shows one that is in the repository. Any other leads to where it is: if it came by itself, the page would tell somebody else who
@@ -569,8 +613,8 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 			c.pictures[shown] = true
 		}
 	}
+	lost = partly(from)
 	c.inCell()
-	c.seen++
 	if c.find("a") >= 0 {
 		to = ""
 	}
@@ -582,6 +626,9 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 		} else {
 			lost = true
 		}
+	}
+	if c.seen++; title == "" {
+		c.bare++
 	}
 	if to != "" {
 		c.begin("a", "href", to)

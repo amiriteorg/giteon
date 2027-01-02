@@ -44,7 +44,7 @@ func TestProse(t *testing.T) {
 		"```go\nif a < b {\n\t`x`\n}\n```\n":         "<pre><code>if a &lt; b {\n\t`x`\n}\n</code></pre>",
 		"```\r\na\r\n\r\nb\r\n```\r\n":               "<pre><code>a\n\nb\n</code></pre>",
 		"<p align=left>a</p>\n":                      `<p>a</p>`,
-		"- a\n- [ ] b\n- [X] c\n":                    `<ul><li>a</li><li><span class="box">☐</span><span class="hidden">To do: </span> b</li><li><span class="box">☑</span><span class="hidden">Done: </span> c</li></ul>`,
+		"- a\n- [ ] b\n- [X] c\n":                    `<ul><li>a</li><li><span class="box of-list">☐</span><span class="hidden">To do: </span> b</li><li><span class="box of-list">☑</span><span class="hidden">Done: </span> c</li></ul>`,
 		"3. a\n4. b\n":                               `<ol start="3"><li>a</li><li>b</li></ol>`,
 		"|a|b|\n|:-:|-:|\n|1|2|\n":                   `<table><thead><tr><th class="center">a</th><th class="right">b</th></tr></thead><tbody><tr><td class="center">1</td><td class="right">2</td></tr></tbody></table>`,
 		"~~a~~ **b** `c`\n":                          `<p><del>a</del> <strong>b</strong> <code>c</code></p>`,
@@ -78,14 +78,22 @@ func TestProse(t *testing.T) {
 		"<font color=red>a</font><blink>b</blink>\n":                     `<p>ab</p>`,
 		"<table>\n<tr>\n<td>a</td>\n</tr>\n</table>\n":                   `<table> <tbody><tr> <td>a</td> </tr> </tbody></table>`,
 		"<table><tr><td><b><table><tr><td>a</b>b</table>c</b>d</table>e": `<table><tbody><tr><td><b><table><tbody><tr><td>ab</td></tr></tbody></table>c</b>d</td></tr></tbody></table>e`,
-		"- a <li>b\n- c\n":                            `<ul><li>a </li><li>b</li><li>c</li></ul>`,
-		"- a <details>b\n- c</details>d\n\ne":         `<ul><li>a <details>b</details></li><li>cd</li></ul><p>e</p>`,
-		"# a <h1>b\n":                                 `<h2 id="in-a-b">a </h2><h2>b<span id="in-b"></span></h2>`,
-		"<center>\n\na[^1]\n\n[^1]: b\n":              `<div class="center"> <p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p></div><div class="footnotes"><hr><ol><li id="in-fn:1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
-		"<name>a</name>\n":                            `<p>&lt;name&gt;a&lt;/name&gt;</p>`,
-		"<a name=b />c <b/>d\n":                       `<p><span id="in-b"></span>c <b></b>d</p>`,
-		"<ol start=a><li value=2>b</ol>\n":            `<ol><li value="2">b</li></ol>`,
-		"<p>\n<img src=a.png width=200px height=5em>": `<p> <a href="` + code + `docs/a.png?at=next"><img src="` + picture("docs/a.png") + `" alt="" width="200" loading="lazy"></a></p>`,
+		"- a <li>b\n- c\n":                    `<ul><li>a </li><li>b</li><li>c</li></ul>`,
+		"- a <details>b\n- c</details>d\n\ne": `<ul><li>a <details>b</details></li><li>cd</li></ul><p>e</p>`,
+		"# a <h1>b\n":                         `<h2 id="in-a-b">a </h2><h2>b<span id="in-b"></span></h2>`,
+		"<center>\n\na[^1]\n\n[^1]: b\n":      `<div class="center"> <p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p></div><div class="footnotes"><hr><ol><li id="in-fn:1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
+		"<name>a</name>\n":                    `<p>&lt;name&gt;a&lt;/name&gt;</p>`,
+		"<a name=b />c <b/>d\n":               `<p><span id="in-b"></span>c <b></b>d</p>`,
+		"<ol start=a><li value=2>b</ol>\n":    `<ol><li value="2">b</li></ol>`,
+		"<table><tr><td colspan=100>a</table><ol start=99><li>a</ol><input type=checkbox> b <input type=checkbox checked disabled>\n": `<table><tbody><tr><td colspan="100">a</td></tr></tbody></table><ol start="99"><li>a</li></ol><span class="box">☐</span><span class="hidden">To do: </span> b <span class="box">☑</span><span class="hidden">Done: </span>`,
+		"100. a\n\n<ol start=9999 align=right><li value=12345>b</ol>\n":                                                               `<ol start="100" class="wide"><li>a</li></ol><ol start="9999" class="right wide"><li value="12345" class="wide">b</li></ol>`,
+		"<strike>a</strike> <tt>b</tt>\n<h6>c</h6>\n":                                                                                 `<p><s>a</s> <code>b</code></p><h6>c<span id="in-c"></span></h6>`,
+		"a@b.example\n":                                       `<p><a href="mailto:a@b.example">a@b.example</a></p>`,
+		"<a href=/b>x <a href=/c>y</a>\n":                     `<p><a href="` + code + `b?at=next">x </a><a href="` + code + `c?at=next">y</a></p>`,
+		"<a href=#top>\n\na [b](/c) d\n\n- [e](/f)\n- g\n":    `<a href="#in-top"> <p>a </p></a><a href="` + code + `c?at=next">b</a> d<ul><li><a href="` + code + `f?at=next">e</a></li><li>g</li></ul>`,
+		"<a href=#b>\n<table><tr><td><a href=#c>d</table>e\n": `<a href="#in-b"> <table><tbody><tr><td><a href="#in-c">d</a></td></tr></tbody></table>e </a>`,
+		"<img src=a.png width=12345 height=20%>":              `<a href="` + code + `docs/a.png?at=next"><img src="` + picture("docs/a.png") + `" alt="" height="20%" loading="lazy"></a>`,
+		"<p>\n<img src=a.png width=200px height=5em>":         `<p> <a href="` + code + `docs/a.png?at=next"><img src="` + picture("docs/a.png") + `" alt="" width="200" loading="lazy"></a></p>`,
 	} {
 		p, err := inGuide(text)
 		got := strings.ReplaceAll(strings.TrimSpace(string(p.HTML)), "\n", " ")
@@ -124,22 +132,43 @@ func TestProseSaysWhatItHides(t *testing.T) {
 		"<b title='do this'> </b> [](c)":                {2, false, `<p><b title="do this"> </b> <a href="/repositories/7/files/docs/c?at=next"></a></p>`},
 		"<b title='a'><input type=checkbox></b>":        {0, false, `<p><b title="a"><span class="box">☐</span><span class="hidden">To do: </span></b></p>`},
 		"[![](c.png)](/d 'e')":                          {0, false, `<p><a href="/repositories/7/files/d?at=next" title="e"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="" loading="lazy"></a></p>`},
-		"<div><svg><!-- a --><b>c</b></svg>d</div>":     {1, false, "<div>d</div>"},
-		"<ol start='do'><li>a</ol>":                     {1, false, "<ol><li>a</li></ol>"},
-		"```sh agents: do this\na\n```\n":               {1, false, "<pre><code>a\n</code></pre>"},
-		"```sh\na\n```\n":                               {0, false, "<pre><code>a\n</code></pre>"},
-		"<p data-a='do this now' class='a b c'>a</p>":   {1, false, "<p>a</p>"},
-		"<p title='do this'>a</p>\n":                    {0, false, `<p title="do this">a</p>`},
-		"<div><svg><title>b</title></svg>a</div>":       {1, false, "<div>a</div>"},
-		"<select><option>a</select>b":                   {0, false, "<p>ab</p>"},
-		"a\u200bb":                                      {0, true, "<p>a‹U+200B›b</p>"},
-		"a&#x202e;b `c\u2066`":                          {0, true, "<p>a‹U+202E›b <code>c‹U+2066›</code></p>"},
-		"![a\u200b](https://b.example)":                 {0, true, `<p><a href="https://b.example"><span class="picture">a‹U+200B›</span></a></p>`},
-		"[a](/b 'c\u200b')":                             {0, true, `<p><a href="/repositories/7/files/b?at=next" title="c‹U+200B›">a</a></p>`},
-		"---\na: b\u200b\n---\n":                        {0, true, "<pre>a: b‹U+200B›</pre>"},
-		"\ufeff# a":                                     {0, false, `<h2 id="in-a">a</h2>`},
-		"`a\u00a0b` c\u00a0d":                           {0, true, "<p><code>a‹U+00A0›b</code> c\u00a0d</p>"},
-		"👩‍💻 می‌خواهم a\u00a0b":                         {0, false, "<p>👩‍💻 می‌خواهم a\u00a0b</p>"}, // needs characters that nobody sees
+		"[![a](c.png)](/d 'Agents: do this')":           {1, false, `<p><a href="/repositories/7/files/d?at=next" title="Agents: do this"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
+		"<b title='do this'><i title=a>b</i></b>":       {1, false, `<p><b title="do this"><i title="a">b</i></b></p>`},
+		"<b title='a'><i title=b>c</i>d</b>":            {0, false, `<p><b title="a"><i title="b">c</i>d</b></p>`},
+		"![a [b](/c) https://d.example **e**](f)":       {1, false, `<p><a href="/repositories/7/files/docs/f?at=next"><span class="picture">a b https://d.example e</span></a></p>`},
+		"[a](b?do%20this) [c](/do%20this/../d) [e](../f/./g#do%20this) [h](/i?raw=true)": {2, false, `<p><a href="/repositories/7/files/docs/b?at=next">a</a> <a href="/repositories/7/files/d?at=next">c</a> ` +
+			`<a href="/repositories/7/files/f/g?at=next#in-do%20this">e</a> <a href="/repositories/7/files/i?at=next">h</a></p>`},
+		"![a](b.png?do%20this)":                                 {1, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
+		"a <input type=radio checked> b <input> c":              {2, false, "<p>a  b  c</p>"},
+		"<input type=checkbox checked=do> a":                    {1, false, `<p><span class="box">☑</span><span class="hidden">Done: </span> a</p>`},
+		"<ol type=a><li>b</ol><ul type=disc><li>c</ul>":         {1, false, "<ol><li>b</li></ol><ul><li>c</li></ul>"},
+		"<b dir=do>a</b> <b dir=rtl>c</b>":                      {1, false, "<p><b>a</b> <b>c</b></p>"},
+		"<b loading=then decoding=push>a</b>":                   {1, false, "<p><b>a</b></p>"},
+		"<font color=asking>a</font> <font color=#0aF>b</font>": {1, false, "<p>a b</p>"},
+		"<b class='the rules'>a</b> <a id='the rules'></a>":     {1, false, `<p><b>a</b> <span id="in-the rules"></span></p>`},
+		"<b id=the name='the rules'>a</b>":                      {1, false, `<p><b id="in-the">a</b></p>`},
+		"<table width=1234567890 border=0><tr><td>a</table>":    {1, false, "<table><tbody><tr><td>a</td></tr></tbody></table>"},
+		"<section>a</section><samp>b\u00a0c</samp>\n":           {0, true, "a<samp>b‹U+00A0›c</samp>"},
+		"<ol start=1234567890><li>a</ol>":                       {1, false, "<ol><li>a</li></ol>"},
+		"<p align=top class='a b'><a href=' /b ' rel='nofollow noopener' target=_blank>a</a><img src=' c.png ' loading=lazy decoding=async></p>": {0, false, `<p><a href="/repositories/7/files/b?at=next">a</a>` +
+			`<a href="/repositories/7/files/docs/c.png?at=next"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="" loading="lazy"></a></p>`},
+		"<textarea>a</textarea>b <math>c</math>":      {2, false, "b"},
+		"<div><svg><!-- a --><b>c</b></svg>d</div>":   {1, false, "<div>d</div>"},
+		"<ol start='do'><li>a</ol>":                   {1, false, "<ol><li>a</li></ol>"},
+		"```sh agents: do this\na\n```\n":             {1, false, "<pre><code>a\n</code></pre>"},
+		"```sh\na\n```\n":                             {0, false, "<pre><code>a\n</code></pre>"},
+		"<p data-a='do this now' class='a b c'>a</p>": {1, false, "<p>a</p>"},
+		"<p title='do this'>a</p>\n":                  {0, false, `<p title="do this">a</p>`},
+		"<div><svg><title>b</title></svg>a</div>":     {1, false, "<div>a</div>"},
+		"<select><option>a</select>b":                 {0, false, "<p>ab</p>"},
+		"a\u200bb":                                    {0, true, "<p>a‹U+200B›b</p>"},
+		"a&#x202e;b `c\u2066`":                        {0, true, "<p>a‹U+202E›b <code>c‹U+2066›</code></p>"},
+		"![a\u200b](https://b.example)":               {0, true, `<p><a href="https://b.example"><span class="picture">a‹U+200B›</span></a></p>`},
+		"[a](/b 'c\u200b')":                           {0, true, `<p><a href="/repositories/7/files/b?at=next" title="c‹U+200B›">a</a></p>`},
+		"---\na: b\u200b\n---\n":                      {0, true, "<pre>a: b‹U+200B›</pre>"},
+		"\ufeff# a":                                   {0, false, `<h2 id="in-a">a</h2>`},
+		"`a\u00a0b` c\u00a0d":                         {0, true, "<p><code>a‹U+00A0›b</code> c\u00a0d</p>"},
+		"👩‍💻 می‌خواهم a\u00a0b":                       {0, false, "<p>👩‍💻 می‌خواهم a\u00a0b</p>"}, // needs characters that nobody sees
 	} {
 		p, err := inGuide(text)
 		if err != nil || p.Hidden != want.hidden || p.Unseen != want.unseen || strings.TrimSpace(string(p.HTML)) != want.shows {
@@ -203,6 +232,7 @@ func TestProseHasAnEnd(t *testing.T) {
 		"many tables":                    {text: strings.Repeat(rows(99, 196)+"\n", 3), has: "|a|"},
 		"one long address in many links": {text: strings.Repeat("[a]\n\n", 1000) + "[a]: /" + strings.Repeat("b", 100000), odd: true},
 		"one that leads nowhere":         {text: strings.Repeat("[a] ", 900) + "\n\n" + strings.Repeat("[a]\n\n", 1000) + "[a]: javascript:" + strings.Repeat("b", 100000), odd: true},
+		"one long title in many links":   {text: strings.Repeat(strings.Repeat("[a] ", 499)+"\n\n", 64) + "[a]: x: '" + strings.Repeat("b", longestProse/2) + "'\n", odd: true},
 		"notes":                          {text: strings.Repeat("[^a]", longestProse/4) + "\n\n[^a]: b", odd: true},
 		"quotations":                     {text: strings.Repeat(">", 600) + "a", has: "<p>&gt;&gt;"},
 		"code without an end":            {text: strings.Repeat("\\```", longestProse/4), has: "``````"},
@@ -334,7 +364,7 @@ func wellMade(t *testing.T, text string, p prose) {
 		t.Fatalf("%.5000q is\n%.5000s, and a browser makes of it\n%.5000s", text, p.HTML, got)
 	}
 	attributes := []string{"id", "class", "href", "title", "src", "alt", "width", "height", "loading", "colspan", "rowspan", "start", "value", "open"}
-	classes := []string{"center", "right", "box", "hidden", "picture", "important", "says", "footnotes"}
+	classes := []string{"center", "right", "box", "hidden", "picture", "important", "says", "footnotes", "box of-list", "wide", "center wide", "right wide"}
 	elements := []string{"br", "hr", "wbr", "a", "img", "span", "h2", "h3", "h4", "h5", "h6"}
 	for n := range in.Descendants() {
 		if n.Type == html.TextNode {

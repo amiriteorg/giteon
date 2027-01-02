@@ -270,7 +270,8 @@ func (c *cleaner) write(n ast.Node) {
 		case n.Start == 1:
 			ours("ol")
 		default:
-			ours("ol", "start", strconv.Itoa(n.Start))
+			start := strconv.Itoa(n.Start)
+			ours("ol", "start", start, "class", wide(start))
 		}
 	case *ast.ListItem:
 		ours("li")
@@ -326,7 +327,8 @@ func (c *cleaner) write(n ast.Node) {
 		c.say(string(n.Label(c.source)))
 	case *ast.Link:
 		c.refers(n.Reference)
-		if c.link(element{}, c.address(n.Destination), c.words(c.decoded(n.Title))) {
+		to, title := c.leads(n.Destination, n.Title)
+		if c.link(element{}, to, title) {
 			c.Hidden++
 		}
 		first = len(c.open) - 1
@@ -334,7 +336,8 @@ func (c *cleaner) write(n ast.Node) {
 		c.refers(n.Reference)
 		says, more := c.plain(n)
 		c.Hidden += more
-		if c.picture(c.address(n.Destination), c.words(says), c.words(c.decoded(n.Title)), "", "") {
+		to, title := c.leads(n.Destination, n.Title)
+		if c.picture(to, c.words(says), title, "", "") {
 			c.Hidden++
 		}
 		child = nil
@@ -365,7 +368,7 @@ func (c *cleaner) write(n ast.Node) {
 		}
 		ours(as, "class", side)
 	case *extended.TaskCheckBox:
-		c.box(n.IsChecked)
+		c.box(n.IsChecked, "box of-list") // it is always where its thing begins
 		c.say(" ")
 	case *extended.FootnoteLink:
 		ours("sup", "id", "in-"+sign(n.Index, n.RefIndex))
@@ -453,10 +456,12 @@ func (c *cleaner) decoded(source []byte) string {
 	return html.UnescapeString(c.letter.String())
 }
 
-// address counts how long all of them are. One can stand in many places.
-func (c *cleaner) address(source []byte) string {
-	c.addresses += len(source)
-	return string(util.URLEscape(source, true))
+// leads returns the address and the title of a link, and counts how long all of them are. One can stand in many places.
+func (c *cleaner) leads(to, title []byte) (string, string) {
+	if c.addresses += len(to) + len(title); c.full() {
+		return "", ""
+	}
+	return string(util.URLEscape(to, true)), c.words(c.decoded(title))
 }
 
 // refers is for a link whose address stands elsewhere in the text. Its name isn't on the page.
