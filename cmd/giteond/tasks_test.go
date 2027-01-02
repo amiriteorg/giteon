@@ -26,7 +26,7 @@ import (
 
 func (i issue) answer() any {
 	return map[string]any{"number": i.number, "title": i.title, "body": i.text, "state": i.state, "html_url": fmt.Sprintf("https://forge.example/issues/%d", i.number),
-		"user": map[string]any{"id": cmp.Or(i.by, 9), "login": map[bool]string{true: "carol", false: "alice"}[i.by == 0]}, "pull_request": nil, "created_at": i.opened, "comments": len(i.comments), "is_locked": i.locked, "original_author": i.before}
+		"user": map[string]any{"id": cmp.Or(i.by, 9), "login": map[int64]string{0: "carol", alice: "alice"}[i.by]}, "pull_request": nil, "created_at": i.opened, "comments": len(i.comments), "is_locked": i.locked, "original_author": i.before}
 }
 
 func (c *content) mergeStyle() string {

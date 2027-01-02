@@ -125,9 +125,9 @@ func TestLists(t *testing.T) {
 	if to := links(first); to["Open"] != "/repositories/1/issues" || to["Closed"] != "/repositories/1/issues?state=closed" || to["New issue"] != "/repositories/1/issues/new" || to["Issues"] != "/repositories/1/issues" || to["Pull requests"] != "/repositories/1/pulls" {
 		t.Errorf("the links: %v", to)
 	}
-	w.change(func(c *content) { c.issues[0].title, c.pulls[0].long = "Count\u200b them", true })
-	if text := plainText(w.want(t, w.alice, "/repositories/1/issues", 200)); !strings.Contains(text, "Count‹U+200B› them") || strings.Contains(text, "\u200b") {
-		t.Errorf("with a letter that nobody sees: %s", text)
+	w.change(func(c *content) { c.issues[0].title, c.issues[0].by, c.pulls[0].long = "Count\u200b them", 99, true })
+	if text := plainText(w.want(t, w.alice, "/repositories/1/issues", 200)); !strings.Contains(text, "Count‹U+200B› them #7, 1 January 0001") || strings.Contains(text, "\u200b") {
+		t.Errorf("with a letter that nobody sees, by nobody: %s", text)
 	}
 	if text := plainText(w.want(t, w.alice, "/repositories/1/pulls", 200)); strings.Contains(text, "Count more") || !strings.Contains(text, "Count them #100") || !strings.Contains(text, "One is missing here, because the forge says too much about it.") {
 		t.Errorf("with one about which the forge says too much: %s", text)
