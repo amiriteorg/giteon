@@ -350,6 +350,31 @@ func TestPublicCertificate(t *testing.T) {
 	}
 }
 
+// GIT-044: a program in Go has to know how much memory there is. Otherwise, Linux ends it when many want something at once.
+// What Giteon lets people open at once needs 512 MB.
+func TestProgramsKnowTheirMemory(t *testing.T) {
+	for service, least := range map[string]int{"forgejo": 0, "giteond": 512 << 20} {
+		out, err := env.docker(t, "inspect", "--format", "{{.HostConfig.Memory}}{{range .Config.Env}} {{.}}{{end}}", env.container(service))
+		must(t, out, err)
+		var memory, known int
+		for i, part := range strings.Fields(out) {
+			if i == 0 {
+				memory, _ = strconv.Atoi(part)
+			} else if limit, ok := strings.CutPrefix(part, "GOMEMLIMIT="); ok {
+				number, unit := strings.CutSuffix(limit, "MiB")
+				if known, err = strconv.Atoi(strings.TrimSuffix(number, "GiB")); err != nil {
+					t.Fatalf("%s has the limit %q", service, limit)
+				} else if known <<= 20; !unit {
+					known <<= 10
+				}
+			}
+		}
+		if memory < max(least, 1) || known <= 0 || known >= memory {
+			t.Errorf("%s has %d MB, want %d at least, and believes that it has %d", service, memory>>20, least>>20, known>>20)
+		}
+	}
+}
+
 // GIT-010: each application role is unprivileged and can open only its own database.
 func TestDatabaseIsolation(t *testing.T) {
 	psql := func(user, db, query string) (string, error) {
