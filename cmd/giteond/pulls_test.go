@@ -750,6 +750,17 @@ func TestPeopleSayTooMuch(t *testing.T) {
 	if len(talk(body)) != 0 || !strings.Contains(body, "Giteon couldn't read all of it.") || !strings.Contains(body, "<strong>text</strong>") || w.seenThere(t, page5) != "" || !strings.Contains(plainText(body), "Giteon can't show all that people say about it") {
 		t.Errorf("with too many long comments: %.2000s", plainText(body))
 	}
+	// Somebody can have the page from before that.
+	set(nil, "My **text**")
+	seen := w.seenThere(t, page5)
+	set(all, "My **text**")
+	if status, answer := w.mergeIt(t, w.alice, seen); seen == "" || status != 422 || w.pull(0).merged {
+		t.Errorf("merging with too many long comments = %d %s", status, problemOf(answer))
+	}
+	set(nil, "My **text**")
+	if status, answer := w.mergeIt(t, w.alice, seen); status != 303 || !w.pull(0).merged {
+		t.Errorf("control: merging without them = %d %s", status, problemOf(answer))
+	}
 }
 
 // One thing that the forge doesn't tell is only missing.
