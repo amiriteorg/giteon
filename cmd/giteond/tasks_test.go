@@ -604,9 +604,12 @@ func TestTheForgeCatchesUp(t *testing.T) {
 				if tc.first != nil {
 					w.change(tc.first)
 				}
+				var one sync.Mutex // Giteon asks for some things at the same time
 				calls := map[string]int{}
 				w.forge.set(func() {
 					w.forge.refuse = func(call string) bool {
+						one.Lock()
+						defer one.Unlock()
 						what := map[string]string{"GET /api/v1/repos/owner/repo-1/pulls/100": "pull", "GET /api/v1/repos/owner/repo-1/pulls/100.diff": "lines",
 							"GET /api/v1/repos/owner/repo-1/git/refs/pull/100/head": "ref"}[call]
 						now := fmt.Sprint(what, " ", calls[what]+1)
