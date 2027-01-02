@@ -3,8 +3,10 @@ package web
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/agents"
@@ -32,6 +34,33 @@ type place struct {
 	Name  string // empty if the person can't see it any more, or the forge says too much about it
 	URL   string
 	Until time.Time
+	Today agents.Use
+}
+
+// Used says what an agent has done there today, and nothing if that is nothing.
+func (p place) Used() string {
+	u := p.Today
+	if u == (agents.Use{}) {
+		return ""
+	}
+	text := fmt.Sprintf("%d of %d changes today, and %s of %s", u.Changes, agents.MostChanges, size(u.Bytes), size(agents.MostBytes))
+	if u.Over() {
+		text += ". It has to wait until midnight UTC"
+	}
+	return text
+}
+
+// size writes a number of bytes as people do.
+func size(n int64) string {
+	for _, unit := range []struct {
+		name string
+		of   int64
+	}{{"GB", 1 << 30}, {"MB", 1 << 20}, {"KB", 1 << 10}} {
+		if n >= unit.of {
+			return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(n)/float64(unit.of)), ".0") + "\u00a0" + unit.name
+		}
+	}
+	return fmt.Sprint(n, "\u00a0bytes")
 }
 
 type guest struct {
@@ -209,7 +238,7 @@ func (s *site) listAgents(ctx context.Context, access string, person int64, p *a
 			if err != nil {
 				return err
 			}
-			view.Places = append(view.Places, place{x.Repository, r.FullName, r.HTMLURL, x.Until})
+			view.Places = append(view.Places, place{x.Repository, r.FullName, r.HTMLURL, x.Until, x.Today})
 		}
 		p.List = append(p.List, view)
 	}
@@ -231,7 +260,7 @@ func (s *site) listAgents(ctx context.Context, access string, person int64, p *a
 				return err
 			}
 		}
-		p.Others = append(p.Others, guest{x.Agent, names[r.ID][x.Agent.Owner], place{x.Repository, r.FullName, r.HTMLURL, x.Until}})
+		p.Others = append(p.Others, guest{x.Agent, names[r.ID][x.Agent.Owner], place{x.Repository, r.FullName, r.HTMLURL, x.Until, x.Today}})
 	}
 	return nil
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -24,8 +25,19 @@ func (a *api) registerAgents(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/v1/repos/{id}/agents/{agent}", a.with(administrates, a.allow))
 	mux.HandleFunc("DELETE /api/v1/repos/{id}/agents/{agent}", a.with(anybody, a.disallow))
 	// For agents, with their key.
-	mux.HandleFunc("GET /api/v1/agent", a.thisAgent)
-	mux.HandleFunc("POST /api/v1/leases", a.lease)
+	mux.HandleFunc("GET /api/v1/agent", a.paced(a.thisAgent))
+	mux.HandleFunc("POST /api/v1/leases", a.paced(a.lease))
+}
+
+// paced lets an agent call only so often.
+func (a *api) paced(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := a.agents.Pace(r.Context(), bearer(r)); err != nil {
+			a.fail(w, r, err)
+			return
+		}
+		next(w, r)
+	}
 }
 
 // as calls next with the number of the person who asks, which Forgejo has just confirmed.
@@ -65,6 +77,19 @@ func id(raw string) (int64, error) {
 type accessTo struct {
 	ID    string    `json:"id"`
 	Until time.Time `json:"until"`
+	Today *used     `json:"today,omitempty"`
+}
+
+// used is how much of its day an agent has used up in a repository.
+type used struct {
+	Changes     int   `json:"changes"`
+	MostChanges int   `json:"most_changes"`
+	Bytes       int64 `json:"bytes"`
+	MostBytes   int64 `json:"most_bytes"`
+}
+
+func describeUse(u agents.Use) *used {
+	return &used{u.Changes, agents.MostChanges, u.Bytes, agents.MostBytes}
 }
 
 type agent struct {
@@ -80,7 +105,7 @@ func describeAgent(from agents.Agent, list []agents.Access) agent {
 	a := agent{ID: strconv.FormatInt(from.ID, 10), Name: from.Name, Branches: from.Branches(), CreatedAt: from.CreatedAt, UsedAt: from.UsedAt, Repositories: []accessTo{}}
 	for _, x := range list {
 		if x.Agent.ID == from.ID {
-			a.Repositories = append(a.Repositories, accessTo{strconv.FormatInt(x.Repository, 10), x.Until})
+			a.Repositories = append(a.Repositories, accessTo{strconv.FormatInt(x.Repository, 10), x.Until, describeUse(x.Today)})
 		}
 	}
 	return a
@@ -154,6 +179,7 @@ type agentIn struct {
 	Name  string    `json:"name"`
 	Owner string    `json:"owner"`
 	Until time.Time `json:"until"`
+	Today *used     `json:"today,omitempty"` // only for those who may also see the record
 }
 
 func (a *api) agentsIn(ctx context.Context, w http.ResponseWriter, _ *http.Request, access string, repository forge.Repository) error {
@@ -169,7 +195,10 @@ func (a *api) agentsIn(ctx context.Context, w http.ResponseWriter, _ *http.Reque
 		Agents []agentIn `json:"agents"`
 	}{make([]agentIn, len(list))}
 	for i, x := range list {
-		answer.Agents[i] = agentIn{strconv.FormatInt(x.Agent.ID, 10), x.Agent.Name, writers[x.Agent.Owner], x.Until}
+		answer.Agents[i] = agentIn{ID: strconv.FormatInt(x.Agent.ID, 10), Name: x.Agent.Name, Owner: writers[x.Agent.Owner], Until: x.Until}
+		if writes(repository) {
+			answer.Agents[i].Today = describeUse(x.Today)
+		}
 	}
 	write(w, http.StatusOK, answer)
 	return nil
@@ -192,7 +221,7 @@ func (a *api) allow(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		return err
 	}
-	write(w, http.StatusOK, accessTo{strconv.FormatInt(x.Repository, 10), x.Until})
+	write(w, http.StatusOK, accessTo{ID: strconv.FormatInt(x.Repository, 10), Until: x.Until})
 	return nil
 }
 
@@ -269,6 +298,8 @@ func failAgent(err error) (status int, code, message string) {
 		{agents.ErrUntil, http.StatusBadRequest, "invalid_request", "The end has to be in the next 90 days."},
 		{agents.ErrTaken, http.StatusConflict, "name_taken", "An agent has this name, or had it."},
 		{agents.ErrTooMany, http.StatusTooManyRequests, "too_many", "There are too many already. Remove some, or wait until some have ended."},
+		{agents.ErrPace, http.StatusTooManyRequests, "too_many", fmt.Sprintf("The agent has called Giteon %d times in this minute. It can go on in the next one.", agents.MostCalls)},
+		{agents.ErrDay, http.StatusTooManyRequests, "too_many", "The agent has done as much today as it may in this repository. It can go on after midnight UTC."},
 		{agents.ErrNames, http.StatusTooManyRequests, "too_many", "You have used as many names as Giteon allows. The names of agents that you removed count too."},
 		{agents.ErrNoAgent, http.StatusNotFound, "not_found", "There is no such agent, or it is somebody else's."},
 		{agents.ErrToken, http.StatusUnauthorized, "unauthenticated", "This needs the key of an agent."},

@@ -73,12 +73,13 @@ type Service struct {
 	forge  *forge.Client
 	owners Owners
 	key    []byte
+	calls  calls
 }
 
 // New returns a service. With another key, all agents need new keys.
 func New(db *pgxpool.Pool, client *forge.Client, owners Owners, key []byte) (*Service, error) {
 	derived, err := seal.Key(key, "giteon agents")
-	return &Service{db, client, owners, derived}, err
+	return &Service{db: db, forge: client, owners: owners, key: derived}, err
 }
 
 // Agent is a program that works for a person.
@@ -98,6 +99,7 @@ type Access struct {
 	Agent      Agent
 	Repository int64
 	Until      time.Time
+	Today      Use
 }
 
 // hash is what the database keeps of a key or a lease. Whoever can only write to the database can't make one.
@@ -200,22 +202,6 @@ func (s *Service) end(ctx context.Context, owner, agent int64, hash []byte, what
 	})
 }
 
-// Push writes down that an agent is about to push. It returns a number for Pushed.
-func (s *Service) Push(ctx context.Context, l Lease, refs []record.Ref) (began int64, err error) {
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		began, err = record.Begin(ctx, tx, l.Repository.ID, record.Entry{What: record.Pushing, Agent: l.Agent.Name, Refs: refs})
-		return err
-	})
-	return began, err
-}
-
-// Pushed writes down what the forge has done with a push.
-func (s *Service) Pushed(ctx context.Context, l Lease, began int64, refs []record.Ref) error {
-	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		return record.Add(ctx, tx, l.Repository.ID, record.Entry{What: record.Pushed, Agent: l.Agent.Name, Refs: refs, Ends: []int64{began}})
-	})
-}
-
 // Tip returns the last commit of a branch, or forge.ErrNotFound.
 func (s *Service) Tip(ctx context.Context, l Lease, branch string) (commit string, err error) {
 	err = s.As(ctx, l.Agent, func(ctx context.Context, access string) error {
@@ -254,7 +240,7 @@ func (s *Service) Allow(ctx context.Context, by int64, r forge.Repository, agent
 		}
 		return record.Add(ctx, tx, r.ID, record.Entry{What: record.Allowed, Person: by, Agent: a.Name, Until: until})
 	})
-	return Access{a, r.ID, until}, err
+	return Access{Agent: a, Repository: r.ID, Until: until}, err
 }
 
 // Disallow ends an access and its leases. The person has to administrate the repository or own the agent.
@@ -273,8 +259,9 @@ func (s *Service) Disallow(ctx context.Context, person int64, r forge.Repository
 	})
 }
 
-const accesses = `SELECT a.id, a.name, a.owner_id, a.created_at, a.used_at, x.repository_id, x.expires_at
-	FROM agent_access x JOIN agents a ON a.id = x.agent_id WHERE x.expires_at > now() AND `
+const accesses = `SELECT a.id, a.name, a.owner_id, a.created_at, a.used_at, x.repository_id, x.expires_at, coalesce(u.changes, 0), coalesce(u.bytes, 0)
+	FROM agent_access x JOIN agents a ON a.id = x.agent_id LEFT JOIN agent_use u ON (u.agent_id, u.repository_id, u.day) = (x.agent_id, x.repository_id, ` + today + `)
+	WHERE x.expires_at > now() AND `
 
 func (s *Service) accesses(ctx context.Context, where string, values ...any) ([]Access, error) {
 	rows, err := s.db.Query(ctx, accesses+where+" ORDER BY a.name, x.repository_id", values...)
@@ -282,7 +269,7 @@ func (s *Service) accesses(ctx context.Context, where string, values ...any) ([]
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (x Access, err error) {
-		return x, row.Scan(append(x.Agent.fields(), &x.Repository, &x.Until)...)
+		return x, row.Scan(append(x.Agent.fields(), &x.Repository, &x.Until, &x.Today.Changes, &x.Today.Bytes)...)
 	})
 }
 
@@ -443,6 +430,9 @@ func (s *Service) Sweep(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, "DELETE FROM leases WHERE expires_at < now()")
 	if err == nil {
 		_, err = s.db.Exec(ctx, "DELETE FROM agent_access WHERE expires_at < now()")
+	}
+	if err == nil {
+		_, err = s.db.Exec(ctx, "DELETE FROM agent_use WHERE day < "+today)
 	}
 	return err
 }

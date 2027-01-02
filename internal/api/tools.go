@@ -236,8 +236,12 @@ func (a *api) use(w http.ResponseWriter, r *http.Request, m message, before bool
 		if at < 0 {
 			return nil, &mistake{http.StatusOK, -32602, "There is no such tool at this address.", nil}
 		}
-		made, err := tools[at].do(a, r, m.Params.Arguments)
-		if err != nil {
+		err := a.agents.Pace(r.Context(), bearer(r))
+		var made any
+		if err == nil {
+			made, err = tools[at].do(a, r, m.Params.Arguments)
+		}
+		if err != nil { // the model can read this, and only the program would see another status
 			_, code, text := a.problem(w, r, err)
 			return said(code+": "+text, true), nil
 		}

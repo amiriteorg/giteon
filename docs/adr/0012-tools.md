@@ -40,7 +40,7 @@ program for something, and three need prompts and resources. That test doesn't c
 - **Whoever can run commands as the agent has its key**, as Git needs it: the model itself, and each program that it starts, such as the tests of a repository.
   The key opens all repositories where the agent may work, until its owner makes a new one or somebody ends the access. Only a sandbox that keeps the key
   outside could change that.
-- Giteon doesn't limit how often an agent calls a tool. The protocol asks for that. Each call costs the forge one or a few requests, as in the API,
+- An agent can call tools and the API 600 times in a minute ([ADR 0014](0014-limits.md)). Each call costs the forge one or a few requests,
   and a list costs one for each repository with a task.
 - If the forge fails for one repository, an agent gets an error instead of its list, as the forge could be away for the others too. It can still
   read a task whose number it knows.

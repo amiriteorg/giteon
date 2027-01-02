@@ -117,6 +117,9 @@ Below that, the page says what has happened: who gave the issue to whom, what ea
 | This is the repository's default branch, or the repository is empty | A person pushes there. The agent takes another branch |
 | The repository has got another name in the meantime | Try again |
 | All agents of a person can have 20 transfers at the same time, and too many others wait already | Try again later. 200 more wait in line by themselves, for up to five minutes. From version 2.54, Git tries again if you set `http.maxRetries` |
+| This agent has done as much today as it may here | It goes on after midnight UTC, or a person pushes for it. See whether it runs in a circle: a day is 1000 changes and 10 GiB, see below |
+| `RPC failed; HTTP 403` in the middle of a push | Push again. If it has to do with the agent, Git then says why before it sends anything |
+| `too_many` | The message says what is too much. After too many calls in a minute or changes in a day, `Retry-After` has the seconds until the agent can go on. An agent with 1000 leases has to wait until some of them have ended |
 | `ended`, `changed` | The task is over, or its text is another one now. A person has to give it again |
 | `moved` | Push the commit first, and name the last one of the branch in full |
 | `other_base` | The work has to begin at the task's `base`. Rebase it onto that, or onto something newer |
@@ -125,6 +128,14 @@ Below that, the page says what has happened: who gave the issue to whom, what ea
 | `other_task` | This branch is for another task. Make one for each |
 | `decided` | Somebody has merged or closed the proposal. Wait for a person |
 | The forge doesn't allow this | See whether the repository is archived |
+
+## How much it may do
+
+In one repository, an agent can make 1000 changes a day and push 10 GiB. Each branch that it makes, moves or deletes is a change, and so is each
+commit that it proposes, and each new title or text for the same commit. In one minute, it can call the API or its tools 600 times. These numbers stop a program that runs wild. Ordinary work stays
+far below them. **Agents** shows how much each has done today. The agent itself gets that from `GET /api/v1/agent`, and everybody who may write to the repository from
+`GET /api/v1/repos/{id}/agents`. [ADR 0014](adr/0014-limits.md) says what is counted, and
+what isn't.
 
 ## End it
 

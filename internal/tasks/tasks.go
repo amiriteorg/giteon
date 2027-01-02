@@ -355,11 +355,17 @@ func (s *Service) Past(ctx context.Context, t Task) (list []record.Entry, more b
 	return record.Of(ctx, s.db, t.Repository, t.Issue, mostPast)
 }
 
-// change does something in the forge, with an entry before and another after it. If the forge doesn't answer, there is none after it.
-func (s *Service) change(ctx context.Context, repository int64, before, done, refused string, e record.Entry, do func() error) error {
+// change does something in the forge, with an entry before and another after it. If the forge doesn't answer, there is none after it. What
+// an agent does counts for its day, unless agent is 0.
+func (s *Service) change(ctx context.Context, repository, agent int64, before, done, refused string, e record.Entry, do func() error) error {
 	var began int64
 	e.What = before
 	if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) (err error) {
+		if agent > 0 {
+			if _, err := agents.Count(ctx, tx, agent, repository, 1); err != nil {
+				return err
+			}
+		}
 		began, err = record.Begin(ctx, tx, repository, e)
 		return err
 	}); err != nil {
@@ -676,6 +682,9 @@ func (s *Service) claim(ctx context.Context, t *turn, branch, commit, base strin
 		if err != nil || t.what.What == "" {
 			return err
 		}
+		if _, err := agents.Count(ctx, tx, t.agent, t.repository, 1); err != nil {
+			return err
+		}
 		if t.began, err = record.Begin(ctx, tx, t.repository, t.what); err != nil {
 			return err
 		}
@@ -764,7 +773,9 @@ func (s *Service) Propose(ctx context.Context, token string, id int64, o Offer) 
 			}
 		}
 		turn.repository = l.Repository.ID
+		counts := l.Agent.ID
 		if before == nil || before.Commit != o.Commit {
+			counts = 0 // claim counts the commit, and its title and text belong to that
 			turn.what = record.Entry{What: record.Proposing, Agent: l.Agent.Name, Issue: t.Issue, Branch: o.Branch, Commit: o.Commit}
 		}
 		// From now on, this is the agent's branch for the task.
@@ -807,7 +818,7 @@ func (s *Service) Propose(ctx context.Context, token string, id int64, o Offer) 
 		} else if now.Title == o.Title && now.Text == text { // changing it would begin the wait before a merge again
 			return nil
 		}
-		return s.change(ctx, l.Repository.ID, record.Describing, record.Described, record.Undescribed,
+		return s.change(ctx, l.Repository.ID, counts, record.Describing, record.Described, record.Undescribed,
 			record.Entry{Agent: l.Agent.Name, Issue: t.Issue, Pull: p.Pull, Branch: o.Branch, Commit: o.Commit}, func() error {
 				return s.forge.RewritePull(ctx, access, l.Repository, p.Pull, o.Title, text)
 			})
@@ -1088,7 +1099,7 @@ func (s *Service) Merge(ctx context.Context, access string, person int64, r forg
 			return ErrApprovals
 		}
 	}
-	err = s.change(ctx, r.ID, record.Merging, record.Merged, record.Unmerged, record.Entry{Person: person, Agent: t.Members[at].Agent.Name, Issue: issue, Pull: p.Pull,
+	err = s.change(ctx, r.ID, 0, record.Merging, record.Merged, record.Unmerged, record.Entry{Person: person, Agent: t.Members[at].Agent.Name, Issue: issue, Pull: p.Pull,
 		Branch: p.Branch, Into: l.Base.Ref, Commit: p.Commit}, func() error { return s.forge.MergePull(ctx, access, r, p.Pull, p.Commit) })
 	if errors.Is(err, forge.ErrUnavailable) {
 		err = fmt.Errorf("%w: %w", ErrNoAnswer, err)

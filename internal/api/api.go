@@ -192,6 +192,9 @@ func (a *api) problem(w http.ResponseWriter, r *http.Request, err error) (status
 			status, code, message = s, c, m
 		}
 	}
+	if after := agents.Again(err); after > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(after))
+	}
 	if status >= 500 {
 		a.log.ErrorContext(r.Context(), "request failed", "id", w.Header().Get(RequestID), "error", err)
 	}

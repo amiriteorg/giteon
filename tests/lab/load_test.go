@@ -456,7 +456,7 @@ func TestLoad(t *testing.T) {
 			})
 		}
 		measure(t,
-			way{name: "an agent asks who it is", workers: agent},
+			way{name: "an agent asks who it is", workers: agent, each: 50},    // some have two workers, and an agent may call 600 times in a minute
 			way{name: "a lease", workers: lease, each: 90 / (loadRounds + 1)}, // an agent has at most 100
 			way{name: "a repository", workers: asks(func(n int) string { return fmt.Sprintf("/api/v1/repos/%d", ids[n%repositories]) })},
 			way{name: "the repositories", workers: asks(func(int) string { return "/api/v1/repos" })})

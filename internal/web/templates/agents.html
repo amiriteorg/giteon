@@ -41,6 +41,9 @@ git config --global --add credential.{{.URL}}.helper '!f() { test "$1" = get || 
         <input type="hidden" name="repository" value="{{.ID}}">
         <p>{{if .Name}}<a href="{{.URL}}">{{.Name}}</a> (number {{.ID}}){{else}}A repository that Giteon can't show you (number {{.ID}}){{end}}</p>
         <p>until <time datetime="{{.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Until.Format "2 January 2006"}}</time></p>
+        {{- with .Used}}
+        <p class="used">{{.}}</p>
+        {{- end}}
         {{- if .Name}}
         <button class="plain">Stop it there<span class="hidden">: {{$agent.Name}} in {{.Name}}</span></button>
         {{- end}}
@@ -88,6 +91,9 @@ git config --global --add credential.{{.URL}}.helper '!f() { test "$1" = get || 
       <form class="place" method="post" action="/agents/{{.Agent.ID}}/disallow">
         <input type="hidden" name="repository" value="{{.Place.ID}}">
         <p>{{.Agent.Name}}{{with .Owner}} of {{.}}{{end}} in <a href="{{.Place.URL}}">{{.Place.Name}}</a> until <time datetime="{{.Place.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Place.Until.Format "2 January 2006"}}</time></p>
+        {{- with .Place.Used}}
+        <p class="used">{{.}}</p>
+        {{- end}}
         <button class="plain">Stop it there<span class="hidden">: {{.Agent.Name}} in {{.Place.Name}}</span></button>
       </form>
       {{- end}}
