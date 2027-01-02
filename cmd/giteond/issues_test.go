@@ -290,7 +290,7 @@ func TestIssuePage(t *testing.T) {
 			t.Errorf("the page lacks %q: %s", part, body)
 		}
 	}
-	if strings.Contains(body, "<script>alert") || strings.Contains(body, "Some of it wouldn't be on a page") || strings.Contains(body, w.forge.URL+"/owner/repo/attachments/"+file+"0") {
+	if strings.Contains(body, "<script>alert") || strings.Contains(body, "Some of it wouldn't be on a page") || !strings.HasSuffix(links(body)["isn't one"], "/"+file+"0") || strings.Contains(body, w.forge.URL+"/owner/repo/attachments/"+file+"0") {
 		t.Errorf("the page has something that it shouldn't: %s", body)
 	}
 	if got, want := talk(body), []string{"bob wrote, 24 December 2026, 18:00 UTC", "judy wrote, 24 December 2026, 19:00 UTC Me too."}; len(got) != 2 || !strings.HasPrefix(got[0], want[0]) || got[1] != want[1] {
@@ -625,7 +625,15 @@ func TestNewIssue(t *testing.T) {
 	if status, body := w.post(t, w.alice, list, url.Values{"title": {"Lost"}, "text": {"Text"}}); status != 422 || !strings.HasPrefix(problemOf(body), "The forge didn't say whether it did that. Look before you try again. <a") || links(body)["See the newest issues"] != list || draft(body) != "Text" {
 		t.Errorf("without an answer = %d %s", status, problemOf(body))
 	}
-	w.forge.set(func() { w.forge.archived = 1 })
+	w.change(func(c *content) { c.lost = false })
+	w.forge.set(func() {
+		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues" }
+	})
+	before := count()
+	if status, body := w.post(t, w.alice, list, url.Values{"title": {"Lost"}, "text": {"Text"}}); status != 422 || problemOf(body) != "The forge doesn't answer now, so Giteon hasn't sent this. If you have sent it before, look whether it is there already." || count() != before {
+		t.Errorf("while nobody knows whether it is there = %d %s", status, problemOf(body))
+	}
+	w.forge.set(func() { w.forge.refuse, w.forge.archived = nil, 1 })
 	if body := w.want(t, w.alice, list+"/new", 200); draft(body) != "no form" || !strings.Contains(body, "is archived") {
 		t.Errorf("the form in an archived repository: %s", body)
 	}

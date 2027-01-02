@@ -102,7 +102,7 @@ func (c *Client) Said(ctx context.Context, access string, r Repository, number, 
 		return false, err
 	}
 	last := list[len(list)-1]
-	if said, cut := whole(last.Text); cut || said != text || last.User.ID != person || last.Before != "" || !last.At.After(since) {
+	if said, _ := whole(last.Text); said != text || last.User.ID != person || last.Before != "" || !last.At.After(since) {
 		return false, nil
 	}
 	// A review isn't in this list, nor that somebody has closed it. Whoever writes the same after that answers it.
