@@ -917,10 +917,10 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 		l.Not = ErrLate
 		return l, nil
 	}
-	n, end := 0, 0
+	n, end, goesOn := 0, 0, cut // the last file does
 	for line := range strings.Lines(diff) {
 		if n++; n > mostLines {
-			diff, cut = diff[:end], true
+			diff, cut, goesOn = diff[:end], true, !strings.HasPrefix(line, "diff --git ")
 			break
 		}
 		end += len(line)
@@ -935,10 +935,10 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 			l.Additions, l.Deletions = l.Additions+f.Added, l.Deletions+f.Removed
 		}
 	}
-	if n := len(l.Files); cut && n > 1 {
+	if n := len(l.Files); goesOn && n > 1 {
 		l.Files = l.Files[:n-1] // part of it is missing, so nobody can say anything about it
 	} else {
-		l.Part = cut
+		l.Part = goesOn
 	}
 	switch {
 	case l.Head.ID != p.Commit:

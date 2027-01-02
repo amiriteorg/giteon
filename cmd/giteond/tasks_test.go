@@ -2156,6 +2156,10 @@ func TestNothingIsHidden(t *testing.T) {
 			t.Errorf("the page lacks %q: %s", part, plainText(body))
 		}
 	}
+	w.commits(odd, "m3", "m2", "")
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Fits onto main‹U+202E›not, which has changed since") {
+		t.Errorf("if the branch goes on: %s", text)
+	}
 	w.change(func(c *content) { c.pulls[0].conflicts = true })
 	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Doesn't fit onto main‹U+202E›not, or") {
 		t.Errorf("if it doesn't fit: %s", text)
@@ -2300,8 +2304,17 @@ func TestMoreThanLines(t *testing.T) {
 	w.change(func(now *content) {
 		now.diffs[name("a1")] = plain.String() + "diff --git a/long b/long\nnew file mode 100644\n--- /dev/null\n+++ b/long\n@@ -0,0 +1,9999 @@\n" + strings.Repeat("+x\n", 9999)
 	})
-	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "plain3") || strings.Contains(text, "+x") || !strings.Contains(text, "Only the beginning of A is here") {
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "plain3") || strings.Contains(text, "+x") || strings.Count(text, "the beginning") != 1 || !strings.Contains(text, "Only the beginning of A is here") {
 		t.Errorf("a long one: %.2000s", text)
+	}
+	// If the limit lies between two files, all of the first one is there. One line more, and a part of it is missing.
+	for lines, first := range map[int]string{2994: "long A +2994 −0", 2995: "long A the beginning"} {
+		w.change(func(now *content) {
+			now.diffs[name("a1")] = fmt.Sprintf("diff --git a/long b/long\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/long\n@@ -0,0 +1,%d @@\n", lines) + strings.Repeat("+x\n", lines) + plain.String()
+		})
+		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, first) || strings.Contains(text, "plain0") || !strings.Contains(text, "Only the beginning of A is here") {
+			t.Errorf("a file of %d lines and others: %.1000s", lines, text)
+		}
 	}
 	// Nor is there half a line at the end.
 	long := strings.Repeat("x", 99)
