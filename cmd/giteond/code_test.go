@@ -127,6 +127,18 @@ func (f *fakeForge) registerCode(in func(pattern string, write bool, next func(w
 		}
 		answer(w, 200, map[string]any{"content": base64.StdEncoding.EncodeToString([]byte(text)), "encoding": "base64", "size": len(text)})
 	})
+	in("GET media/{path...}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		text, found := c.blobs[c.at(r.FormValue("ref"), r.PathValue("path"))]
+		if !found {
+			answer(w, 404, map[string]any{"message": "secret detail"})
+			return
+		} else if kept, lfs := c.blobs["lfs "+text]; lfs {
+			text = kept
+		}
+		w.Header().Set("Content-Type", "text/html") // whatever it is
+		w.Header().Set("Content-Length", strconv.Itoa(len(text)))
+		_, _ = w.Write([]byte(text))
+	})
 	in("GET git/commits/{id}", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		name, diff := strings.CutSuffix(r.PathValue("id"), ".diff")
 		if !diff && (r.FormValue("stat") != "false" || r.FormValue("files") != "false" || r.FormValue("verification") != "false") {
@@ -213,9 +225,9 @@ func newCode(t *testing.T) (*server, *http.Client) {
 		[]string{"m1 - Begin", "m2 m1 Say more\n\nIn two lines,\nwith a <b>reason</b>.", "x1 m2 Try it", "m3 m2 Third"})
 	s.history(1, refs, commits...)
 	s.forge.set(func() { s.forge.content[1].refs["refs/tags/v1"] = oid("m1") })
-	first := map[string]string{"README.md": "# One\n", "src/a.go": "package a\n"}
+	first := map[string]string{"NOTES": "# One\n", "src/a.go": "package a\n"}
 	s.files(1, oid("m1"), first)
-	second := map[string]string{"README.md": "# One\n\nAnd more\n", "src/a.go": "package a\n", "src/deep/er/b.go": "package er\n", "zoo.txt": "z",
+	second := map[string]string{"NOTES": "# One\n\nAnd more\n", "src/a.go": "package a\n", "src/deep/er/b.go": "package er\n", "zoo.txt": "z",
 		"a folder/wíth/file #1?&<b>.txt": "odd\n", "a folder/%2e%2e": "dots\n", "100755:run.sh": "#!/bin/sh\n", "120000:latest": "src/a.go", "160000:other": oid("elsewhere")}
 	s.files(1, oid("m2"), second)
 	s.files(1, oid("m3"), second)
@@ -227,7 +239,7 @@ func newCode(t *testing.T) (*server, *http.Client) {
 func TestFiles(t *testing.T) {
 	s, a := newCode(t)
 	root := s.want(t, a, "/repositories/1/files", 200)
-	if got, want := strings.Split(strings.ReplaceAll(strings.Join(listed(root), "|"), "\u00a0", " "), "|"), []string{"a folder/", "src/", "README.md 16 bytes", "latest link", "other another repository, at " + oid("elsewhere")[:10], "run.sh program 10 bytes", "zoo.txt 1 byte"}; !slices.Equal(got, want) {
+	if got, want := strings.Split(strings.ReplaceAll(strings.Join(listed(root), "|"), "\u00a0", " "), "|"), []string{"a folder/", "src/", "NOTES 16 bytes", "latest link", "other another repository, at " + oid("elsewhere")[:10], "run.sh program 10 bytes", "zoo.txt 1 byte"}; !slices.Equal(got, want) {
 		t.Errorf("the first folder has %q, want %q", got, want)
 	}
 	for _, part := range []string{"Third carol,", ">3 commits</a>", `<option value="main" selected>main</option>`, `<option value="feature/x">feature/x</option>`, `<option value="refs/tags/v1">v1</option>`,
@@ -253,7 +265,7 @@ func TestFiles(t *testing.T) {
 		}
 	}
 	visit("/repositories/1/files?at=feature%2Fx", "")
-	want := map[string]string{"README.md": "# One\n\nAnd more\n", "src/a.go": "package a\n", "src/deep/er/b.go": "package er\n", "src/new.go": "package a // new\n", "zoo.txt": "z\n",
+	want := map[string]string{"NOTES": "# One\n\nAnd more\n", "src/a.go": "package a\n", "src/deep/er/b.go": "package er\n", "src/new.go": "package a // new\n", "zoo.txt": "z\n",
 		"a folder/wíth/file #1?&<b>.txt": "odd\n", "a folder/%2e%2e": "dots\n", "run.sh": "#!/bin/sh\n", "latest": "", "other": ""}
 	if fmt.Sprint(seen) != fmt.Sprint(want) {
 		t.Errorf("following all links shows %q, want %q", seen, want)
@@ -261,15 +273,15 @@ func TestFiles(t *testing.T) {
 
 	// A version stays when somebody goes on from there.
 	for at, lines := range map[string]string{"": "# One\n\nAnd more\n", "main": "# One\n\nAnd more\n", "old": "# One\n", "refs/heads/old": "# One\n", "refs/tags/v1": "# One\n", oid("m1"): "# One\n", "refs/heads/" + strings.Repeat("a", 40): "# One\n"} {
-		body := s.want(t, a, "/repositories/1/files/README.md?at="+url.QueryEscape(at), 200)
+		body := s.want(t, a, "/repositories/1/files/NOTES?at="+url.QueryEscape(at), 200)
 		if got := written(body); got != lines {
-			t.Errorf("README.md at %q is %q, want %q", at, got, lines)
+			t.Errorf("NOTES at %q is %q, want %q", at, got, lines)
 		}
 		to := links(body)
 		if back := to["Files"]; at != "" && at != "main" && !strings.Contains(back, "at="+url.QueryEscape(at)) || (at == "" || at == "main") && back != "/repositories/1/files" {
 			t.Errorf("from %q, it goes on to %q", at, back)
 		}
-		if same := to["Permalink"]; same != "/repositories/1/files/README.md?at="+map[bool]string{true: oid("m1"), false: oid("m3")}[lines == "# One\n"] {
+		if same := to["Permalink"]; same != "/repositories/1/files/NOTES?at="+map[bool]string{true: oid("m1"), false: oid("m3")}[lines == "# One\n"] {
 			t.Errorf("the permalink at %q is %q", at, same)
 		}
 	}
@@ -483,7 +495,7 @@ func TestFilesWithoutTheRest(t *testing.T) {
 	// Without the file itself, there is no page. But nobody waits as long as the forge would.
 	s.forge.set(func() { part = oid("file # One\n\nAnd more\n") })
 	start := time.Now()
-	if s.want(t, a, "/repositories/1/files/README.md", 503); time.Since(start) > 5*time.Second {
+	if s.want(t, a, "/repositories/1/files/NOTES", 503); time.Since(start) > 5*time.Second {
 		t.Errorf("that there is no page came after %v", time.Since(start))
 	}
 	s.forge.set(func() { part = "" })
@@ -574,7 +586,7 @@ func TestCommitPage(t *testing.T) {
 	s.forge.set(func() {
 		c := s.forge.content[1]
 		c.diffs = map[string]string{
-			oid("m1"): "diff --git a/README.md b/README.md\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/README.md\n@@ -0,0 +1 @@\n+# One\n",
+			oid("m1"): "diff --git a/NOTES b/NOTES\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/NOTES\n@@ -0,0 +1 @@\n+# One\n",
 			oid("m2"): "diff --git a/old b/new\nsimilarity index 50%\nrename from old\nrename to new\nindex 1111111..2222222 100644\n--- a/old\n+++ b/new\n@@ -1,2 +1,2 @@ func x\n same\n-gone\n+come\n" +
 				"diff --git a/away b/away\ndeleted file mode 100644\nindex 1111111..0000000\n--- a/away\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
 		}
@@ -603,7 +615,7 @@ func TestCommitPage(t *testing.T) {
 		t.Errorf("with the beginning of its name, the commit looks different: %s", short)
 	}
 	// The forge writes the message above the changes of a first commit.
-	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m1"), 200)); !strings.Contains(text, "1 file +1 −0 README.md +1 −0 This commit makes this file. Open the file Line 1 +# One") || strings.Contains(text, "made on") || strings.Contains(text, "doesn't understand") {
+	if text := plainText(s.want(t, a, "/repositories/1/commits/"+oid("m1"), 200)); !strings.Contains(text, "1 file +1 −0 NOTES +1 −0 This commit makes this file. Open the file Line 1 +# One") || strings.Contains(text, "made on") || strings.Contains(text, "doesn't understand") {
 		t.Errorf("the first commit: %s", text)
 	}
 	// This one is the merge of a pull request, and changes nothing.
@@ -690,7 +702,7 @@ func TestWhoSeesFiles(t *testing.T) {
 		s.forge.content[5] = &copied
 		s.forge.content[1].diffs = map[string]string{oid("m2"): "diff --git a/secret b/secret\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/secret\n@@ -0,0 +1 @@\n+secret\n"}
 	})
-	pages := []string{"files", "files/README.md", "files/src?at=old", "files/README.md?at=" + oid("m2"), "files/nothing", "commits", "commits?path=README.md", "commits/" + oid("m2"), "commits/" + oid("m2")[:10]}
+	pages := []string{"files", "files/NOTES", "files/src?at=old", "files/NOTES?at=" + oid("m2"), "files/nothing", "commits", "commits?path=NOTES", "commits/" + oid("m2"), "commits/" + oid("m2")[:10]}
 	nothing := s.want(t, b, "/repositories/999/files", 404)
 	both := func(name string) {
 		t.Helper()
@@ -703,13 +715,13 @@ func TestWhoSeesFiles(t *testing.T) {
 	}
 	both("before he may see it")
 	s.forge.set(func() { s.forge.members[1] = []int64{alice, bob} })
-	for page, part := range map[string]string{"files": "README.md", "files/README.md": "And more", "commits": "Say more", "commits/" + oid("m2"): "+secret"} {
+	for page, part := range map[string]string{"files": "NOTES", "files/NOTES": "And more", "commits": "Say more", "commits/" + oid("m2"): "+secret"} {
 		if text := plainText(s.want(t, b, "/repositories/1/"+page, 200)); !strings.Contains(text, part) {
 			t.Errorf("control: Bob may see it now, and %s has no %q: %s", page, part, text)
 		}
 	}
 	// He may not write, so nobody leads him to an editor that would refuse.
-	if _, found := links(s.want(t, b, "/repositories/1/files/README.md", 200))["Edit"]; found {
+	if _, found := links(s.want(t, b, "/repositories/1/files/NOTES", 200))["Edit"]; found {
 		t.Error("Bob may only read, and gets a link to change the file")
 	}
 	s.forge.set(func() { s.forge.members[1] = []int64{alice} })
@@ -726,7 +738,7 @@ func TestWhoSeesFiles(t *testing.T) {
 		}
 	})
 	for _, page := range pages {
-		if text := plainText(s.want(t, b, "/repositories/5/"+page, 200)); !strings.Contains(text, "You can't see the code") || strings.Contains(text, "README") || strings.Contains(text, "carol") {
+		if text := plainText(s.want(t, b, "/repositories/5/"+page, 200)); !strings.Contains(text, "You can't see the code") || strings.Contains(text, "NOTES") || strings.Contains(text, "carol") {
 			t.Errorf("Bob may see only the issues, and %s says %s", page, text)
 		}
 	}
@@ -742,13 +754,13 @@ func TestWhoSeesFiles(t *testing.T) {
 		t.Errorf("through his own repository, Bob sees a folder of another: %s", text)
 	}
 	for _, page := range []string{"files?at=" + oid("m2"), "commits?at=" + oid("m2"), "commits/" + oid("m2")} {
-		if text := plainText(s.want(t, b, "/repositories/6/"+page, 404)); strings.Contains(text, "carol") || strings.Contains(text, "README") {
+		if text := plainText(s.want(t, b, "/repositories/6/"+page, 404)); strings.Contains(text, "carol") || strings.Contains(text, "NOTES") {
 			t.Errorf("through his own repository, Bob sees %s of another: %s", page, text)
 		}
 	}
 	s.want(t, b, "/repositories/6/files", 200)
 
-	if res, body := s.request(t, s.browser(t), "GET", "/repositories/1/files/README.md"); res.StatusCode != 303 || strings.Contains(body, "One") {
+	if res, body := s.request(t, s.browser(t), "GET", "/repositories/1/files/NOTES"); res.StatusCode != 303 || strings.Contains(body, "One") {
 		t.Errorf("without signing in = %d %s", res.StatusCode, body)
 	}
 }
@@ -764,7 +776,7 @@ func TestEmptyAndArchived(t *testing.T) {
 		t.Errorf("the title of a commit's page in an empty repository: %.300s", body)
 	}
 	s.forge.set(func() { s.forge.archived = 1 })
-	if to := links(s.want(t, a, "/repositories/1/files/README.md", 200)); to["Edit"] != "" || to["Raw"] == "" {
+	if to := links(s.want(t, a, "/repositories/1/files/NOTES", 200)); to["Edit"] != "" || to["Raw"] == "" {
 		t.Errorf("a file that nobody can change leads to %q", to)
 	}
 }

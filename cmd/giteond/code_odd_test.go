@@ -207,7 +207,7 @@ func TestNamesThatAreNotClear(t *testing.T) {
 		for _, text := range []string{"good", "bad"} {
 			c.blobs[oid("file "+text)] = text
 		}
-		c.trees[oid("m3")] = []treeEntry{file("both", "good"), file("both", "bad"), file("one", "good"), file("src/a.go", "bad"), file("..", "bad"), file(".", "bad"), file("", "bad"), {"src", "040000", oid("inside"), 0}}
+		c.trees[oid("m3")] = []treeEntry{file("README.md", "good"), file("README.md", "bad"), file("both", "good"), file("both", "bad"), file("one", "good"), file("src/a.go", "bad"), file("..", "bad"), file(".", "bad"), file("", "bad"), {"src", "040000", oid("inside"), 0}}
 		c.trees[oid("inside")] = []treeEntry{file("a.go", "good")}
 	})
 	page := s.want(t, a, "/repositories/1/files", 200)
@@ -216,8 +216,11 @@ func TestNamesThatAreNotClear(t *testing.T) {
 	if got := links(list); len(got) != 2 || got["one"] == "" || got["src/"] == "" {
 		t.Errorf("these names lead somewhere: %q", got)
 	}
-	if n := strings.Count(plainText(list), "not clear what Git makes of this name"); n != 6 || len(listed(list)) != 8 {
+	if n := strings.Count(plainText(list), "not clear what Git makes of this name"); n != 8 || len(listed(list)) != 10 {
 		t.Errorf("%d names aren't clear: %q", n, listed(list))
+	}
+	if strings.Contains(page, `class="readme"`) {
+		t.Errorf("the page shows one of two files with the same name: %s", plainText(page))
 	}
 	if text := plainText(s.want(t, a, "/repositories/1/files/both", 404)); !strings.Contains(text, "is there twice") || strings.Contains(text, "good") || strings.Contains(text, "bad") {
 		t.Errorf("a name that is there twice: %s", text)
@@ -302,9 +305,9 @@ func TestVersionsToChoose(t *testing.T) {
 	}
 	// A short name is a branch first. Otherwise, it can be the beginning of a commit's.
 	for at, want := range map[string]string{oid("x1")[:10]: "# One\n", oid("m2")[:10]: "# One\n\nAnd more\n", oid("m1")[:7]: "# One\n"} {
-		body := s.want(t, a, "/repositories/1/files/README.md?at="+at, 200)
+		body := s.want(t, a, "/repositories/1/files/NOTES?at="+at, 200)
 		if got := written(body); got != want {
-			t.Errorf("at %s, README.md has %q", at, got)
+			t.Errorf("at %s, NOTES has %q", at, got)
 		}
 		if here := "at=" + oid("m2"); at == oid("m2")[:10] && !strings.Contains(links(body)["Files"], here) {
 			t.Errorf("from %s, it goes on to %q", at, links(body)["Files"])
@@ -331,9 +334,9 @@ func TestVersionsToChoose(t *testing.T) {
 		for _, main := range []string{"main", name} {
 			s.forge.set(func() { s.forge.main = map[int64]string{1: main} })
 			for at, want := range map[string]string{name: "# One\n", "refs/heads/" + name: "# One\n\nAnd more\n", "": "# One\n\nAnd more\n"} {
-				body := s.want(t, a, "/repositories/1/files/README.md?at="+url.QueryEscape(at), 200)
+				body := s.want(t, a, "/repositories/1/files/NOTES?at="+url.QueryEscape(at), 200)
 				if got := written(body); got != want {
-					t.Errorf("if %s is the default, README.md at %q is %q", main, at, got)
+					t.Errorf("if %s is the default, NOTES at %q is %q", main, at, got)
 				}
 			}
 		}
@@ -467,7 +470,7 @@ func TestLongMessage(t *testing.T) {
 	if text := say("Title\n\n" + strings.Repeat("x", 3<<20)); !strings.Contains(text, "Giteon can't read what this commit says") || !strings.Contains(text, "It doesn't change any file.") {
 		t.Errorf("a message of 3 MB: %.600s", text)
 	}
-	if text := plainText(s.want(t, a, "/repositories/1/files/README.md?at="+oid("m2"), 200)); !strings.Contains(text, "And more") {
+	if text := plainText(s.want(t, a, "/repositories/1/files/NOTES?at="+oid("m2"), 200)); !strings.Contains(text, "And more") {
 		t.Errorf("the files of this commit: %.600s", text)
 	}
 }

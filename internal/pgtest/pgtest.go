@@ -63,7 +63,7 @@ func run(m *testing.M) (int, error) {
 	}
 }
 
-// New returns a pool for a new, empty database.
+// New returns a pool for a new, empty database. It goes away with the test, because all of them together would fill the memory.
 func New(t *testing.T) *pgxpool.Pool {
 	t.Helper()
 	admin, err := connect("postgres")
@@ -79,7 +79,18 @@ func New(t *testing.T) *pgxpool.Pool {
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() {
+		pool.Close()
+		admin, err := connect("postgres")
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer admin.Close()
+		if _, err := admin.Exec(context.Background(), "DROP DATABASE "+name+" WITH (FORCE)"); err != nil {
+			t.Error(err)
+		}
+	})
 	return pool
 }
 

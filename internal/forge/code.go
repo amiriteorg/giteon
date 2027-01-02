@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -53,6 +54,22 @@ func (c *Client) File(ctx context.Context, access string, r Repository, one Entr
 		return nil, fmt.Errorf("%w: not all of a file", ErrUnavailable)
 	}
 	return file.Content, nil
+}
+
+// Itself returns a file as somebody else's program would get it, also if Git LFS keeps what is in it. The caller has to know that path is one
+// in this commit, without "." and "..".
+func (c *Client) Itself(ctx context.Context, access string, r Repository, commit, path string, most int64) ([]byte, error) {
+	parts := strings.Split(path, "/")
+	for i, part := range parts {
+		parts[i] = url.PathEscape(part)
+	}
+	var b bytes.Buffer
+	if _, err := c.do(ctx, access, http.MethodGet, "repos/"+r.FullName+"/media/"+strings.Join(parts, "/"), url.Values{"ref": {commit}}, nil, &b, size{most + 1, most + 1}); err != nil {
+		return nil, err
+	} else if int64(b.Len()) > most {
+		return nil, ErrTooLarge
+	}
+	return b.Bytes(), nil
 }
 
 // text returns an answer that isn't JSON.

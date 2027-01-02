@@ -30,6 +30,7 @@ const (
 	longestVersion = longestPath + len("refs/heads/")
 	deepest        = 50           // each folder above is a link too
 	pagesOfNames   = deepest + 20 // that Giteon looks through for a path. Most folders have one
+	longestImage   = 8 << 20
 	mostTags       = 50
 	longestLink    = 4096 // as on Linux
 	longestText    = 64 << 10
@@ -48,6 +49,7 @@ type codePage struct {
 	Here string // names the part of the repository, as in the address
 
 	At                string // what the address says about the version, and nothing for the default branch
+	AsText            bool   // Markdown as it is written
 	Branch, Tag       string // if it is one
 	Commit            forge.Commit
 	Path              string
@@ -73,6 +75,9 @@ type version struct {
 type codeFolder struct {
 	Rows []row
 	All  int
+
+	Name   string // of the file that says what is in the folder
+	Readme *codeFile
 }
 
 type row struct {
@@ -81,15 +86,21 @@ type row struct {
 }
 
 type codeFile struct {
-	Lines  []line
-	Size   string
-	Kind   string
-	Says   string // why there is no text, or what is special about it
-	Target string // of a link, in this repository
-	Link   string // the same as it is written there
-	Cut    bool
-	Unseen bool // it has characters that nobody would see
-	LFS    bool
+	Lines   []line
+	Size    string
+	Kind    string
+	Says    string // why there is no text, or what is special about it
+	Letters string // the part of that which also matters on a page
+	Target  string // of a link, in this repository
+	Link    string // the same as it is written there
+	Cut     bool
+	Unseen  bool // it has characters that nobody would see
+	LFS     bool
+
+	content string // the lines, as they are in the file
+	AsText  string // where Markdown is as somebody has written it
+	Prose   *prose // the same as a page, if it is Markdown
+	Picture string // where the picture is, if it is one
 }
 
 type line struct {
@@ -129,6 +140,7 @@ func (s *site) registerCode(mux *http.ServeMux) {
 	const page = "/repositories/{id}"
 	mux.HandleFunc("GET "+page+"/files", func(w http.ResponseWriter, r *http.Request) { s.code(w, r, "files", s.readPath) })
 	mux.HandleFunc("GET "+page+"/files/{path...}", func(w http.ResponseWriter, r *http.Request) { s.code(w, r, "files", s.readPath) })
+	mux.HandleFunc("GET "+page+"/pictures/{path...}", s.picture)
 	mux.HandleFunc("GET "+page+"/commits", func(w http.ResponseWriter, r *http.Request) {
 		number, _ := strconv.Atoi(r.FormValue("page")) // 0 for a word
 		if r.FormValue("page") == "" {
@@ -151,7 +163,7 @@ func (s *site) code(w http.ResponseWriter, r *http.Request, here string, do func
 		s.notFound(w)
 		return
 	}
-	p := &codePage{Here: here, At: r.FormValue("at"), Path: r.PathValue("path")}
+	p := &codePage{Here: here, At: r.FormValue("at"), Path: r.PathValue("path"), AsText: r.FormValue("as") == "text"}
 	if here == "commits" {
 		p.Path = r.FormValue("path")
 	}
@@ -395,7 +407,71 @@ func (p *codePage) fileAt(name, at string) string {
 }
 
 // AsIs leads to the same as it is now, whatever anybody pushes later.
-func (p *codePage) AsIs() string { return p.fileAt(p.Path, p.Commit.ID) }
+func (p *codePage) AsIs() string { return p.as(p.Commit.ID, p.AsText) }
+
+// AsPage leads from what is written back to the page that it makes.
+func (p *codePage) AsPage() string { return p.as(p.At, false) }
+
+func (p *codePage) as(at string, text bool) string {
+	return p.address("files/"+escaped(p.Path), at, url.Values{"as": {map[bool]string{true: "text"}[text]}})
+}
+
+var lineOfFile = regexp.MustCompile(`^(L[1-9][0-9]{0,5})(-L?[0-9]+)?$`)
+
+// leads is where a link goes that is written in a file of this folder. Nothing is for what isn't on the web or in this repository.
+func (p *codePage) leads(folder, to string) string {
+	u, err := url.Parse(to)
+	if err != nil {
+		return ""
+	}
+	if u.Scheme != "" || u.Host != "" {
+		if u.Scheme == "mailto" && u.Opaque != "" || (u.Scheme == "http" || u.Scheme == "https") && u.Host != "" {
+			return u.String()
+		}
+		return ""
+	}
+	below := ""
+	if line := lineOfFile.FindStringSubmatch(u.Fragment); line != nil {
+		below = "#" + line[1]
+	} else if id := anchor(u.Fragment); id != "" {
+		below = (&url.URL{Fragment: id}).String()
+	}
+	if u.Path == "" {
+		return below
+	}
+	name, found := within(folder, u.Path)
+	if !found {
+		return ""
+	}
+	return p.fileAt(name, p.At) + below
+}
+
+// shows is the address of a picture that is written in a file of this folder, if it is in this repository.
+func (p *codePage) shows(folder, to string) string {
+	u, err := url.Parse(to)
+	if err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" {
+		return ""
+	}
+	name, found := within(folder, u.Path)
+	if !found || !isPicture(name) {
+		return ""
+	}
+	return p.address("pictures/"+escaped(name), p.Commit.ID, nil)
+}
+
+// within finds a path that is written in a file of a folder. From a slash, it goes from the outermost one.
+func within(folder, to string) (name string, found bool) {
+	if !path.IsAbs(to) {
+		to = path.Join(folder, to)
+	}
+	if to = strings.TrimPrefix(path.Clean(to), "/"); to == "." || to == "" {
+		return "", true
+	}
+	return to, proper(to)
+}
+
+// Below leads to something in this folder.
+func (p *codePage) Below(name string) string { return p.fileAt(path.Join(p.Path, name), p.At) }
 
 // Files leads to the files of this version, and at the one of a commit.
 func (p *codePage) Files() string { return p.fileAt("", p.At) }
@@ -533,6 +609,16 @@ func (s *site) readFolder(ctx context.Context, access string, p *codePage, one f
 	for _, e := range list {
 		named[e.Name]++
 	}
+	if i := readme(list); i >= 0 && named[list[i].Name] == 1 {
+		f := &codeFile{Size: size(list[i].Size)}
+		if text, err := s.forge.File(ctx, access, p.Repository, list[i]); errors.Is(err, forge.ErrSignedOut) {
+			return err
+		} else if err == nil { // without it, the folder is worth something too, and the list still has it
+			f.read(text)
+			p.Folder.Name, p.Folder.Readme = list[i].Name, f
+			p.makePage(f, p.Path, list[i].Name)
+		}
+	}
 	room := longestRows
 	for _, e := range list {
 		r := row{Name: inLine(e.Name), Folder: isFolder(e), Size: size(e.Size)}
@@ -569,6 +655,39 @@ func (s *site) readFolder(ctx context.Context, access string, p *codePage, one f
 	return nil
 }
 
+// readme returns which file says what is in a folder.
+func readme(list []forge.Entry) int {
+	for _, name := range []string{"readme.md", "readme.markdown", "readme", "readme.txt"} {
+		if i := slices.IndexFunc(list, func(e forge.Entry) bool {
+			mode := compare.Mode(e.Mode)
+			return strings.EqualFold(e.Name, name) && !isFolder(e) && mode != compare.Link && mode != compare.Module && e.Size <= longestProse
+		}); i >= 0 {
+			return i
+		}
+	}
+	return -1
+}
+
+func isMarkdown(name string) bool {
+	return slices.Contains([]string{".md", ".markdown", ".mdown", ".mkd"}, strings.ToLower(path.Ext(name)))
+}
+
+// makePage makes one of a file in a folder, if it is Markdown. If that is too much work, there are only its lines.
+func (p *codePage) makePage(f *codeFile, folder, name string) {
+	if !isMarkdown(name) || f.Lines == nil || f.Cut || f.LFS || len(f.content) > longestProse {
+		return
+	}
+	f.AsText = p.address("files/"+escaped(path.Join(folder, name)), p.At, url.Values{"as": {"text"}})
+	if p.AsText {
+		return
+	}
+	if made, err := readProse(f.content, whereTo{func(to string) string { return p.leads(folder, to) }, func(to string) string { return p.shows(folder, to) }}); err == nil {
+		f.Prose = &made
+	} else {
+		f.AsText = ""
+	}
+}
+
 var lfs = regexp.MustCompile(`^version https://git-lfs\.github\.com/spec/v1\n(?:[a-z0-9.-]+ [^\n]*\n)*size ([0-9]{1,18})\n$`)
 
 func (s *site) readFile(ctx context.Context, access string, p *codePage, one forge.Entry) error {
@@ -579,6 +698,12 @@ func (s *site) readFile(ctx context.Context, access string, p *codePage, one for
 	case mode == compare.Module:
 		f.Size, f.Says = "", "This is another repository, at commit "+short(one.ID)+". Git only keeps that name here. The file .gitmodules says where it is."
 		return nil
+	case mode != compare.Link && isPicture(p.Path) && one.Size <= longestImage:
+		f.Picture = p.address("pictures/"+escaped(p.Path), p.Commit.ID, nil)
+		if one.Size > longestFile {
+			f.Says = "Giteon hasn't looked into it, because it is long. If you see no picture here, it is something else."
+			return nil
+		}
 	case one.Size > longestFile || mode == compare.Link && one.Size > longestLink:
 		f.Says = "It is too long to show it here."
 		return nil
@@ -591,16 +716,20 @@ func (s *site) readFile(ctx context.Context, access string, p *codePage, one for
 	}
 	if mode == compare.Link {
 		f.Size, f.Kind, f.Link = "", "link", inLine(string(text))
-		if to := string(text); !path.IsAbs(to) {
-			if to = path.Join(path.Dir(p.Path), to); to == "." {
-				f.Target = p.fileAt("", p.At)
-			} else if proper(to) {
-				f.Target = p.fileAt(to, p.At)
-			}
+		if to, found := within(path.Dir(p.Path), string(text)); found && !path.IsAbs(string(text)) {
+			f.Target = p.fileAt(to, p.At)
 		}
 		return nil
 	}
 	f.read(text)
+	if f.Picture != "" && !f.LFS {
+		if kindOfPicture(p.Path, text) == "" { // only its name says so
+			f.Picture = ""
+		} else if !isDrawing(p.Path) { // nobody reads its bytes
+			*f = codeFile{Size: f.Size, Picture: f.Picture}
+		}
+	}
+	p.makePage(f, path.Dir(p.Path), path.Base(p.Path))
 	return nil
 }
 
@@ -627,8 +756,10 @@ func (f *codeFile) read(content []byte) {
 			letters[i] = rune(b) // the first 256 characters are those of Latin-1
 		}
 		text = string(letters)
-		f.say("It isn't UTF-8. Giteon reads it as Latin-1, so some letters may be wrong.")
+		f.Letters = "It isn't UTF-8. Giteon reads it as Latin-1, so some letters may be wrong."
+		f.say(f.Letters)
 	}
+	f.content = text
 	lines, returns := strings.SplitAfter(strings.TrimSuffix(text, "\n"), "\n"), strings.Count(text, "\r\n")
 	dos := returns > 0 && returns == strings.Count(text, "\n") // then it isn't worth saying on every line
 	if dos {

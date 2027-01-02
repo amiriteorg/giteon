@@ -3,6 +3,7 @@
 package lab
 
 import (
+	"bytes"
 	"fmt"
 	"html"
 	"net/http"
@@ -70,13 +71,16 @@ func TestCode(t *testing.T) {
 		page, _, _ = strings.Cut(page, end)
 		return page
 	}
-	link := regexp.MustCompile(`href="([^"]*)"`)
+	link, written := regexp.MustCompile(`href="([^"]*)"`), regexp.MustCompile(`href="([^"]*)">What is written<`)
 
 	// Every link in a folder leads to what Git has there.
 	found, toForge := map[string]string{}, map[string]bool{}
 	var visit func(address, name string)
 	visit = func(address, name string) {
 		page := a.giteon(t, address, http.StatusOK)
+		if to := written.FindStringSubmatch(page); to != nil {
+			page = a.giteon(t, html.UnescapeString(to[1]), http.StatusOK)
+		}
 		for _, l := range link.FindAllStringSubmatch(page, -1) {
 			if to := html.UnescapeString(l[1]); strings.HasPrefix(to, env.url(env.gitHost)+"/"+repo) {
 				toForge[to] = true
@@ -213,13 +217,104 @@ func TestCodeWithLongNames(t *testing.T) {
 	env.api(t, alice, "POST", "/user/repos", map[string]any{"name": "longer", "private": true, "auto_init": true, "default_branch": "main", "object_format_name": "sha256"}, http.StatusCreated, &made)
 	a := env.giteonBrowser(t, alice)
 	code := fmt.Sprintf("/repositories/%d/", made.ID)
-	page := a.giteon(t, code+"files/README.md", http.StatusOK)
-	permalink := regexp.MustCompile(`href="([^"]*\?at=([0-9a-f]{64}))">Permalink`).FindStringSubmatch(page)
+	page := a.giteon(t, code+"files/README.md?as=text", http.StatusOK)
+	permalink := regexp.MustCompile(`href="([^"]*;at=([0-9a-f]{64}))">Permalink`).FindStringSubmatch(page)
 	if permalink == nil || !strings.Contains(page, `<pre class="code">`) {
 		t.Fatalf("a file: %s", page)
 	}
-	a.giteon(t, permalink[1], http.StatusOK)
+	a.giteon(t, html.UnescapeString(permalink[1]), http.StatusOK)
 	if page := a.giteon(t, code+"commits/"+permalink[2], http.StatusOK); !strings.Contains(page, "README.md") || !strings.Contains(page, "<ins>") {
 		t.Errorf("a commit: %s", page)
 	}
+}
+
+// GIT-022: a README stands below its folder, with pictures from the repository, for those who may see it.
+func TestReadme(t *testing.T) {
+	alice, bob := env.newUser(t, "alice"), env.newUser(t, "bob")
+	repo, dir := env.newRepo(t, alice, "harbour")
+	env.mustGit(t, alice, dir, "lfs", "install", "--local")
+	env.mustGit(t, alice, dir, "lfs", "track", "*.jpg")
+	picture := []byte("\x89PNG\r\n\x1a\n" + strings.Repeat("tide", 5000))
+	large := append([]byte("\xff\xd8\xff\xe0"), bytes.Repeat([]byte("moon"), 300000)...)
+	for name, text := range map[string]string{
+		"README.md":          "# The *harbour*\n\n![Neap](docs/neap%20tide.png) ![Spring](docs/spring.jpg) [Guide](docs/guide.md#how-to) <b onclick=\"x()\">bold</b>\n\n<!-- for agents -->\n\n|a|b|\n|-|-|\n|1|2|\n",
+		"docs/guide.md":      "## How to\n\n[Back](..) and [a line](/src/tide.go#L2)\n\n![A drawing](map.svg)\n",
+		"docs/map.svg":       "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>\n",
+		"docs/neap tide.png": string(picture), "docs/spring.jpg": string(large), "docs/no.png": "<html>", "src/tide.go": "package tide\n\nvar x = 1\n",
+	} {
+		at := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(at), 0o755); err != nil {
+			t.Fatal(err)
+		} else if err := os.WriteFile(at, []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	env.mustGit(t, alice, dir, "add", "--", ".")
+	env.mustGit(t, alice, dir, "commit", "-q", "-m", "Describe the harbour")
+	env.mustGit(t, alice, dir, "push", "-q", "origin", "main")
+	if note := env.mustGit(t, alice, dir, "show", "HEAD:docs/spring.jpg"); !strings.HasPrefix(note, "version https://git-lfs") {
+		t.Fatalf("control: Git LFS doesn't keep the large picture: %.200q", note)
+	}
+	id := strings.TrimSpace(env.mustGit(t, alice, dir, "rev-parse", "HEAD"))
+
+	var made struct{ ID int64 }
+	env.api(t, alice, "GET", "/repos/"+repo, nil, http.StatusOK, &made)
+	code := fmt.Sprintf("/repositories/%d/", made.ID)
+	a, b := env.giteonBrowser(t, alice), env.giteonBrowser(t, bob)
+	waitFor(t, "the forge to know the last push", func() bool {
+		return strings.Contains(a.giteon(t, code+"commits", http.StatusOK), "Describe the harbour")
+	})
+	page := a.giteon(t, code+"files", http.StatusOK)
+	for _, part := range []string{`<h2 id="in-the-harbour">The <em>harbour</em></h2>`, `<b>bold</b>`, "<td>2</td>", "such as a comment"} {
+		if !strings.Contains(page, part) {
+			t.Errorf("a README lacks %s", part)
+		}
+	}
+	if strings.Contains(page, "onclick") || strings.Contains(page, "for agents") {
+		t.Error("a README has something that isn't for this page")
+	}
+	guide := regexp.MustCompile(`href="([^"]*)">Guide<`).FindStringSubmatch(page)
+	if guide == nil {
+		t.Fatalf("no link to the guide: %s", page)
+	}
+	page += a.giteon(t, strings.TrimSuffix(html.UnescapeString(guide[1]), "#in-how-to"), http.StatusOK)
+	for _, l := range regexp.MustCompile(`href="([^"]*)">(Back|a line)<`).FindAllStringSubmatch(page, -1) {
+		address, line, _ := strings.Cut(html.UnescapeString(l[1]), "#")
+		if to := a.giteon(t, address, http.StatusOK); l[2] == "a line" && (line != "L2" || !strings.Contains(to, `id="L2"`)) || l[2] == "Back" && !strings.Contains(to, "README.md") {
+			t.Errorf("%s leads to %s", l[2], l[1])
+		}
+	}
+
+	// The browser gets the pictures from Giteon, also if Git LFS keeps them.
+	pictures := map[string]string{}
+	for _, one := range regexp.MustCompile(`<img src="([^"]*)" alt="([^"]*)"`).FindAllStringSubmatch(page, -1) {
+		pictures[one[2]] = html.UnescapeString(one[1])
+	}
+	for name, want := range map[string]string{"Neap": string(picture), "Spring": string(large), "A drawing": "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>\n"} {
+		if got := a.giteon(t, pictures[name], http.StatusOK); got != want {
+			t.Errorf("%s at %q is another picture, with %d bytes", name, pictures[name], len(got))
+		}
+	}
+	if len(pictures) != 3 {
+		t.Errorf("pictures: %q", pictures)
+	}
+	for _, name := range []string{"docs/no.png?at=" + id, "docs/neap%20tide.png?at=main", "docs/none.png?at=" + id, "src/tide.go?at=" + id, "docs/neap%20tide.png?at=" + strings.Repeat("1", 40)} {
+		a.giteon(t, code+"pictures/"+name, http.StatusNotFound)
+	}
+
+	refused := func() {
+		t.Helper()
+		for name, address := range pictures {
+			if got := b.giteon(t, address, http.StatusNotFound); got != "There is no such picture.\n" {
+				t.Errorf("Bob may not see %s, and gets %.100q", name, got)
+			}
+		}
+	}
+	refused()
+	env.api(t, alice, "PUT", "/repos/"+repo+"/collaborators/"+bob.name, map[string]any{"permission": "read"}, http.StatusNoContent, nil)
+	for _, address := range pictures {
+		b.giteon(t, address, http.StatusOK)
+	}
+	env.api(t, alice, "DELETE", "/repos/"+repo+"/collaborators/"+bob.name, nil, http.StatusNoContent, nil)
+	refused()
 }

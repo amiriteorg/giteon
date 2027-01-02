@@ -80,6 +80,8 @@ type work struct {
 // has the fewest of them, and then to whoever came first. Otherwise, some would wait for so long that they get no page, only
 // because others were luckier or have opened many.
 type looks struct {
+	most, mostOne int
+
 	mu      sync.Mutex
 	all     int
 	of      map[int64]int
@@ -91,7 +93,9 @@ type look struct {
 	begins chan struct{} // closed when it does
 }
 
-func newLooks() *looks { return &looks{of: map[int64]int{}} }
+func newLooks(most, mostOne int) *looks {
+	return &looks{most: most, mostOne: mostOne, of: map[int64]int{}}
+}
 
 // begin waits for a place, until ctx ends.
 func (l *looks) begin(ctx context.Context, person int64) (end func(), ok bool) {
@@ -128,7 +132,7 @@ func (l *looks) end(person int64) {
 
 // next lets all begin that can.
 func (l *looks) next() {
-	for l.all < pagesAtOnce && len(l.waiting) > 0 {
+	for l.all < l.most && len(l.waiting) > 0 {
 		first := 0
 		for i, one := range l.waiting {
 			if l.of[one.person] < l.of[l.waiting[first].person] {
@@ -136,7 +140,7 @@ func (l *looks) next() {
 			}
 		}
 		one := l.waiting[first]
-		if l.of[one.person] >= pagesOne {
+		if l.of[one.person] >= l.mostOne {
 			return
 		}
 		l.waiting = slices.Delete(l.waiting, first, first+1)
@@ -180,25 +184,31 @@ func (u *unread) add(person int64, size int) (read func(), full string) {
 	}, ""
 }
 
-// look shows a page about a repository, for which somebody may have to wait in line. After signing in, people get to what
-// they wanted.
-func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do func(ctx context.Context, access string, user forge.User, c *content) error) {
-	c := content{Forge: s.publicURL, status: http.StatusOK}
-	var made []byte
-	var person int64
-	err := s.auth.Do(r, func(ctx context.Context, access string) error {
+// wait does something about a repository, for which somebody may have to wait in this line.
+func (s *site) wait(r *http.Request, line *looks, longest time.Duration, do func(ctx context.Context, access string, user forge.User) error) error {
+	return s.auth.Do(r, func(ctx context.Context, access string) error {
 		user, err := s.forge.User(ctx, access)
 		if err != nil {
 			return err
 		}
-		c.Person, person = user.Login, user.ID
-		wait, cancel := context.WithTimeout(ctx, LongestLook) // people open several pages at once
+		wait, cancel := context.WithTimeout(ctx, longest) // people open several pages at once
 		defer cancel()
-		end, ok := s.looks.begin(wait, user.ID)
+		end, ok := line.begin(wait, user.ID)
 		if !ok {
 			return errBusy
 		}
 		defer end()
+		return do(ctx, access, user)
+	})
+}
+
+// look shows a page about a repository. After signing in, people get to what they wanted.
+func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do func(ctx context.Context, access string, user forge.User, c *content) error) {
+	c := content{Forge: s.publicURL, status: http.StatusOK}
+	var made []byte
+	var person int64
+	err := s.wait(r, s.looks, LongestLook, func(ctx context.Context, access string, user forge.User) (err error) {
+		c.Person, person = user.Login, user.ID
 		if err = do(ctx, access, user, &c); err != nil || c.to != "" {
 			return err
 		}

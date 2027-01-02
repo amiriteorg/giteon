@@ -210,7 +210,7 @@ func TestForgeHasTheSameColours(t *testing.T) {
 }
 
 func TestPagesOfAllTogether(t *testing.T) {
-	l, now := newLooks(), t.Context()
+	l, now := newLooks(pagesAtOnce, pagesOne), t.Context()
 	soon, cancel := context.WithTimeout(now, 50*time.Millisecond)
 	defer cancel()
 	var ends []func()

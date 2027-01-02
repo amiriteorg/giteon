@@ -201,6 +201,64 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .commits .files-at { text-align: end; }
 .pages { display: flex; gap: .5rem; justify-content: end; padding: 1.2rem var(--side) 2rem; }
 
+/* What somebody has written in Markdown. It can't bring styles of its own. */
+.readme { border-block-start: 1px solid var(--line); }
+.files + .readme { border-block-start: 0; }
+.readme h2 { font: 400 .9rem/1.5 var(--mono); letter-spacing: 0; }
+.readme .about-file { border-block-start: 0; }
+.prose { max-inline-size: calc(50rem + 2 * var(--side)); padding: 2.2rem var(--side) 4rem; font-size: 1.0625rem; line-height: 1.65; font-synthesis: style; }
+.prose > :first-child { margin-block-start: 0; }
+.prose :is(p, ul, ol, dl, blockquote, pre, table, figure, details) { margin-block-start: 1.1rem; }
+.prose p:empty { display: none; }
+.prose :is(h2, h3, h4, h5, h6) { margin-block: 2.2rem -.2rem; font: 700 1.0625rem/1.35 Inter, system-ui, sans-serif; letter-spacing: -.012em; }
+.prose h2 { font: 400 clamp(2.1rem, 3.4vw, 2.7rem)/1.08 var(--display); letter-spacing: -.015em; }
+.prose h3 { font-size: 1.35rem; }
+.prose h6 { color: var(--quiet); }
+.prose ul { padding-inline-start: 1.5rem; list-style: disc; }
+.prose ol { padding-inline-start: 2rem; list-style: decimal; }
+.prose :is(.large, ol:has(> .large)) { padding-inline-start: 0; list-style-position: inside; }
+.prose li:not(:is(ul, ol) > li) { display: block; } /* otherwise, it would count in a list around it */
+.prose li::marker { color: var(--track); }
+.prose li > :is(ul, ol), .prose li + li { margin-block-start: .3rem; }
+.prose .box { display: inline-block; inline-size: 1.2rem; color: var(--quiet); }
+.prose .of-list { margin-inline-start: -1.5rem; }
+.prose :is(.large, ol:has(> .large)) > li > .of-list, .prose :is(.large, ol:has(> .large)) > li > p > .of-list { margin-inline-start: 0; }
+.prose li:has(> .of-list, > p > .of-list) { list-style: none; }
+.prose a { text-decoration-color: var(--track); }
+.prose a:hover { text-decoration-color: var(--accent); }
+.prose :is(code, kbd, samp) { padding: .1em .32em; background: var(--raised); font: .875em var(--mono); }
+.prose kbd { border: 1px solid var(--edge); }
+.prose pre { padding: .9rem 1.1rem; border: 1px solid var(--line); background: var(--raised); font-size: .8125rem; line-height: 1.6; tab-size: 4; }
+.prose pre code { padding: 0; background: none; font-size: inherit; }
+.prose blockquote { padding-inline-start: 1.1rem; border-inline-start: 3px solid var(--line); color: var(--quiet); }
+.prose .important { border-color: var(--field); color: inherit; }
+.prose .says { margin: 0; font-weight: 700; }
+.prose .says + p { margin-block-start: .2rem; }
+.prose blockquote > :first-child { margin-block-start: 0; }
+.prose hr { margin-block: 2.2rem; border: 0; border-block-start: 1px solid var(--line); }
+.prose table { display: block; max-inline-size: 100%; overflow-x: auto; border-collapse: collapse; font-size: .95rem; line-height: 1.5; overflow-wrap: normal; }
+.prose :is(th, td) { padding: .5rem 1.4rem .5rem 0; border-block-end: 1px solid var(--line); text-align: start; vertical-align: baseline; }
+.prose th { font-weight: 700; }
+.prose img { min-inline-size: 1em; max-inline-size: 100%; min-block-size: 1em; block-size: auto; vertical-align: middle; }
+.prose .picture { padding: .1em .45em; border: 1px solid var(--line); color: var(--quiet); font-size: .875em; }
+.prose a:hover .picture { border-color: var(--accent); color: var(--ink); }
+.prose .center { text-align: center; }
+.prose .right { text-align: end; }
+.prose :is(ins, del) { display: inline; margin: 0; padding: 0; background: none; text-decoration: line-through; }
+.prose ins { text-decoration: underline; }
+.prose details { color: inherit; }
+.prose dt { font-weight: 700; }
+.prose dd { margin-inline-start: 1.5rem; }
+.prose mark { background: light-dark(#fff1b8, #4a3c00); color: inherit; }
+.prose :is(sup, sub) { font-size: .75em; line-height: 1.2; }
+.prose small { font-size: .875em; }
+.prose :is(sup, sub, small, code, kbd, samp, .picture) :is(sup, sub, small, code, kbd, samp, .picture) { font-size: 1em; }
+.prose .footnotes { color: var(--quiet); font-size: .95rem; }
+.prose :target { scroll-margin-block-start: 1.5rem; }
+.note + .prose, .problem + .prose { padding-block-start: .6rem; }
+.only { padding: 2rem var(--side) 3rem; }
+.only img { display: block; max-inline-size: 100%; block-size: auto; border: 1px solid var(--line); background: repeating-conic-gradient(light-dark(#eeeef1, #1c1c21) 0 25%, light-dark(#ffffff, #101014) 0 50%) 0 0 / 1rem 1rem; }
+
 /* A task: what agents propose, side by side, and what somebody has asked for */
 .up a { color: var(--quiet); text-decoration-color: transparent; }
 .up a:hover { text-decoration-color: var(--accent); }
@@ -377,13 +435,13 @@ details p { flex: 1 1 18rem; }
 .review img { display: block; inline-size: 100%; block-size: auto; border: 1px solid var(--line); }
 
 .who-can h2 { padding-inline: var(--side); }
-table { inline-size: 100%; margin-block-start: 2rem; border-collapse: collapse; border-block: 1px solid var(--line); }
-th, td { padding: .85rem 1.5rem .85rem 0; text-align: start; font-weight: 400; vertical-align: baseline; }
-th:first-child, td:first-child { inline-size: 42%; padding-inline-start: var(--side); }
-th:last-child, td:last-child { padding-inline-end: var(--side); }
-thead th { color: var(--quiet); }
-tr + tr, tbody tr:first-child { border-block-start: 1px solid var(--line); }
-tbody th { font-weight: 700; }
+.who-can table { inline-size: 100%; margin-block-start: 2rem; border-collapse: collapse; border-block: 1px solid var(--line); }
+.who-can th, .who-can td { padding: .85rem 1.5rem .85rem 0; text-align: start; font-weight: 400; vertical-align: baseline; }
+.who-can th:first-child, .who-can td:first-child { inline-size: 42%; padding-inline-start: var(--side); }
+.who-can th:last-child, .who-can td:last-child { padding-inline-end: var(--side); }
+.who-can thead th { color: var(--quiet); }
+.who-can tr + tr, .who-can tbody tr:first-child { border-block-start: 1px solid var(--line); }
+.who-can tbody th { font-weight: 700; }
 .no { color: var(--quiet); }
 
 .today { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); margin-block-start: clamp(4.5rem, 10vw, 8.5rem); border-block-start: 1px solid var(--line); }
@@ -465,12 +523,12 @@ tbody th { font-weight: 700; }
   .agent .let label, .agent select[name="repository"] { inline-size: 100%; }
   .answers { margin-inline: 0; border-inline: 0; padding-inline: var(--side); }
   .answers pre { font-size: .8125rem; }
-  thead { display: none; }
-  tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: .2rem 1rem; padding: .9rem var(--side); }
-  tbody th, tbody td, tbody th:first-child { inline-size: auto; padding: 0; }
-  tbody th { grid-column: 1 / -1; }
-  tbody td::before { content: "You: "; color: var(--quiet); }
-  tbody td:last-child::before { content: "Agent: "; }
+  .who-can thead { display: none; }
+  .who-can tbody tr { display: grid; grid-template-columns: 1fr 1fr; gap: .2rem 1rem; padding: .9rem var(--side); }
+  .who-can tbody th, .who-can tbody td, .who-can tbody th:first-child { inline-size: auto; padding: 0; }
+  .who-can tbody th { grid-column: 1 / -1; }
+  .who-can tbody td::before { content: "You: "; color: var(--quiet); }
+  .who-can tbody td:last-child::before { content: "Agent: "; }
 }
 @media (max-width: 30rem) {
   .opening .start { flex-direction: column; }

@@ -1,6 +1,7 @@
 package forge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -202,4 +204,38 @@ func TestCommitsWithoutTheirMessages(t *testing.T) {
 		t.Errorf("%d lists of one commit keep %d bytes", len(kept), after-before)
 	}
 	runtime.KeepAlive(kept)
+}
+
+// A picture is in the memory until somebody has all of it. The forge says how long it is, unless something between them changes that.
+func TestItself(t *testing.T) {
+	const most = 1 << 20
+	forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.EscapedPath() != "/api/v1/repos/a/b/media/c/%3Fd" {
+			t.Errorf("Giteon asks for %s", r.URL)
+		}
+		sent, _ := strconv.Atoi(r.FormValue("ref"))
+		if r.Header.Get("Authorization") == "Bearer says" {
+			w.Header().Set("Content-Length", fmt.Sprint(sent))
+			if sent > 2*most { // then nobody has to wait for it
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+				return
+			}
+		}
+		_, _ = w.Write(make([]byte, sent))
+	}))
+	defer forge.Close()
+	base, _ := url.Parse(forge.URL)
+	c := New(base, base, "", "", "")
+	for _, access := range []string{"says", "doesn't say"} {
+		for _, sent := range []int{0, 1, most - 1, most, most + 1, 3 * most} {
+			content, err := c.Itself(t.Context(), access, Repository{FullName: "a/b"}, fmt.Sprint(sent), "c/?d", most)
+			if sent > most && !errors.Is(err, ErrTooLarge) || sent <= most && (err != nil || len(content) != sent) {
+				t.Errorf("%s, %d bytes = %d, %v", access, sent, len(content), err)
+			}
+			if access == "says" && cap(content) > sent+sent/8+2*bytes.MinRead {
+				t.Errorf("%d bytes need %d", sent, cap(content))
+			}
+		}
+	}
 }
