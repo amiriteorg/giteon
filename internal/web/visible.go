@@ -80,3 +80,8 @@ func joins(r rune) bool {
 	return unicode.In(r, unicode.Arabic, unicode.Syriac, unicode.Devanagari, unicode.Bengali, unicode.Gurmukhi, unicode.Gujarati, unicode.Oriya,
 		unicode.Tamil, unicode.Telugu, unicode.Kannada, unicode.Malayalam, unicode.Sinhala, unicode.Khmer, unicode.Myanmar)
 }
+
+// elsewhere names somebody on another server. Whoever runs that server can call people anything, also with quotation marks.
+func elsewhere(name string) string {
+	return "“" + strings.NewReplacer("“", `"`, "”", `"`).Replace(inLine(name)) + "” on another server"
+}

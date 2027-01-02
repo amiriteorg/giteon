@@ -263,7 +263,9 @@ func (p *proposal) Why() string {
 	case tasks.ErrLong:
 		return "It is too long to show all of it beside others. Look at it on its own page."
 	case tasks.ErrReworded:
-		return "Somebody has changed its text, and the forge can act on that. Read it on its own page, and merge it there."
+		return "Its text isn't as Giteon writes it, so somebody may have changed it, and the forge can act on that. Read it on its own page, and merge it there."
+	case tasks.ErrSaid:
+		return "People say something about it, and the forge can act on that. Read it on its own page, and merge it there."
 	case tasks.ErrUnseen:
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:
@@ -502,7 +504,7 @@ func refusal(err error) string {
 		{tasks.ErrAgents, "Choose one to five agents that may work here. Those that have proposed something stay, and count too."},
 		{tasks.ErrNoPulls, "This repository can't have pull requests at the moment, so agents couldn't propose anything."},
 		{tasks.ErrDecided, "Somebody has already merged or closed this proposal."},
-		{tasks.ErrStale, "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."},
+		{tasks.ErrStale, "Something has changed since you loaded the page: the proposal, the branch that it is for, or what people say about it. Look at it again, then merge it."},
 		{tasks.ErrApprovals, "Too few people have approved exactly this commit. They can do that in the pull request."},
 		{tasks.ErrNoAnswer, "The forge didn't say whether it has merged this. Look at the pull request before you try again."},
 		{forge.ErrConflict, "The proposal doesn't fit onto the branch, or one of them has just changed."},

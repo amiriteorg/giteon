@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -30,7 +31,7 @@ type Commit struct {
 			Date time.Time `json:"date"`
 		} `json:"committer"`
 	} `json:"commit"`
-	More bool `json:"-"` // in a list: its message says more than the first line
+	More bool `json:"-"` // in a list: its message says more than Subject
 }
 
 // One page needs several of these lists, so they get less than others. It is enough for 6 KB about each of 40 commits. If
@@ -100,10 +101,14 @@ func (c *Client) Commits(ctx context.Context, access string, r Repository, from,
 	return list, total, nil
 }
 
+// merge is all of a message that the forge writes when somebody merges a pull request. What is in it besides the title says nothing else.
+var merge = regexp.MustCompile(`^Merge pull request '(.+)' \(#[0-9]+\) from [^\s#]+ into [^\s#]+$`)
+
 // shorten keeps of each text what lists show. Giteon may remember this for long, so there must not be the whole message behind it.
 func (c *Commit) shorten() {
-	_, rest, _ := strings.Cut(strings.TrimSpace(c.Content.Message), "\n")
-	c.More = strings.TrimSpace(rest) != ""
+	text, called := strings.TrimSpace(c.Content.Message), c.Subject()
+	byForge := merge.FindStringSubmatch(text)
+	c.More = text != called && (byForge == nil || byForge[1] != called)
 	c.Content.Message, c.Content.Author.Name = strings.Clone(c.Subject()), strings.Clone(cut(c.Content.Author.Name))
 }
 
@@ -179,6 +184,7 @@ type Pull struct {
 	Merged    bool      `json:"merged"`
 	MergedBy  *User     `json:"merged_by"`
 	UpdatedAt time.Time `json:"updated_at"`
+	Comments  int       `json:"comments"`   // and reviews
 	NotAll    bool      `json:"-"`          // the text, or the title, goes on
 	ClosedAt  time.Time `json:"closed_at"`  // also if it is merged
 	Fits      bool      `json:"mergeable"`  // the forge has tried it, and nothing in the files is against merging it

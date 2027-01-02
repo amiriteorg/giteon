@@ -213,15 +213,14 @@ func TestMergingAPullRequest(t *testing.T) {
 	w := newPull(t)
 	var reset content
 	w.change(func(c *content) { reset = *c })
-	const changed = "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."
+	const changed = "Something has changed since you loaded the page: the proposal, the branch that it is for, or what people say about it. Look at it again, then merge it."
 	for name_, tc := range map[string]struct {
 		change  func(c *content)
 		problem string
 	}{
-		"nothing (control)": {func(*content) {}, ""},
-		"a comment (control)": {func(c *content) {
-			c.pulls[0].comments = []map[string]any{{"id": 1, "body": "Now", "created_at": longAgo, "updated_at": longAgo}}
-		}, ""},
+		"nothing (control)":                 {func(*content) {}, ""},
+		"a comment":                         {func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Closes #7", 0, nil)} }, changed},
+		"a comment without words (control)": {func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "", 0, nil)} }, ""},
 		"another push": {func(c *content) {
 			c.commits[name("t2")] = commit{parents: []string{name("t1")}, at: time.Now()}
 			c.refs["refs/heads/topic"], c.diffs[name("t2")] = name("t2"), fmt.Sprintf(change, "few")
@@ -275,8 +274,87 @@ func TestMergingAPullRequest(t *testing.T) {
 	}
 }
 
+// The forge acts on what people say, too. So a form is only for what its page shows of that.
+func TestMergingWhatPeopleSay(t *testing.T) {
+	w := newPull(t)
+	yes := map[string]any{"state": "APPROVED", "commit_id": name("t1"), "official": true, "comments_count": 1}
+	var reset content
+	w.change(func(c *content) {
+		c.pulls[0].comments, c.pulls[0].reviews = []map[string]any{says(1, "bob", "Good", 0, nil)}, []map[string]any{says(1, "dave", "Yes", 0, yes)}
+		reset = *c
+	})
+	comment := func(c *content, id int, text string) {
+		c.pulls[0].comments = []map[string]any{says(id, "bob", text, 0, nil)}
+	}
+	review := func(c *content, text string, lines int) {
+		one := says(1, "dave", text, 0, yes)
+		one["comments_count"] = lines
+		c.pulls[0].reviews = []map[string]any{one}
+	}
+	for name_, tc := range map[string]struct {
+		change func(c *content)
+		form   bool // afterwards
+		same   bool // as before
+	}{
+		"nothing (control)":          {func(*content) {}, true, true},
+		"another comment":            {func(c *content) { comment(c, 1, "Good. Closes #7") }, true, false},
+		"no comment any more":        {func(c *content) { c.pulls[0].comments = nil }, true, false},
+		"the same from a new one":    {func(c *content) { comment(c, 2, "Good") }, true, false},
+		"another review":             {func(c *content) { review(c, "Yes. Closes #7", 1) }, true, false},
+		"another note on a line":     {func(c *content) { review(c, "Yes", 2) }, true, false},
+		"only the notes (control)":   {func(c *content) { review(c, "", 1) }, true, false},
+		"a comment that is too long": {func(c *content) { comment(c, 1, strings.Repeat("sea ", 9<<10)+"Closes #7") }, false, false},
+		"a review that is too long":  {func(c *content) { review(c, strings.Repeat("sea ", 9<<10)+"Closes #7", 1) }, false, false},
+		"another approval (control)": {func(c *content) {
+			c.pulls[0].reviews = append(slices.Clone(c.pulls[0].reviews), says(2, "erin", "", time.Hour, map[string]any{"state": "APPROVED", "commit_id": name("t1")}))
+		}, true, true},
+	} {
+		t.Run(name_, func(t *testing.T) {
+			w.change(func(c *content) {
+				*c = reset
+				c.pulls, c.refs, c.commits = slices.Clone(c.pulls), maps.Clone(c.refs), maps.Clone(c.commits)
+			})
+			const note = "The forge can also act on a comment on a single line that isn't here."
+			if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, note) {
+				t.Errorf("the form doesn't say that there is a note on a line: %s", text)
+			}
+			seen := w.seenThere(t, page5)
+			w.change(tc.change)
+			now, text := w.seenThere(t, page5), plainText(w.want(t, w.alice, page5, 200))
+			if (now != "") != tc.form || (now == seen) != tc.same {
+				t.Errorf("the form = %q, before %q", now, seen)
+			}
+			if why := "Giteon can't show all that people say about it, and the forge can act on that too. Read it and merge it there."; strings.Contains(text, why) == tc.form {
+				t.Errorf("the page says %s", text)
+			}
+			if many := strings.Contains(text, "The forge can also act on 2 comments on single lines that aren't here."); many != (name_ == "another note on a line") || !many && tc.form && !strings.Contains(text, note) {
+				t.Errorf("the page says about the notes: %s", text)
+			}
+			if status, answer := w.mergeIt(t, w.alice, seen); (status == 303) != tc.same || w.pull(0).merged != tc.same {
+				t.Errorf("merging = %d %s", status, problemOf(answer))
+			}
+		})
+	}
+}
+
 func approves(commit string, dismissed bool) []map[string]any {
 	return []map[string]any{{"id": 1, "user": map[string]any{"id": 2, "login": "bob"}, "state": "APPROVED", "commit_id": commit, "official": true, "dismissed": dismissed, "submitted_at": longAgo}}
+}
+
+// What Giteon can't read doesn't count as unchanged, nor as another text.
+func TestMergingWithoutWhatPeopleSay(t *testing.T) {
+	w := newPull(t)
+	seen := w.seenThere(t, page5)
+	for _, call := range []string{"/pulls/5/reviews", "/issues/5/comments"} {
+		w.forge.set(func() { w.forge.refuse = func(asked string) bool { return strings.HasSuffix(asked, call) } })
+		if status, answer := w.mergeIt(t, w.alice, seen); status != 503 || w.pull(0).merged {
+			t.Errorf("without %s = %d %s", call, status, plainText(answer))
+		}
+	}
+	w.forge.set(func() { w.forge.refuse = nil })
+	if status, _ := w.mergeIt(t, w.alice, seen); status != 303 {
+		t.Errorf("control: %d", status)
+	}
 }
 
 // Nobody knows then whether it is merged. Whoever runs Giteon can read why.
@@ -353,7 +431,12 @@ func TestPullRequestOfAnAgent(t *testing.T) {
 		t.Errorf("the page doesn't say whose it is: %s", body)
 	}
 	seen := w.seenThere(t, its)
-	before := w.commits("agents/fixer/count", "a2", "a1", "more")
+	// What people say about it is only here, and so is the form then.
+	w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Good", 0, nil)} })
+	if seen = w.seenThere(t, its); seen == "" || w.seen(t, "fixer") != "" {
+		t.Errorf("with a comment: %q there and %q beside others", seen, w.seen(t, "fixer"))
+	}
+	before := w.commits("agents/fixer/count", "a2", "a1", strings.Repeat("\x01", 100<<10)) // that it is too long to show isn't what matters
 	if text := plainText(w.want(t, w.alice, its, 200)); !strings.Contains(text, "fixer has pushed something newer, and hasn't proposed it yet.") || w.seenThere(t, its) != "" {
 		t.Errorf("with a newer push to %s: %s", before, text)
 	}
@@ -397,6 +480,7 @@ func TestPullRequestsWithoutAForm(t *testing.T) {
 		"characters without a shape": {func(c *content) { c.diffs[name("t1")] = fmt.Sprintf(change, strings.Repeat("\x01", 100<<10)) }, "It has too many characters that nobody would see, so its lines aren't here.", false},
 		"one line that is too long":  {func(c *content) { c.diffs[name("t1")] = fmt.Sprintf(change, strings.Repeat("a", 600<<10)) }, "Only the beginning is here.", false},
 		"a long text":                {func(c *content) { c.pulls[0].text = strings.Repeat("a ", 20<<10) + "Closes #7" }, "It is too long to show all of it here.", false},
+		"a long title":               {func(c *content) { c.pulls[0].title = strings.Repeat("a ", 20<<10) + "Closes #7" }, "It is too long to show all of it here.", false},
 		"a picture": {func(c *content) {
 			c.diffs[name("t1")] += "diff --git a/map.png b/map.png\nindex bdc955b..8835708 100644\nBinary files a/map.png and b/map.png differ\n"
 		}, "Git doesn't show all that changes in its files.", false},
@@ -493,7 +577,7 @@ func TestWhatPeopleSay(t *testing.T) {
 		c.pulls[0].comments = []map[string]any{
 			says(1, "bob", "# Why\n\n**Good** [below](#why) <script>alert(1)</script>", time.Hour, nil),
 			says(4, "carol", "Done\u200b", 4*time.Hour, map[string]any{"updated_at": longAgo.Add(5 * time.Hour)}),
-			says(11, "alice", "Moved.", 12*time.Hour, map[string]any{"original_author": "tru\u202edy"}),
+			says(11, "alice", "Moved.", 12*time.Hour, map[string]any{"original_author": "tru\u202edy” says “so"}),
 			says(12, "bob", "\x7f\x7fAll of it.\x7f", 13*time.Hour, nil),
 		}
 		c.pulls[0].reviews = []map[string]any{
@@ -516,7 +600,7 @@ func TestWhatPeopleSay(t *testing.T) {
 		"frank approves it, which doesn't count any more, 25 December 2026, 00:00 UTC",
 		"judy wrote, 25 December 2026, 04:00 UTC 1 comment on single lines , in the forge",
 		"mallory approves it, which the forge doesn't count, 25 December 2026, 05:00 UTC",
-		"“tru‹U+202E›dy” wrote on another server, 25 December 2026, 06:00 UTC Moved.",
+		"“tru‹U+202E›dy\" says \"so” on another server wrote, 25 December 2026, 06:00 UTC Moved.",
 		"bob wrote, 25 December 2026, 07:00 UTC There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›. ‹U+007F›‹U+007F›All of it.‹U+007F›",
 	}
 	if got := talk(body); !slices.Equal(got, want) {
@@ -600,6 +684,13 @@ func TestPeopleSayTooMuch(t *testing.T) {
 	if got := talk(body); len(got) != 100 || !strings.HasSuffix(got[0], "Number 4.") || !strings.HasSuffix(got[99], "Number 103.") || !strings.Contains(body, "3 earlier comments are only in the forge.") {
 		t.Errorf("of 103 comments: %d, %v", len(got), got)
 	}
+	if w.seenThere(t, page5) != "" {
+		t.Error("somebody can merge what not everybody can read")
+	}
+	if set(many[3:], ""); w.seenThere(t, page5) == "" {
+		t.Error("control: there is no form with 100 comments")
+	}
+	set(many, "")
 	if !strings.Contains(body, "Nobody has written anything about it.") {
 		t.Error("the page doesn't say that there is no text")
 	}
@@ -638,7 +729,7 @@ func TestPeopleSayTooMuch(t *testing.T) {
 		for _, path := range []string{page5, page5 + "?as=text"} {
 			body = w.want(t, w.alice, path, 200)
 			if got := talk(body); len(got) != n+2 || !strings.Contains(got[n+1], "last") || strings.HasSuffix(got[n], no) || !strings.HasSuffix(got[1], no) || !strings.Contains(got[0], "first") || len(body) < 3<<20 || len(body) > 5<<20 ||
-				!strings.Contains(body, `<a href="https://forge.example/said/2">See it in the forge</a>`) || hidden(body, page5+"/merge", "seen") == "" {
+				!strings.Contains(body, `<a href="https://forge.example/said/2">See it in the forge</a>`) || hidden(body, page5+"/merge", "seen") != "" {
 				t.Errorf("%s with many %q: %d bytes, %.1000s", path, sign, len(body), plainText(body))
 			}
 		}
@@ -651,8 +742,8 @@ func TestPeopleSayTooMuch(t *testing.T) {
 	}
 	set(all, "My **text**")
 	body = w.want(t, w.alice, page5, 200)
-	if len(talk(body)) != 0 || !strings.Contains(body, "Giteon couldn't read all of it.") || !strings.Contains(body, "<strong>text</strong>") || w.seenThere(t, page5) == "" {
-		t.Errorf("with too many long comments: %s", plainText(body)[:2000])
+	if len(talk(body)) != 0 || !strings.Contains(body, "Giteon couldn't read all of it.") || !strings.Contains(body, "<strong>text</strong>") || w.seenThere(t, page5) != "" || !strings.Contains(plainText(body), "Giteon can't show all that people say about it") {
+		t.Errorf("with too many long comments: %.2000s", plainText(body))
 	}
 }
 
@@ -671,11 +762,11 @@ func TestPullRequestWithoutSomeAnswers(t *testing.T) {
 		form, at   bool // it knows the last commit
 	}{
 		"nothing":           {"couldn't read", "That was about an earlier commit A review", true, true},
-		"issues/5/comments": {"A comment", "Giteon couldn't read all of it.", true, true},
-		"pulls/5/reviews":   {"A review", "Giteon couldn't read all of it.", true, true},
-		"pulls/5":           {"many", "Giteon couldn't read what it changes.", false, false},
-		"pulls/5.diff":      {"many", "Giteon couldn't read what it changes.", false, true},
-		"commits":           {"many", "Giteon couldn't read what it changes.", false, true},
+		"issues/5/comments": {"A comment", "Giteon couldn't read all of it.", false, true},
+		"pulls/5/reviews":   {"A review", "Giteon couldn't read all of it.", false, true},
+		"pulls/5":           {"many", "Open Giteon couldn't read what it changes.", false, false},
+		"pulls/5.diff":      {"many", "Open Giteon couldn't read what it changes.", false, true},
+		"commits":           {"many", "Open Giteon couldn't read what it changes.", false, true},
 	} {
 		w.forge.set(func() { w.forge.refuse = func(asked string) bool { return asked == api+call } })
 		body := w.want(t, w.alice, page5, 200)
@@ -689,6 +780,13 @@ func TestPullRequestWithoutSomeAnswers(t *testing.T) {
 			t.Errorf("without %s: %s", call, text)
 		}
 	}
+	var text string
+	w.change(func(c *content) { text, c.pulls[0].text = c.pulls[0].text, strings.Repeat("sea ", 9<<10) })
+	w.forge.set(func() { w.forge.refuse = func(asked string) bool { return asked == api+"pulls/5" } })
+	if body := w.want(t, w.alice, page5, 200); !strings.Contains(body, "This is only the beginning.") {
+		t.Errorf("without its lines, the page doesn't say that its text goes on: %.2000s", plainText(body))
+	}
+	w.change(func(c *content) { c.pulls[0].text = text })
 	w.forge.set(func() { w.forge.refuse = func(asked string) bool { return asked == api+"issues/5" } })
 	w.want(t, w.alice, page5, 503)
 	w.forge.set(func() { // the forge doesn't know Bob any more

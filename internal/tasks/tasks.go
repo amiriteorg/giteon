@@ -92,8 +92,10 @@ var (
 	ErrUnseen = errors.New("the change has more than lines")
 	// ErrTangled means that merging it can do something else than what its lines say.
 	ErrTangled = errors.New("the history of the change is not simple")
-	// ErrReworded means that somebody has changed the text of an agent's proposal.
+	// ErrReworded means that the text of an agent's proposal isn't as Giteon writes it. Most likely, somebody has changed it.
 	ErrReworded = errors.New("the text of the proposal isn't the one that Giteon has written")
+	// ErrSaid means that people say something about it that the page doesn't show.
+	ErrSaid = errors.New("people say something that isn't here")
 	// ErrUnclear means that an agent may have proposed it, and that the forge hasn't said so.
 	ErrUnclear = errors.New("nobody knows whether an agent proposes this")
 )
@@ -184,6 +186,13 @@ func (s *Service) hash(i forge.Issue) []byte {
 	mac := hmac.New(sha256.New, s.key)
 	_ = json.NewEncoder(mac).Encode([]string{i.Title, i.Text})
 	return mac.Sum(nil)
+}
+
+// named is a value that only Giteon can make, and only from just this.
+func (s *Service) named(what any) string {
+	mac := hmac.New(sha256.New, s.key)
+	_ = json.NewEncoder(mac).Encode(what)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Seen names the text of an issue, so that a person can give away only what they have read.
@@ -899,7 +908,8 @@ func closing(issue int64) string { return "Closes #" + strconv.FormatInt(issue, 
 // parts finds in the text of a proposal what Giteon doesn't keep: where the work began, and what the agent says.
 var parts = regexp.MustCompile("(?s)^[^\n]* It began at ([0-9a-f]+)\\.\n(?:.*?\n```+text\n(.*)\n```+\n)?")
 
-// wrote says whether the text of a proposal is still the one that Giteon has written. The forge acts on any other, and it can say anything.
+// wrote says whether the text of a proposal is one that Giteon writes, so that the forge does nothing with it but close the issue. Giteon doesn't
+// keep what the agent has said and where it began, so somebody can have changed these two.
 func (s *Service) wrote(text string, repository, issue int64, m Member) bool {
 	found := parts.FindStringSubmatch(text)
 	return found != nil && text == s.text(agents.Lease{Agent: m.Agent}, Task{Repository: repository, Base: found[1]}, forge.Issue{Number: issue}, Offer{Branch: m.Proposal.Branch, Summary: found[2]})
@@ -929,13 +939,69 @@ type Look struct {
 }
 
 // Look reads what a person has to know who decides about the proposal of an agent for an issue, and sees it beside others. They don't see its
-// text there, so it has to be the one that Giteon has written.
+// text there, so it has to be one that Giteon writes, and nobody can have said anything about it.
 func (s *Service) Look(ctx context.Context, access string, r forge.Repository, issue int64, m Member) (Look, error) {
 	l, err := s.look(ctx, access, r, m.Proposal.Pull, m.Proposal, besideOthers)
-	if l.Seen != "" && !s.wrote(l.Text, r.ID, issue, m) {
+	if l.Seen == "" {
+		return l, err
+	} else if !s.wrote(l.Text, r.ID, issue, m) {
 		l.Not, l.Seen = ErrReworded, ""
+	} else if l.Comments > 0 {
+		said, err := s.Said(ctx, access, r, m.Proposal.Pull)
+		if err != nil && !errors.Is(err, forge.ErrTooLarge) {
+			return l, err
+		} else if words, all := said.words(); len(words) > 0 || !all || err != nil { // otherwise, somebody has only approved it
+			l.Not, l.Seen = ErrSaid, ""
+		}
 	}
-	return l, err
+	return l, nil
+}
+
+// Said is what people say about a pull request. When somebody merges it, the forge acts on that too.
+type Said struct {
+	Comments []forge.Comment
+	Reviews  []forge.Review
+	More     bool // there are more reviews
+}
+
+// Said reads it. What the forge has said is there, even if it doesn't say all.
+func (s *Service) Said(ctx context.Context, access string, r forge.Repository, pull int64) (d Said, err error) {
+	var (
+		errs [2]error
+		wait sync.WaitGroup
+	)
+	wait.Go(func() { d.Comments, errs[0] = s.forge.Comments(ctx, access, r, pull) })
+	wait.Go(func() { d.Reviews, d.More, errs[1] = s.forge.Reviews(ctx, access, r, pull) })
+	wait.Wait()
+	return d, errors.Join(errs[:]...)
+}
+
+// words are those that the forge can act on. Of comments on single lines, it is only how many there are. All says whether nothing is missing.
+func (d Said) words() (list []any, all bool) {
+	all = !d.More
+	for _, c := range d.Comments {
+		if all = all && !c.Cut; c.Text != "" {
+			list = append(list, []any{c.ID, c.Text})
+		}
+	}
+	for _, r := range d.Reviews {
+		if all = all && !r.Cut; r.Text != "" || r.Lines > 0 {
+			list = append(list, []any{r.ID, r.Text, r.Lines})
+		}
+	}
+	return list, all
+}
+
+// With is what a person sees who also reads what people say, if the page shows it.
+func (s *Service) With(l Look, d Said, shown bool) Look {
+	if l.Seen == "" {
+		return l
+	} else if words, all := d.words(); shown && all {
+		l.Seen = s.named([]any{l.Seen, words})
+	} else {
+		l.Not, l.Seen = ErrSaid, ""
+	}
+	return l
 }
 
 // LookAt reads the same about any pull request, for a page of its own. By is the agent's proposal, if it is one. What the forge has said
@@ -1011,10 +1077,8 @@ func (s *Service) look(ctx context.Context, access string, r forge.Repository, p
 	case l.All > len(l.Commits) || l.NotAll:
 		l.Not = ErrLong
 	default:
-		mac := hmac.New(sha256.New, s.key)
 		// The title gets into the message of the merge, and the forge acts on the text then.
-		_ = json.NewEncoder(mac).Encode([]string{l.Head.ID, l.Base.Ref, l.Base.ID, r.MergeStyle, l.Title, l.Text, diff})
-		l.Seen = hex.EncodeToString(mac.Sum(nil))
+		l.Seen = s.named([]string{l.Head.ID, l.Base.Ref, l.Base.ID, r.MergeStyle, l.Title, l.Text, diff})
 	}
 	return l, nil
 }
@@ -1161,6 +1225,11 @@ func (s *Service) MergePull(ctx context.Context, access string, person int64, r 
 	if err != nil {
 		return err
 	}
+	said, err := s.Said(ctx, access, r, pull)
+	if err != nil {
+		return err
+	}
+	l = s.With(l, said, true) // otherwise, there was no form
 	e := record.Entry{Person: person, Pull: pull, Into: l.Base.Ref, Commit: l.Head.ID}
 	if by.Proposal != nil {
 		e.Agent, e.Issue, e.Branch = by.Agent.Name, issue, by.Proposal.Branch

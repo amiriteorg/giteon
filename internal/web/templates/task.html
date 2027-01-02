@@ -52,7 +52,15 @@
           <form method="post" action="{{$here}}/merge">
             <input type="hidden" name="agent" value="{{.Agent.ID}}">
             <input type="hidden" name="seen" value="{{.Seen}}">
-            <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. The forge closes the issue then.{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+            <div>
+              <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. The forge closes the issue then.{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+              {{- with .Commits}}
+              <p>It also acts on what {{if eq (len .) 1}}the commit says{{else}}its {{len .}} commits say{{end}}:</p>
+              {{- range .}}
+              <p><a href="/repositories/{{$page.ID}}/commits/{{.ID}}">{{subject .}}{{if .More}} …<span class="hidden">, and its message says more</span>{{end}}</a></p>
+              {{- end}}
+              {{- end}}
+            </div>
             <button class="button">Merge {{.Key}} into {{line .Base.Ref}}</button>
           </form>
         </details>

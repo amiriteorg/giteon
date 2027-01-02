@@ -139,6 +139,8 @@ func (s *site) readPull(ctx context.Context, access string, p *pullPage, number 
 		p.Issue.Text, p.Issue.Cut = p.Look.Text, p.Look.NotAll
 	}
 	p.listen(comments, reviews)
+	shown := !p.Silent && p.Earlier == 0 && !slices.ContainsFunc(p.Said, func(one said) bool { return one.Text.Long })
+	p.Look = s.tasks.With(p.Look, tasks.Said{Comments: comments, Reviews: reviews}, shown)
 	return nil
 }
 
@@ -195,7 +197,7 @@ func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
 	for _, c := range comments {
 		its := one{said{By: c.User.Login, Does: "wrote", At: c.At, Later: c.UpdatedAt.Sub(c.At) > time.Second, Address: c.HTMLURL}, c.Text, c.Cut}
 		if c.Before != "" {
-			its.By, its.Does = "“"+inLine(c.Before)+"”", "wrote on another server"
+			its.By = elsewhere(c.Before)
 		}
 		all = append(all, its)
 	}
@@ -297,6 +299,14 @@ func (p *pullPage) Way() string {
 	return "The forge adds a commit that says so."
 }
 
+// OnLines is how many comments there are on single lines. They are only in the forge.
+func (p *pullPage) OnLines() (n int) {
+	for _, one := range p.Said {
+		n += one.Lines
+	}
+	return n
+}
+
 // Why says what keeps everybody from merging it here.
 func (p *pullPage) Why() string {
 	into := inLine(p.Look.Base.Ref)
@@ -313,6 +323,8 @@ func (p *pullPage) Why() string {
 		return p.By + " has pushed something newer, and hasn't proposed it yet."
 	case tasks.ErrLong:
 		return "It is too long to show all of it here. Look at it and merge it in the forge."
+	case tasks.ErrSaid:
+		return "Giteon can't show all that people say about it, and the forge can act on that too. Read it and merge it there."
 	case tasks.ErrUnseen:
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:

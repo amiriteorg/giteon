@@ -265,6 +265,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .up + h1 { margin-block-start: .5rem; }
 .work .merge { grid-column: 1 / -1; margin-block-start: .5rem; color: var(--quiet); }
 .merge form { padding: 1rem 1.2rem; border: 1px solid var(--line); background: var(--page); }
+.merge form > div { flex: 1 1 18rem; }
 .merge .button { white-space: normal; }
 .to-do { border-block-start: 1px solid var(--line); }
 .to-do .legend, .beside .legend, .past .legend { padding-block-start: 1.6rem; }

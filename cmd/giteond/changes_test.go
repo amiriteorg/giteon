@@ -142,7 +142,8 @@ func (p pull) answer() map[string]any {
 	return map[string]any{"closed_at": closed, "merged_by": by, "created_at": p.opened, "number": p.number, "state": p.state, "merged": p.merged, "updated_at": p.updated, "body": p.text, "labels": tooMuch(p.long),
 		"title": p.title, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number), "user": map[string]any{"id": cmp.Or(p.by, 9), "login": "carol"},
 		"head": map[string]any{"ref": p.from, "sha": p.head, "repo_id": p.source}, "base": map[string]any{"ref": cmp.Or(p.into, "main"), "sha": p.base},
-		"draft": p.draft, "changed_files": p.files, "additions": p.added, "deletions": p.removed, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase)}
+		"draft": p.draft, "changed_files": p.files, "additions": p.added, "deletions": p.removed, "mergeable": !p.conflicts && !p.draft, "merge_base": cmp.Or(p.lateBase, p.mergeBase),
+		"comments": len(p.comments) + len(p.reviews)}
 }
 
 func (f *fakeForge) registerContent(mux *http.ServeMux) {

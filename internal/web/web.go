@@ -29,10 +29,11 @@ var (
 	templates embed.FS
 
 	page = template.Must(template.New("page.html").Funcs(template.FuncMap{
-		"line":    inLine,
-		"short":   short,
-		"title":   title,
-		"subject": func(c forge.Commit) string { return title(cmp.Or(c.Subject(), noMessage)) },
+		"line":      inLine,
+		"elsewhere": elsewhere,
+		"short":     short,
+		"title":     title,
+		"subject":   func(c forge.Commit) string { return title(cmp.Or(c.Subject(), noMessage)) },
 		"file": func(name string) (string, error) {
 			if address := addresses[name]; address != "" {
 				return address, nil

@@ -668,12 +668,18 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 		c.made.WriteString(html.EscapeString(says) + "</span>")
 	} else {
 		c.begin("img", "src", shown, "alt", says, "title", title, "width", width, "height", height, "loading", "lazy")
+		if aNumber.MatchString(says) {
+			c.made.WriteString(` <span class="picture">` + html.EscapeString(says) + "</span>")
+		}
 	}
 	if to != "" {
 		c.made.WriteString("</a>")
 	}
 	return lost
 }
+
+// aNumber finds what may name an issue or a pull request. The forge can close it, even if only the words of a picture say so.
+var aNumber = regexp.MustCompile(`[#!/][0-9]`)
 
 // onlyName says whether the address of a picture has nothing but the name of a file in it.
 func onlyName(from string) bool {

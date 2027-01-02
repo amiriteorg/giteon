@@ -137,6 +137,16 @@ func TestPullRequestPage(t *testing.T) {
 	approve(second)
 	settle()
 	now := seen(b)
+
+	// The forge acts on what people say too. So what somebody says after that isn't merged either, until Bob has seen it.
+	var issue struct{ Number int64 }
+	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": "When does it sail?"}, http.StatusCreated, &issue)
+	env.api(t, alice, "POST", fmt.Sprintf("/repos/%s/issues/%d/comments", repo, pr.Number), map[string]any{"body": fmt.Sprintf("Closes #%d", issue.Number)}, http.StatusCreated, nil)
+	settle()
+	if status, problem := merge(b, now); status != http.StatusUnprocessableEntity || !strings.Contains(problem, "has changed since you loaded the page") || !isOpen() {
+		t.Errorf("merging after another comment = %d %s", status, problem)
+	}
+	now = seen(b)
 	if status, problem := merge(c, now); status != http.StatusUnprocessableEntity || problem != "Only people who may write to this repository can do that." || !isOpen() {
 		t.Errorf("merging as who may only read = %d %s", status, problem)
 	}
@@ -151,6 +161,11 @@ func TestPullRequestPage(t *testing.T) {
 	}
 	env.mustGit(t, alice, dir, "fetch", "-q", "origin", "main")
 	env.mustGit(t, alice, dir, "merge-base", "--is-ancestor", second, "FETCH_HEAD")
+	waitFor(t, "the end of the issue that the comment names", func() bool {
+		var now struct{ State string }
+		env.api(t, alice, "GET", fmt.Sprintf("/repos/%s/issues/%d", repo, issue.Number), nil, http.StatusOK, &now)
+		return now.State == "closed"
+	})
 
 	// The page stays, also without the branch.
 	env.mustGit(t, bob, dir, "push", "-q", "origin", "--delete", "timetable")

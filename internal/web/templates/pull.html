@@ -6,7 +6,7 @@
       <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
       <h1 class="long">{{.Title}}</h1>
       {{- if .Issue.Number}}
-      <p>{{.Number}}{{with .Issue}}{{if .Before}} by “{{line .Before}}” on another server{{else if .User.Login}} by {{.User.Login}}{{end}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
+      <p>{{.Number}}{{with .Issue}}{{if .Before}} by {{elsewhere .Before}}{{else if .User.Login}} by {{.User.Login}}{{end}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
       {{- end}}
     </div>
     {{template "places" .}}
@@ -142,6 +142,9 @@
     <form method="post" action="{{.Itself}}/merge">
       <input type="hidden" name="seen" value="{{.Look.Seen}}">
       <p>You put everything up to commit <code>{{short .Look.Head.ID}}</code> into <code>{{$into}}</code>, in your name. {{.Way}}</p>
+      {{- with .OnLines}}
+      <p>The forge can also act on {{if eq . 1}}a comment on a single line that isn't{{else}}{{.}} comments on single lines that aren't{{end}} here. <a href="{{$page.Issue.HTMLURL}}/files">Read {{if eq . 1}}it{{else}}them{{end}} in the forge</a></p>
+      {{- end}}
       <button class="button">Merge into {{$into}}</button>
     </form>
     {{- else}}

@@ -438,9 +438,33 @@ func plainText(body string) string {
 	return html.UnescapeString(strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(body, " ")), " "))
 }
 
+// The forge acts on the messages of commits as soon as they are in the default branch.
+func TestWhatTheCommitsSay(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer", "scout")
+	w.commits("agents/fixer/count", "a1", "m2", "many")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a2", "a1", "many"), "Count them", ""), 201)
+	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
+	w.change(func(c *content) {
+		one, two := c.commits[name("a1")], c.commits[name("a2")]
+		one.message, two.message = "Count\n\nCloses #8", "Closes <b>#9</b>\u200b"
+		c.commits[name("a1")], c.commits[name("a2")] = one, two
+	})
+	body := w.want(t, w.alice, page7, 200)
+	text := plainText(body)
+	for _, part := range []string{"It also acts on what its 2 commits say: Closes <b>#9</b>‹U+200B› Count … , and its message says more", "It also acts on what the commit says: b1"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the page lacks %q: %s", part, text)
+		}
+	}
+	if !strings.Contains(body, `<a href="/repositories/1/commits/`+name("a1")+`">Count …`) {
+		t.Errorf("nothing leads to the whole message: %s", body)
+	}
+}
+
 // What a person merges is what they have seen. Each case changes one thing after they have loaded the page.
 func TestMergeOnlyWhatWasSeen(t *testing.T) {
-	const stale = "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."
+	const stale = "Something has changed since you loaded the page: the proposal, the branch that it is for, or what people say about it. Look at it again, then merge it."
 	approval := func(change func(one map[string]any)) func(*taskWork) {
 		return func(w *taskWork) {
 			w.change(func(c *content) {
@@ -471,8 +495,11 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 		"another branch at the same commit": {func(w *taskWork) {
 			w.change(func(c *content) { c.refs["refs/heads/release"], c.pulls[0].into = name("m2"), "release" })
 		}, stale},
-		"the forge falls behind":     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].lateHead = name("m2") }) }, stale},
-		"a moment ago":               {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
+		"the forge falls behind": {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].lateHead = name("m2") }) }, stale},
+		"a moment ago":           {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
+		"a comment": {func(w *taskWork) {
+			w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Closes #8", 0, nil)} })
+		}, stale},
 		"another title":              {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].title = "Alice approves of everything" }) }, stale},
 		"closed":                     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].state = "closed" }) }, "Somebody has already merged or closed this proposal."},
 		"no approval":                {func(w *taskWork) { w.change(func(c *content) { c.needs = 1 }) }, few},
@@ -692,7 +719,12 @@ func TestSomeProposalsHaveNoForm(t *testing.T) {
 		c.commits[name("s1")] = commit{parents: []string{name("m1")}, at: time.Now()}
 		c.commits[name("a1")] = commit{parents: parents, at: time.Now()}
 	}
-	const tangled = "Merging it could do more than its lines say"
+	approved := func(c *content, times int) {
+		for i := range times {
+			c.pulls[0].reviews = append(c.pulls[0].reviews, says(i+1, "bob", "", 0, map[string]any{"state": "APPROVED"}))
+		}
+	}
+	const tangled, said = "Merging it could do more than its lines say", "People say something about it, and the forge can act on that. Read it on its own page, and merge it there."
 	for name_, tc := range map[string]struct {
 		change func(c *content)
 		has    string
@@ -702,7 +734,21 @@ func TestSomeProposalsHaveNoForm(t *testing.T) {
 		"draft":                  {func(c *content) { c.pulls[0].draft = true }, "A draft", false},
 		"conflicts":              {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking", false},
 		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it beside others.", false},
-		"another text":           {func(c *content) { c.pulls[0].text += "\nCloses #8\n" }, "Somebody has changed its text, and the forge can act on that.", false},
+		"another text":           {func(c *content) { c.pulls[0].text += "\nCloses #8\n" }, "Its text isn't as Giteon writes it, so somebody may have changed it, and the forge can act on that.", false},
+		"a comment":              {func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Closes #8", 0, nil)} }, said, false},
+		"too many long comments": {func(c *content) {
+			for i := range 80 {
+				c.pulls[0].comments = append(c.pulls[0].comments, says(i+1, "bob", strings.Repeat("x", 40<<10), 0, nil))
+			}
+		}, said, false},
+		"a review": {func(c *content) {
+			c.pulls[0].reviews = []map[string]any{says(1, "bob", "Closes #8", 0, map[string]any{"state": "APPROVED"})}
+		}, said, false},
+		"a note on a line": {func(c *content) {
+			c.pulls[0].reviews = []map[string]any{says(1, "bob", "", 0, map[string]any{"state": "COMMENT", "comments_count": 1})}
+		}, said, false},
+		"200 approvals (control)": {func(c *content) { approved(c, 200) }, "Fits onto main", true},
+		"201 approvals":           {func(c *content) { approved(c, 201) }, said, false}, // the last one can say anything
 		"60 commits": {func(c *content) {
 			for i := range 60 {
 				c.commits[name(fmt.Sprint("n", i))] = commit{parents: []string{cmp.Or(map[int]string{0: name("m2")}[i], name(fmt.Sprint("n", i-1)))}, at: time.Now()}
@@ -1734,7 +1780,7 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			w.change(func(c *content) { c.pulls[0].text = cmp.Or(text, c.pulls[0].text) })
 			w.give(t, "scout")
 			ours := text == ""
-			if text := page(w); (w.seen(t, "fixer") != "") != ours || strings.Contains(text, "The forge closes the issue then.") != ours || strings.Contains(text, "Somebody has changed its text") == ours {
+			if text := page(w); (w.seen(t, "fixer") != "") != ours || strings.Contains(text, "The forge closes the issue then.") != ours || strings.Contains(text, "Its text isn't as Giteon writes it") == ours {
 				t.Errorf("as Giteon has written it: %v, and the page says %s", ours, text)
 			}
 		}
@@ -2406,7 +2452,12 @@ func TestATaskWithoutSomeAnswers(t *testing.T) {
 	w.give(t, "fixer", "scout")
 	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
 	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
-	for _, call := range []string{"GET /api/v1/repos/owner/repo-1/pulls/100", "GET /api/v1/repos/owner/repo-1/pulls/100.diff"} {
+	w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "", 0, nil)} })
+	if w.seen(t, "fixer") == "" {
+		t.Error("control: there is no form")
+	}
+	for _, call := range []string{"GET /api/v1/repos/owner/repo-1/pulls/100", "GET /api/v1/repos/owner/repo-1/pulls/100.diff",
+		"GET /api/v1/repos/owner/repo-1/pulls/100/reviews", "GET /api/v1/repos/owner/repo-1/issues/100/comments"} {
 		w.forge.set(func() { w.forge.refuse = func(asked string) bool { return asked == call } })
 		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it") || !strings.Contains(text, "B Estimate them") || !strings.Contains(text, "+few") {
 			t.Errorf("without %s: %s", call, text)
