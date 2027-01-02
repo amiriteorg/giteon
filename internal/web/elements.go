@@ -425,13 +425,25 @@ func (c *cleaner) link(e element, from, title string) (lost bool) {
 	return !c.start(e, "href", to, "title", title) && (from != "" || title != "") || partly(from)
 }
 
-// out is a folder in an address that goes out of it again.
-var out = regexp.MustCompile(`[^/]*[^/.][^/]*/+(\./+)*\.\.(/|$)`)
-
 // partly says whether the page leaves something of an address out. It only names the file that somebody finds there.
 func partly(from string) bool {
 	u, err := url.Parse(from)
-	return err == nil && u.Scheme == "" && u.Host == "" && (u.RawQuery != "" && u.RawQuery != "raw=true" || out.MatchString(u.Path))
+	return err == nil && u.Scheme == "" && u.Host == "" && (u.User != nil || u.RawQuery != "" && u.RawQuery != "raw=true" || leaves(u.Path))
+}
+
+// leaves says whether an address goes into a folder and out of it again.
+func leaves(path string) bool {
+	in := 0
+	for name := range strings.SplitSeq(path, "/") {
+		switch {
+		case name == "" || name == ".":
+		case name != "..":
+			in++
+		case in > 0:
+			return true
+		}
+	}
+	return false
 }
 
 // attributes are those of a tag in the text.

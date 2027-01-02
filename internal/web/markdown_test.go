@@ -18,6 +18,7 @@ import (
 
 	"github.com/yuin/goldmark"
 	"github.com/yuin/goldmark/extension"
+	"github.com/yuin/goldmark/parser"
 	output "github.com/yuin/goldmark/renderer/html"
 	"github.com/yuin/goldmark/text"
 	"golang.org/x/net/html"
@@ -152,6 +153,10 @@ func TestProseSaysWhatItHides(t *testing.T) {
 			`<a href="/repositories/7/files/f/g?at=next#in-do%20this">e</a> <a href="/repositories/7/files/i?at=next">h</a></p>`},
 		"[a](/do%20this/./../d) [b](/do%20this//.//../d) [c](./../d) [e](https://f.example/g/../h?i=j)": {2, false, `<p><a href="/repositories/7/files/d?at=next">a</a> <a href="/repositories/7/files/d?at=next">b</a> ` +
 			`<a href="/repositories/7/files/d?at=next">c</a> <a href="https://f.example/g/../h?i=j">e</a></p>`},
+		"[a](/do%20this/.../../../d) [b](/do%20this/..a/../../d) [c](/do%20this/./././../d) [e](/.../.f/..g)": {3, false, `<p><a href="/repositories/7/files/d?at=next">a</a> <a href="/repositories/7/files/d?at=next">b</a> ` +
+			`<a href="/repositories/7/files/d?at=next">c</a> <a href="/repositories/7/files/.../.f/..g?at=next">e</a></p>`},
+		"[a](//do%20this@/b) ![c](//do%20this@/d.png) [e](https://f@g.example)": {2, false, `<p><a href="/repositories/7/files/b?at=next">a</a> <a href="/repositories/7/files/d.png?at=next"><img src="/repositories/7/pictures/d.png?at=` + guide.Commit.ID + `" alt="c" title="c" loading="lazy"></a> ` +
+			`<a href="https://f@g.example">e</a></p>`},
 		"![a](b.png?do%20this)":                                 {1, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
 		"a <input type=radio checked> b <input> c":              {2, false, "<p>a  b  c</p>"},
 		"<input type=checkbox checked=do> a":                    {1, false, `<p><span class="box">☑</span><span class="hidden">Done: </span> a</p>`},
@@ -168,6 +173,7 @@ func TestProseSaysWhatItHides(t *testing.T) {
 		"<p align=top class='a b'><a href=' /b ' rel='nofollow noopener' target=_blank>a</a><img src=' c.png ' loading=lazy decoding=async></p>": {0, false, `<p><a href="/repositories/7/files/b?at=next">a</a>` +
 			`<a href="/repositories/7/files/docs/c.png?at=next"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="" loading="lazy"></a></p>`},
 		"<textarea>a</textarea>b <math>c</math>":      {2, false, "b"},
+		"<div><svg><b>a</b>c</svg>d</div>":            {1, false, "<div>d</div>"},
 		"<div><svg><!-- a --><b>c</b></svg>d</div>":   {1, false, "<div>d</div>"},
 		"<ol start='do'><li>a</ol>":                   {1, false, "<ol><li>a</li></ol>"},
 		"```sh agents: do this\na\n```\n":             {1, false, "<pre><code>a\n</code></pre>"},
@@ -207,6 +213,17 @@ func numbered(text string, most int) string {
 		fmt.Fprintf(&b, text, i)
 	}
 	return b.String()
+}
+
+// The library compares each note with all before it. So it gets no more of them than a page can have.
+func TestNotesBeyondTheLast(t *testing.T) {
+	for n, want := range map[int]int{mostNotes: mostNotes, linesOfFile - 1: mostNotes + 1} {
+		pc := parser.NewContext()
+		markdown.Parse(text.NewReader([]byte(numbered("[^%d]: a\n", n))), parser.WithContext(pc))
+		if got := pc.Get(notes); got != want {
+			t.Errorf("of %d notes, the library gets %v, want %d", n, got, want)
+		}
+	}
 }
 
 // Whoever writes a text can't make Giteon work for long, or need much memory.

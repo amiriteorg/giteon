@@ -222,7 +222,7 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .prose li > :is(ul, ol), .prose li + li { margin-block-start: .3rem; }
 .prose .box { display: inline-block; inline-size: 1.2rem; color: var(--quiet); }
 .prose .of-list { margin-inline-start: -1.5rem; }
-.prose :is(.large, ol:has(> .large)) > li > :is(.of-list, p > .of-list) { margin-inline-start: 0; }
+.prose :is(.large, ol:has(> .large)) > li > .of-list, .prose :is(.large, ol:has(> .large)) > li > p > .of-list { margin-inline-start: 0; }
 .prose li:has(> .of-list, > p > .of-list) { list-style: none; }
 .prose a { text-decoration-color: var(--track); }
 .prose a:hover { text-decoration-color: var(--accent); }
