@@ -421,7 +421,7 @@ func TestUnseenCharactersInNames(t *testing.T) {
 		"files/nothing?at=refs%2Ftags%2Fv%E2%80%8B1": {"v|1 doesn't have it"},
 		"files?at=nothing":                           {"See the files on ma|in"},
 		"files?at=refs%2Ftags%2Fv%E2%80%8B1":         {"v|1"},
-		"commits":                                    {"Go|on ca|rol", "Begin|"},
+		"commits":                                    {"Go|on … , and its message says more ca|rol", "Begin| ca|rol"},
 		"commits?path=" + path:                       {"Only those that change fol|der"},
 		"commits/" + oid("m2"):                       {"Go|on", "With|more", "ca|rol", "o|ld", "calls it n|ew", "third|file", "in fu|nc", "+b|"},
 	} {
@@ -654,6 +654,9 @@ func TestAnswersWithoutRoom(t *testing.T) {
 	}
 	if status, body := w.merge(t, w.alice, "fixer", seen); status != 429 || !strings.Contains(plainText(body), lost+" "+full) || !w.pull(0).merged {
 		t.Errorf("after merging, Alice gets %d %s", status, plainText(body))
+	}
+	if status, body := w.post(t, w.alice, fmt.Sprintf("/repositories/1/pulls/%d/merge", w.pull(0).number), url.Values{"seen": {seen}}); status != 429 || !strings.Contains(plainText(body), "Somebody has already merged or closed this proposal. "+full) {
+		t.Errorf("on the page of the pull request, Alice gets %d %s", status, plainText(body))
 	}
 }
 

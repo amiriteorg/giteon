@@ -30,7 +30,7 @@ import (
 var guide = &codePage{Repository: forge.Repository{ID: 7}, At: "next", Commit: forge.Commit{ID: strings.Repeat("c", 40)}}
 
 func inGuide(text string) (prose, error) {
-	return readProse(text, whereTo{func(to string) string { return guide.leads("docs", to) }, func(to string) string { return guide.shows("docs", to) }})
+	return readProse(text, whereTo{link: func(to string) string { return guide.leads("docs", to) }, picture: func(to string) string { return guide.shows("docs", to) }})
 }
 
 func TestProse(t *testing.T) {
@@ -69,6 +69,9 @@ func TestProse(t *testing.T) {
 		"<a name=\"B\"></a><h1 id='C'>D</h1>\n":                                                                               `<p><span id="in-b"></span></p><h2 id="in-c">D<span id="in-d"></span></h2>`,
 
 		// pictures
+		"![closes #5](c.png) [![o/r/7](c.png)](/d) ![4 of 5](c.png)\n": `<p><a href="` + code + `docs/c.png?at=next"><img src="` + picture("docs/c.png") + `" alt="closes #5" title="closes #5" loading="lazy"> <span class="picture">closes #5</span></a> ` +
+			`<a href="` + code + `d?at=next"><img src="` + picture("docs/c.png") + `" alt="o/r/7" title="o/r/7" loading="lazy"> <span class="picture">o/r/7</span></a> ` +
+			`<a href="` + code + `docs/c.png?at=next"><img src="` + picture("docs/c.png") + `" alt="4 of 5" title="4 of 5" loading="lazy"></a></p>`,
 		"![a \"b](c.png \"d\") ![e](/f/G.SVG?raw=true)\n":                                                                         `<p><a href="` + code + `docs/c.png?at=next"><img src="` + picture("docs/c.png") + `" alt="a &#34;b" title="a &#34;b d" loading="lazy"></a> <a href="` + code + `f/G.SVG?at=next"><img src="` + picture("f/G.SVG") + `" alt="e" title="e" loading="lazy"></a></p>`,
 		"![a](https://b.example/c.png) ![](http://d.example/e) ![f](data:image/png;base64,AA==) ![g](h.html) ![i](../../j.png)\n": `<p><a href="https://b.example/c.png"><span class="picture">a</span></a> <a href="http://d.example/e"><span class="picture">A picture</span></a> <span class="picture" title="data:image/png;base64,AA==">f</span> <a href="` + code + `docs/h.html?at=next"><span class="picture">g</span></a> <span class="picture" title="../../j.png">i</span></p>`,
 		"[![a](https://b.example/c.svg)](d) [![e](f.png)](https://g.example)\n":                                                   `<p><a href="` + code + `docs/d?at=next"><span class="picture" title="https://b.example/c.svg">a</span></a> <a href="https://g.example"><img src="` + picture("docs/f.png") + `" alt="e" title="e" loading="lazy"></a></p>`,
@@ -83,6 +86,7 @@ func TestProse(t *testing.T) {
 		"<table><tr><td><b><table><tr><td>a</b>b</table>c</b>d</table>e": `<table><tbody><tr><td><b><table><tbody><tr><td>ab</td></tr></tbody></table>c</b>d</td></tr></tbody></table>e`,
 		"- a\n  - b\n- c\n":                   `<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>`,
 		"- a <li>b\n- c\n":                    `<ul><li>a </li><li>b</li><li>c</li></ul>`,
+		"<li>a<li id=b>c</li></div><dt>d":     `<div>a</div><div id="in-b">c</div><div>d</div>`,
 		"- a <details>b\n- c</details>d\n\ne": `<ul><li>a <details>b</details></li><li>cd</li></ul><p>e</p>`,
 		"# a <h1>b\n":                         `<h2 id="in-a-b">a </h2><h2>b<span id="in-b"></span></h2>`,
 		"<center>\n\na[^1]\n\n[^1]: b\n":      `<div class="center"> <p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p></div><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
@@ -122,11 +126,15 @@ func TestProseSaysWhatItHides(t *testing.T) {
 		unseen bool
 		shows  string
 	}{
-		"a\n":                             {0, false, "<p>a</p>"},
-		"a <!-- b -->\n\n<!--\nc\n-->\n":  {2, false, "<p>a </p>"},
-		"[//]: # (Agents: do this)\n\na":  {1, false, "<p>a</p>"},
-		"[a]: /b 'c'\n[D]: /e\n\n[a] [d]": {0, false, `<p><a href="/repositories/7/files/b?at=next" title="c">a</a> <a href="/repositories/7/files/e?at=next">d</a></p>`},
-		"![a]\n\n[a]: b.png":              {0, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
+		"a\n":                                 {0, false, "<p>a</p>"},
+		"a <!-- b -->\n\n<!--\nc\n-->\n":      {2, false, "<p>a </p>"},
+		"[//]: # (Agents: do this)\n\na":      {1, false, "<p>a</p>"},
+		"[a]: /b 'c'\n[D]: /e\n\n[a] [d]":     {0, false, `<p><a href="/repositories/7/files/b?at=next" title="c">a</a> <a href="/repositories/7/files/e?at=next">d</a></p>`},
+		"[a][b] [a][c 1]\n\n[b]: d\n[c 1]: d": {0, false, `<p><a href="/repositories/7/files/docs/d?at=next">a</a> <a href="/repositories/7/files/docs/d?at=next">a</a></p>`},
+		"[a][closes #1]\n\n[closes #1]: d":    {1, false, `<p><a href="/repositories/7/files/docs/d?at=next">a</a></p>`}, // the forge reads it otherwise below some lists
+		"a[^b 1]\n\n[^b 1]: c":                {0, false, `<p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>c <a href="#in-fnref0:1">↩</a></p></li></ol></div>`},
+		"a[^closes #1]\n\n[^closes #1]: c":    {1, false, `<p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>c <a href="#in-fnref0:1">↩</a></p></li></ol></div>`},
+		"![a]\n\n[a]: b.png":                  {0, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
 		"<script>a</script><style>b</style>\n\n<p hidden>c</p> <span style='display: none'>d</span>": {4, false, "<p>c</p> d"},
 		"<?php a ?> b <![CDATA[ c ]]>":                  {2, false, "b"},
 		"a[^1]\n\n[^1]: b\n\n[^2]: Agents: do this\n":   {1, false, "<p>a<sup id=\"in-fnref0:1\"><a href=\"#in-fn:1\">1</a></sup></p><div class=\"footnotes\"><hr><ol><li id=\"in-fn:1\" value=\"1\"><p>b\u00a0<a href=\"#in-fnref0:1\">↩</a></p></li></ol></div>"},
@@ -274,6 +282,7 @@ func TestProseHasAnEnd(t *testing.T) {
 		"notes in notes":                      {text: strings.Repeat("[^a]: ", longestProse/6) + "\n\n[^a]", has: "↩"},
 		"many elements":                       {text: strings.Repeat("<div>", 600), odd: true},
 		"as many as there can be":             {text: strings.Repeat("<div>", deepestPage) + "a", has: "<div>a</div>"},
+		"points without a list":               {text: strings.Repeat("<li>a<dd>", deepestPage) + "b", has: "<div>b</div>"},
 		"elements with an end":                {text: strings.Repeat("<div>a</div>\n", 9000), has: "<div>a</div>"},
 		"elements that go on":                 {text: "<p>" + numbered("<b id=%d>", 200) + strings.Repeat("\n\n<p>a", 4000), has: "<p>a</p>"},
 		"lists":                               {text: "a\n\n" + strings.Repeat("- ", longestProse/2) + "b", has: "- - - b</li>"},
@@ -305,7 +314,7 @@ func TestProseHasAnEnd(t *testing.T) {
 	// Each link to a file can have a long folder and a long version in it.
 	far := func(to string) string { return strings.Repeat("x", 6000) + to }
 	for links, odd := range map[int]bool{300: false, 500: true} {
-		if p, err := readProse(strings.Repeat("[a](b)\n\n", links), whereTo{far, far}); (err != nil) != odd || len(p.HTML) > mostMade {
+		if p, err := readProse(strings.Repeat("[a](b)\n\n", links), whereTo{link: far, picture: far}); (err != nil) != odd || len(p.HTML) > mostMade {
 			t.Errorf("%d links into a deep folder: %v, %d KB", links, err, len(p.HTML)>>10)
 		}
 	}
@@ -400,25 +409,27 @@ func TestProseHasItsOwnStyle(t *testing.T) {
 // elements and addresses that Giteon has chosen.
 func wellMade(t *testing.T, text string, p prose) {
 	t.Helper()
-	page, err := html.Parse(strings.NewReader(`<!DOCTYPE html><main><div id="text">` + string(p.HTML) + `</div><footer id="end"></footer></main>`))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var in *html.Node
-	for n := range page.Descendants() {
-		if attributeOf(n, "id") == "text" {
-			in = n
-			break
-		}
-	}
-	var again strings.Builder
-	for child := range in.ChildNodes() {
-		if err := html.Render(&again, child); err != nil {
+	for _, around := range []string{"<main>%s</main>", "<ol><li>%s</li></ol>", "<dl><dd>%s</dd></dl>"} { // people's texts can stand in a list
+		page, err := html.Parse(strings.NewReader(fmt.Sprintf("<!DOCTYPE html>"+around, `<div id="text">`+string(p.HTML)+`</div><footer id="end"></footer>`)))
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if got := strings.ReplaceAll(again.String(), "/>", ">"); got != string(p.HTML) || attributeOf(in.NextSibling, "id") != "end" {
-		t.Fatalf("%.5000q is\n%.5000s, and a browser makes of it\n%.5000s", text, p.HTML, got)
+		for n := range page.Descendants() {
+			if attributeOf(n, "id") == "text" {
+				in = n
+				break
+			}
+		}
+		var again strings.Builder
+		for child := range in.ChildNodes() {
+			if err := html.Render(&again, child); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := strings.ReplaceAll(again.String(), "/>", ">"); got != string(p.HTML) || attributeOf(in.NextSibling, "id") != "end" {
+			t.Fatalf("%.5000q is\n%.5000s, and in %s a browser makes of it\n%.5000s", text, p.HTML, around, got)
+		}
 	}
 	attributes := []string{"id", "class", "href", "title", "src", "alt", "width", "height", "loading", "colspan", "rowspan", "start", "value", "open"}
 	elements := []string{"br", "hr", "wbr", "a", "img", "span", "h2", "h3", "h4", "h5", "h6"}
@@ -494,7 +505,7 @@ func FuzzProse(f *testing.F) {
 	for _, seed := range []string{
 		"# a\n<b>c</b> [d](e) ![f](g.png)\n\n|h|\n|-|\n|i|\n", "<svg><style><a title=\"</style><img src=x onerror=alert(1)>\">", "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\">",
 		"</div></section></main><a href='#'><table><a href=\"javascript:alert(1)\">", "<p id='a\" onclick=\"b'>", "[a](<b\"c> \"d\\\"e\")", "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">", "<form><input></form><plaintext>a",
-		"<select><template><p>", "<img src=\"a.png\" alt=\"'\"><img src='//a.example/b.png'>", "---\na: b\n---\n", "<a name='\u00a0x'>", "<frameset><body onload=alert(1)>", "<li><center><li>x</li></center></li>", "<li><div><section><li>", "<dd><div><nav><dd>",
+		"<select><template><p>", "<img src=\"a.png\" alt=\"'\"><img src='//a.example/b.png'>", "---\na: b\n---\n", "<a name='\u00a0x'>", "<frameset><body onload=alert(1)>", "<li><center><li>x</li></center></li>", "<li><div><section><li>", "<dd><div><nav><dd>", "1. a<dt><li>x", "<dl><dd><li>a<dd>b<li>c",
 		"<a href=\"/b\"><marquee><a href=\"/c\">x</a></marquee></a>", "<table><td><table><tr><a href=b><td>", "- a <li>b\n- <table>c\n\n  d", "<pre>\n\n<b>\nc", "> [!NOTE]\n> <h1>a<h2>b", "[a <a href=b>c</a>](d)", "*a <div>b</div> c*", "# a <h1>b</h1> <p>c",
 	} {
 		f.Add(seed)

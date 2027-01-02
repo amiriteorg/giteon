@@ -51,7 +51,8 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 		}
 		for _, p := range c.pulls { // they are issues too
 			if strconv.FormatInt(p.number, 10) == r.PathValue("number") && !blind(r, c) {
-				all := map[string]any{"number": p.number, "title": p.title, "body": p.text, "state": p.state, "pull_request": map[string]any{}}
+				all := map[string]any{"number": p.number, "title": p.title, "body": p.text, "state": p.state, "pull_request": map[string]any{"merged": p.merged},
+					"user": map[string]any{"id": cmp.Or(p.by, 9), "login": "carol"}, "created_at": p.opened, "html_url": fmt.Sprintf("https://forge.example/pulls/%d", p.number)}
 				maps.Copy(all, p.odd)
 				answer(w, 200, all)
 				return
@@ -118,6 +119,12 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			page(w, r, p.reviews, func(one map[string]any) any { return one })
 		}
 	})
+	in("GET issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
+		if p := find(w, r, c); p != nil { // Forgejo has no pages for them
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(p.comments)))
+			answer(w, 200, slices.Concat([]map[string]any{}, p.comments))
+		}
+	})
 	in("POST pulls/{number}/merge", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
 		var body struct {
 			Do   string `json:"do"`
@@ -147,7 +154,7 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			merged := name("merge " + p.head)
 			c.commits[merged] = commit{parents: []string{p.base, p.head}, message: "Merge", at: time.Now()}
 			c.refs["refs/heads/"+p.into] = merged
-			p.state, p.merged, p.decided = "closed", true, f.users[who(r)]
+			p.state, p.merged, p.decided, p.closed = "closed", true, f.users[who(r)], time.Now()
 			for i := range c.issues {
 				if strings.Contains(p.text, fmt.Sprintf("Closes #%d", c.issues[i].number)) {
 					c.issues[i].state = "closed"
@@ -431,9 +438,37 @@ func plainText(body string) string {
 	return html.UnescapeString(strings.Join(strings.Fields(regexp.MustCompile(`<[^>]*>`).ReplaceAllString(body, " ")), " "))
 }
 
+// The forge acts on the messages of commits as soon as they are in the default branch.
+func TestWhatTheCommitsSay(t *testing.T) {
+	w := newWork(t)
+	w.give(t, "fixer", "scout")
+	w.commits("agents/fixer/count", "a1", "m2", "many")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a2", "a1", "many"), "Count them", ""), 201)
+	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
+	w.change(func(c *content) {
+		one, two := c.commits[name("a1")], c.commits[name("a2")]
+		one.message, two.message = "Count\n\nCloses #8", "Closes <b>#9</b>\u200b"
+		c.commits[name("a1")], c.commits[name("a2")] = one, two
+	})
+	body := w.want(t, w.alice, page7, 200)
+	text := plainText(body)
+	for _, part := range []string{"It also acts on what its 2 commits say: Closes <b>#9</b>‹U+200B› Count … , and its message says more", "It also acts on what the commit says: b1"} {
+		if !strings.Contains(text, part) {
+			t.Errorf("the page lacks %q: %s", part, text)
+		}
+	}
+	if !strings.Contains(body, `<a href="/repositories/1/commits/`+name("a1")+`">Count …`) {
+		t.Errorf("nothing leads to the whole message: %s", body)
+	}
+	w.change(func(c *content) { c.style = "squash" }) // then the forge writes its own
+	if text := plainText(w.want(t, w.alice, page7, 200)); strings.Contains(text, "It also acts on what") || !strings.Contains(text, "Merge A into main") {
+		t.Errorf("if all becomes one commit: %s", text)
+	}
+}
+
 // What a person merges is what they have seen. Each case changes one thing after they have loaded the page.
 func TestMergeOnlyWhatWasSeen(t *testing.T) {
-	const stale = "The proposal or the branch that it is for has changed since you loaded the page. Look at it again, then merge it."
+	const stale = "Something has changed since you loaded the page: the proposal, the branch that it is for, or what people say about it. Look at it again, then merge it."
 	approval := func(change func(one map[string]any)) func(*taskWork) {
 		return func(w *taskWork) {
 			w.change(func(c *content) {
@@ -464,8 +499,11 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 		"another branch at the same commit": {func(w *taskWork) {
 			w.change(func(c *content) { c.refs["refs/heads/release"], c.pulls[0].into = name("m2"), "release" })
 		}, stale},
-		"the forge falls behind":     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].lateHead = name("m2") }) }, stale},
-		"a moment ago":               {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
+		"the forge falls behind": {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].lateHead = name("m2") }) }, stale},
+		"a moment ago":           {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].updated = time.Now() }) }, stale},
+		"a comment": {func(w *taskWork) {
+			w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Closes #8", 0, nil)} })
+		}, stale},
 		"another title":              {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].title = "Alice approves of everything" }) }, stale},
 		"closed":                     {func(w *taskWork) { w.change(func(c *content) { c.pulls[0].state = "closed" }) }, "Somebody has already merged or closed this proposal."},
 		"no approval":                {func(w *taskWork) { w.change(func(c *content) { c.needs = 1 }) }, few},
@@ -480,8 +518,7 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 				one["state"], one["submitted_at"] = "REQUEST_CHANGES", time.Now().Add(-time.Minute)
 			})(w)
 		}, ""},
-		"squashing (control)": {func(w *taskWork) { w.change(func(c *content) { c.style = "squash" }) }, ""},
-		"rebasing (control)":  {func(w *taskWork) { w.change(func(c *content) { c.style = "rebase" }) }, ""},
+		"another way to merge": {func(w *taskWork) { w.change(func(c *content) { c.style = "squash" }) }, stale},
 		"approval taken back": {func(w *taskWork) {
 			approval(func(map[string]any) {})(w)
 			approval(func(one map[string]any) {
@@ -567,9 +604,12 @@ func TestTheForgeCatchesUp(t *testing.T) {
 				if tc.first != nil {
 					w.change(tc.first)
 				}
+				var one sync.Mutex // Giteon asks for some things at the same time
 				calls := map[string]int{}
 				w.forge.set(func() {
 					w.forge.refuse = func(call string) bool {
+						one.Lock()
+						defer one.Unlock()
 						what := map[string]string{"GET /api/v1/repos/owner/repo-1/pulls/100": "pull", "GET /api/v1/repos/owner/repo-1/pulls/100.diff": "lines",
 							"GET /api/v1/repos/owner/repo-1/git/refs/pull/100/head": "ref"}[call]
 						now := fmt.Sprint(what, " ", calls[what]+1)
@@ -686,7 +726,12 @@ func TestSomeProposalsHaveNoForm(t *testing.T) {
 		c.commits[name("s1")] = commit{parents: []string{name("m1")}, at: time.Now()}
 		c.commits[name("a1")] = commit{parents: parents, at: time.Now()}
 	}
-	const tangled = "Merging it could do more than its lines say"
+	approved := func(c *content, times int) {
+		for i := range times {
+			c.pulls[0].reviews = append(c.pulls[0].reviews, says(i+1, "bob", "", 0, map[string]any{"state": "APPROVED"}))
+		}
+	}
+	const tangled, said = "Merging it could do more than its lines say", "People say something about it, and the forge can act on that. Read it on its own page, and merge it there."
 	for name_, tc := range map[string]struct {
 		change func(c *content)
 		has    string
@@ -695,8 +740,29 @@ func TestSomeProposalsHaveNoForm(t *testing.T) {
 		"main goes on (control)": {onward, "Fits onto main, which has changed since", true},
 		"draft":                  {func(c *content) { c.pulls[0].draft = true }, "A draft", false},
 		"conflicts":              {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking", false},
-		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it here.", false},
-		"many lines":             {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here.", false},
+		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it beside others.", false},
+		"another text":           {func(c *content) { c.pulls[0].text += "\nCloses #8\n" }, "Its text isn't as Giteon writes it, so somebody may have changed it, and the forge can act on that.", false},
+		"a comment":              {func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Closes #8", 0, nil)} }, said, false},
+		"too many long comments": {func(c *content) {
+			for i := range 80 {
+				c.pulls[0].comments = append(c.pulls[0].comments, says(i+1, "bob", strings.Repeat("x", 40<<10), 0, nil))
+			}
+		}, said, false},
+		"a review": {func(c *content) {
+			c.pulls[0].reviews = []map[string]any{says(1, "bob", "Closes #8", 0, map[string]any{"state": "APPROVED"})}
+		}, said, false},
+		"a note on a line": {func(c *content) {
+			c.pulls[0].reviews = []map[string]any{says(1, "bob", "", 0, map[string]any{"state": "COMMENT", "comments_count": 1})}
+		}, said, false},
+		"200 approvals (control)": {func(c *content) { approved(c, 200) }, "Fits onto main", true},
+		"201 approvals":           {func(c *content) { approved(c, 201) }, said, false}, // the last one can say anything
+		"60 commits": {func(c *content) {
+			for i := range 60 {
+				c.commits[name(fmt.Sprint("n", i))] = commit{parents: []string{cmp.Or(map[int]string{0: name("m2")}[i], name(fmt.Sprint("n", i-1)))}, at: time.Now()}
+			}
+			c.commits[name("a1")] = commit{parents: []string{name("n59")}, at: time.Now()}
+		}, "It is too long to show all of it beside others.", false},
+		"many lines": {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here.", false},
 		"characters without a shape": {func(c *content) { c.diffs[name("a1")] = fmt.Sprintf(change, strings.Repeat("\x01", 100<<10)) },
 			"A is too long to show it here.", false},
 		"newer":  {func(c *content) { c.refs["refs/heads/agents/fixer/count"] = name("m2") }, "fixer has pushed something newer, and hasn't proposed it", false},
@@ -1715,14 +1781,14 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			t.Errorf("= %s", page(w))
 		}
 	})
-	t.Run("merging it may not close the issue", func(t *testing.T) {
-		for _, text := range []string{"", "Mine, for #7", "Mine\r\n\r\nCloses #7\r\n", "Closes #70", "```text\nCloses #7\n```\n", "Doesn't Closes #7"} {
+	t.Run("somebody has changed its text", func(t *testing.T) {
+		for _, text := range []string{"", "Mine, for #7", "Mine\r\n\r\nCloses #7\r\n", "```text\nCloses #7\n```\n"} {
 			w, _ := begin(t, true)
 			w.change(func(c *content) { c.pulls[0].text = cmp.Or(text, c.pulls[0].text) })
 			w.give(t, "scout")
-			closes := text == "" || strings.Contains(text, "#7\r")
-			if text := page(w); w.seen(t, "fixer") == "" || strings.Contains(text, "The forge closes the issue then.") != closes || strings.Contains(text, "so the issue may stay open.") == closes {
-				t.Errorf("it closes the issue: %v, and the page says %s", closes, text)
+			ours := text == ""
+			if text := page(w); (w.seen(t, "fixer") != "") != ours || strings.Contains(text, "The forge closes the issue then.") != ours || strings.Contains(text, "Its text isn't as Giteon writes it") == ours {
+				t.Errorf("as Giteon has written it: %v, and the page says %s", ours, text)
 			}
 		}
 	})
@@ -2393,7 +2459,11 @@ func TestATaskWithoutSomeAnswers(t *testing.T) {
 	w.give(t, "fixer", "scout")
 	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
 	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
-	for _, call := range []string{"GET /api/v1/repos/owner/repo-1/pulls/100", "GET /api/v1/repos/owner/repo-1/pulls/100.diff"} {
+	if w.seen(t, "fixer") == "" {
+		t.Error("control: there is no form")
+	}
+	for _, call := range []string{"GET /api/v1/repos/owner/repo-1/pulls/100", "GET /api/v1/repos/owner/repo-1/pulls/100.diff",
+		"GET /api/v1/repos/owner/repo-1/pulls/100/reviews", "GET /api/v1/repos/owner/repo-1/issues/100/comments"} {
 		w.forge.set(func() { w.forge.refuse = func(asked string) bool { return asked == call } })
 		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it") || !strings.Contains(text, "B Estimate them") || !strings.Contains(text, "+few") {
 			t.Errorf("without %s: %s", call, text)

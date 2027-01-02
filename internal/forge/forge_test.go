@@ -151,6 +151,35 @@ func TestLargeAnswers(t *testing.T) {
 	}
 }
 
+// Lists show one line of a message, and say if there is anything else in it. What the forge writes about a merge says nothing else.
+func TestMoreThanTheSubject(t *testing.T) {
+	for message, more := range map[string]bool{
+		"Say more":               false,
+		"  \n Say more \r\n":     false,
+		"Say more\n\nIn detail.": true,
+		"":                       false,
+		strings.Repeat("ä", 200): false,
+		strings.Repeat("ä", 201): true,
+		"Merge pull request 'Let it in' (#8) from here into main":                        false,
+		"Merge pull request 'It's (#7)' (#8) from owner/here into main\n":                false,
+		"Merge pull request 'Let it in' (#8) from here into main\n\nReviewed":            true,
+		"Merge pull request 'Let it in' (#8) from here into main, closes #9":             true,
+		"Merge pull request 'Let it in' (#8) closes #9 from here into main":              true,
+		"Merge pull request 'Let it in' (#8) from here#9 into main":                      true,
+		"Merge pull request 'Let it in' (#8) from here into main#9":                      true,
+		"Merge pull request 'Let it in' (#8) from here\ninto main":                       true,
+		"Merge pull request '" + strings.Repeat("ä", 201) + "' (#8) from here into main": true,
+		"Merge pull request #8 from owner/branch\n\nLet it in":                           true,
+		"Merge pull request #8 from owner/branch":                                        false,
+	} {
+		var c Commit
+		c.Content.Message = message
+		if c.shorten(); c.More != more {
+			t.Errorf("%q says more than %q: %v", message, c.Content.Message, c.More)
+		}
+	}
+}
+
 // A merge says little about what it brought. The title of the pull request does.
 func TestSubject(t *testing.T) {
 	for message, want := range map[string]string{
@@ -237,5 +266,29 @@ func TestItself(t *testing.T) {
 				t.Errorf("%d bytes need %d", sent, cap(content))
 			}
 		}
+	}
+}
+
+// Without the total of a list, nobody knows whether something is missing.
+func TestReviewsWithoutTheirTotal(t *testing.T) {
+	for total, want := range map[string]struct {
+		more, fails bool
+	}{"1": {false, false}, "51": {false, false}, "201": {true, false}, "": {false, true}, "x": {false, true}} {
+		asked := 0
+		forge := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if asked++; r.FormValue("page") != fmt.Sprint(asked) || r.FormValue("limit") != "50" {
+				t.Errorf("question %d is %s", asked, r.URL)
+			}
+			if total != "" {
+				w.Header().Set("X-Total-Count", total)
+			}
+			_, _ = fmt.Fprint(w, `[{"id": 1, "body": "Good"}]`)
+		}))
+		base, _ := url.Parse(forge.URL)
+		list, more, err := New(base, base, "", "", "").Reviews(t.Context(), "token", Repository{FullName: "a/b"}, 3)
+		if more != want.more || (err != nil) != want.fails || err == nil && len(list) != asked {
+			t.Errorf("with the total %q = %d reviews, %v, %v", total, len(list), more, err)
+		}
+		forge.Close()
 	}
 }

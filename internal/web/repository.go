@@ -221,8 +221,8 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do fu
 	case err == nil:
 		read, full := s.unread.add(person, len(made))
 		if full != "" {
-			if c.Task != nil && c.Task.Problem != "" { // how a form has ended is on no other page
-				full = c.Task.Problem + " " + full
+			if c.ended != "" { // no other page says it
+				full = c.ended + " " + full
 			}
 			s.tooMany(w, wanted, full)
 			return

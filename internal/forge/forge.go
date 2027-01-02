@@ -372,6 +372,9 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 func (c *Client) read(ctx context.Context, sent io.Reader, limit size, into any) error {
 	all := &io.LimitedReader{R: sent, N: limit.sent}
 	body := &shortened{from: all}
+	if m, marks := into.(marked); marks {
+		body.marks, into = true, m.into
+	}
 	start, err := io.ReadAll(io.LimitReader(body, smallAnswer))
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrUnavailable, err)

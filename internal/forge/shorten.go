@@ -14,7 +14,15 @@ type shortened struct {
 	length  int            // of that string so far
 	escaped int            // so many bytes still belong to an escape sequence, or -1 if the next one says how many
 	leave   bool           // the rest of that string
+	marks   bool           // it says so with missing, in place of what it leaves out
+	made    []byte         // the room for kept
 }
+
+// marked is for an answer with texts that people read. One that goes on beyond what Giteon keeps of it ends in missing then. Wherever a
+// text has this character itself, it is there twice. See whole.
+type marked struct{ into any }
+
+const missing = '\x7f' // JSON has it as it is
 
 // Enough for every name that somebody can push: a path on Linux has at most 4,096 bytes, and JSON needs up to six for
 // each. Git can copy longer names from another server. Two of those can become the same here.
@@ -27,12 +35,17 @@ func (s *shortened) Read(b []byte) (int, error) {
 		}
 		var n int
 		n, s.err = s.from.Read(s.buffer[:])
-		s.kept = s.buffer[:0]
+		s.kept = s.made[:0]
 		for _, c := range s.buffer[:n] {
+			left := s.leave
 			if s.keep(c) {
 				s.kept = append(s.kept, c)
 			}
+			if s.marks && (s.leave && !left || !s.leave && c == missing) {
+				s.kept = append(s.kept, missing)
+			}
 		}
+		s.made = s.kept
 	}
 	n := copy(b, s.kept)
 	s.kept = s.kept[n:]

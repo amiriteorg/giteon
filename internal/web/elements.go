@@ -47,8 +47,17 @@ type element struct {
 	leads  bool   // somebody who points at it sees where it leads
 	titled bool   // and what else it says
 	named  bool   // it gets its anchor at the end
+	stray  bool   // a part of a list that stands in none
 	seen   int    // as it was at the beginning
 	bare   int    // the same
+}
+
+// tag is what stands on the page. The whole text can be in a list, and a browser would end that for a stray part of one.
+func (e element) tag() string {
+	if e.stray {
+		return "div"
+	}
+	return e.as
 }
 
 func names(list string) map[string]bool {
@@ -120,7 +129,7 @@ func (c *cleaner) end(from int) {
 			c.bare = e.bare
 		}
 		if c.open = c.open[:len(c.open)-1]; e.as != "" {
-			c.made.WriteString("</" + e.as + ">")
+			c.made.WriteString("</" + e.tag() + ">")
 		}
 		if e.as == "pre" || e.as == "code" || e.as == "kbd" || e.as == "samp" {
 			c.code--
@@ -156,7 +165,7 @@ func (c *cleaner) room(as string) bool {
 			if e.as == as || as != "li" && (e.as == "dt" || e.as == "dd") {
 				c.end(i)
 				break
-			} else if blocks[e.as] && e.as != "div" && e.as != "p" {
+			} else if blocks[e.as] && e.tag() != "div" && e.as != "p" {
 				break
 			}
 		}
@@ -215,8 +224,9 @@ func (c *cleaner) start(e element, attributes ...string) bool {
 	if e.as != "" && !c.room(e.as) {
 		e.as = ""
 	}
+	e.stray = e.as == "li" && c.find("ul", "ol") < 0 || (e.as == "dt" || e.as == "dd") && c.find("dl") < 0
 	if e.as != "" {
-		c.begin(e.as, attributes...)
+		c.begin(e.tag(), attributes...)
 		for i := 0; i < len(attributes); i += 2 {
 			e.leads = e.leads || attributes[i] == "href"
 			e.titled = e.titled || attributes[i] == "title" && attributes[i+1] != ""
@@ -268,9 +278,15 @@ func (c *cleaner) begin(name string, attributes ...string) {
 	c.flush()
 	c.made.WriteString("<" + name)
 	for i := 0; i < len(attributes); i += 2 {
-		if attributes[i+1] != "" || attributes[i] == "alt" { // without one, programs for blind people would read the address of a picture
-			c.made.WriteString(" " + attributes[i] + `="` + html.EscapeString(attributes[i+1]) + `"`)
+		is, value := attributes[i], attributes[i+1]
+		if value == "" && is != "alt" { // without one, programs for blind people would read the address of a picture
+			continue
+		} else if is == "id" {
+			value = c.to.own + value
+		} else if within, found := strings.CutPrefix(value, "#"); found && is == "href" {
+			value = "#" + c.to.own + within
 		}
+		c.made.WriteString(" " + is + `="` + html.EscapeString(value) + `"`)
 	}
 	c.made.WriteString(">")
 }
@@ -652,12 +668,22 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 		c.made.WriteString(html.EscapeString(says) + "</span>")
 	} else {
 		c.begin("img", "src", shown, "alt", says, "title", title, "width", width, "height", height, "loading", "lazy")
+		if aNumber.MatchString(says) {
+			c.made.WriteString(` <span class="picture">` + html.EscapeString(says) + "</span>")
+		}
 	}
 	if to != "" {
 		c.made.WriteString("</a>")
 	}
 	return lost
 }
+
+// aNumber finds what may name an issue or a pull request. The forge can close it, even if only the words of a picture say so.
+var aNumber = regexp.MustCompile(`[#!/][0-9]`)
+
+// isName is for the name of a link or a note, which isn't on the page. The forge knows lists that Giteon doesn't. So what is a name here can be
+// a word there, and the forge acts on words.
+func isName(name []byte) bool { return aName.Match(name) && !aNumber.Match(name) }
 
 // onlyName says whether the address of a picture has nothing but the name of a file in it.
 func onlyName(from string) bool {

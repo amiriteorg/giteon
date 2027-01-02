@@ -17,11 +17,16 @@ type Issue struct {
 	Number      int64     `json:"number"`
 	Title       string    `json:"title"`
 	Text        string    `json:"body"`
+	Cut         bool      `json:"-"` // there is more of the text, if it is from PullIssue
 	State       string    `json:"state"`
 	HTMLURL     string    `json:"html_url"`
 	User        User      `json:"user"`
+	Before      string    `json:"original_author"` // as in a comment
+	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
-	PullRequest *struct{} `json:"pull_request"`
+	PullRequest *struct {
+		Merged bool `json:"merged"`
+	} `json:"pull_request"`
 }
 
 // Issue returns one, or ErrNotFound if there is none that the person may see. A pull request isn't one.
@@ -38,10 +43,12 @@ func (c *Client) Issue(ctx context.Context, access string, r Repository, number 
 // PullIssue returns the issue that a pull request is too. For the pull request itself, the forge would count all lines in it,
 // and whoever can push there decides how long that takes.
 func (c *Client) PullIssue(ctx context.Context, access string, r Repository, number int64) (i Issue, err error) {
-	_, err = c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, &i)
+	_, err = c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), nil, marked{&i})
 	if err == nil && (i.Number != number || i.PullRequest == nil || i.State != "open" && i.State != "closed") {
 		err = fmt.Errorf("%w: no pull request where there should be one", ErrUnavailable)
 	}
+	i.Title, _ = whole(i.Title)
+	i.Text, i.Cut = whole(i.Text)
 	return i, err
 }
 
@@ -219,18 +226,9 @@ func (c *Client) RewritePull(ctx context.Context, access string, r Repository, n
 
 // Approvals counts the people whose approval of exactly this commit still counts.
 func (c *Client) Approvals(ctx context.Context, access string, r Repository, number int64, commit string) (int, error) {
-	type review struct {
-		User      User      `json:"user"`
-		State     string    `json:"state"`
-		Commit    string    `json:"commit_id"`
-		Stale     bool      `json:"stale"`
-		Official  bool      `json:"official"`
-		Dismissed bool      `json:"dismissed"`
-		At        time.Time `json:"submitted_at"`
-	}
-	people := map[int64]review{} // the last word of each
+	people := map[int64]Review{} // the last word of each
 	for page := 1; ; page++ {
-		list, _, total, err := readPage[review](ctx, c, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10)+"/reviews", url.Values{}, page, 50, maxAnswer)
+		list, _, total, err := readPage[Review](ctx, c, access, "repos/"+r.FullName+"/pulls/"+strconv.FormatInt(number, 10)+"/reviews", url.Values{}, page, 50, maxAnswer)
 		if err != nil {
 			return 0, err
 		}

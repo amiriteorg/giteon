@@ -31,7 +31,7 @@
     <ul class="rows work">
       {{- range .Proposals}}
       <li>
-        <h3><span class="ring active">{{.Key}}</span>{{if .Title}}<a href="{{.HTMLURL}}">{{.Title}}</a>{{else}}Pull request #{{.Proposal.Pull}}{{end}}</h3>
+        <h3><span class="ring active">{{.Key}}</span><a href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">{{or .Title (printf "Pull request #%d" .Proposal.Pull)}}</a></h3>
         <p class="about">by the agent {{.Agent.Name}}, at <code>{{.Short}}</code></p>
         <p class="facts">{{if not .Unread}}<span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}
           <span class="behind">
@@ -45,14 +45,22 @@
             {{- else if .Moved}}Fits onto {{line .Base.Ref}}, which has changed since
             {{- else}}Fits onto {{line .Base.Ref}}{{end -}}
           </span></p>
-        <p class="when">{{if .HTMLURL}}<a class="button plain" href="{{.HTMLURL}}">{{if .Open}}Review{{else}}See{{end}} #{{.Proposal.Pull}}</a>{{end}}</p>
+        <p class="when"><a class="button plain" href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">{{if .Open}}Review{{else}}See{{end}} #{{.Proposal.Pull}}</a></p>
         {{- if .Mergeable}}
         <details class="merge">
           <summary>Merge {{.Key}}</summary>
           <form method="post" action="{{$here}}/merge">
             <input type="hidden" name="agent" value="{{.Agent.ID}}">
             <input type="hidden" name="seen" value="{{.Seen}}">
-            <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. {{if .Closes}}The forge closes the issue then.{{else}}Somebody has changed the text of the pull request, so the issue may stay open.{{end}}{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+            <div>
+              <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. The forge closes the issue then.{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+              {{- if ne $page.MergeStyle "squash"}}{{with .Commits}}
+              <p>It also acts on what {{if eq (len .) 1}}the commit says{{else}}its {{len .}} commits say{{end}}:</p>
+              {{- range .}}
+              <p><a href="/repositories/{{$page.ID}}/commits/{{.ID}}">{{subject .}}{{if .More}} …<span class="hidden">, and its message says more</span>{{end}}</a></p>
+              {{- end}}
+              {{- end}}{{end}}
+            </div>
             <button class="button">Merge {{.Key}} into {{line .Base.Ref}}</button>
           </form>
         </details>
@@ -92,9 +100,9 @@
     {{- end}}
     {{- range .Of}}
     {{- if and .Cut .Files}}
-    <p class="note">Only the beginning of {{.Key}} is here. <a href="{{.HTMLURL}}">See all of it</a></p>
+    <p class="note">Only the beginning of {{.Key}} is here. <a href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">See more of it</a></p>
     {{- else if .Cut}}
-    <p class="note">{{.Key}} is too long to show it here. <a href="{{.HTMLURL}}">See it in the forge</a></p>
+    <p class="note">{{.Key}} is too long to show it here. <a href="/repositories/{{$page.ID}}/pulls/{{.Proposal.Pull}}">See it by itself</a></p>
     {{- else if not .Files}}
     <p class="note">{{.Key}} doesn't change any file.</p>
     {{- end}}{{end}}

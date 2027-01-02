@@ -185,6 +185,7 @@ func TestTasks(t *testing.T) {
 		t.Errorf("the pull request: %+v", p)
 	}
 
+	var control struct{ ID int64 } // what Bob says about the first one
 	t.Run("the forge doesn't act on what an agent writes", func(t *testing.T) {
 		named := func() (n int) {
 			var events []struct{ Type string }
@@ -208,7 +209,7 @@ func TestTasks(t *testing.T) {
 			t.Errorf("issue 2 was named %d times, and Carol was told: %v", named(), told())
 		}
 		// Control: Bob writes the same himself.
-		env.api(t, bob, "POST", fmt.Sprintf("/repos/%s/issues/%v/comments", repo, first["pull_request"]), map[string]any{"body": "See #2, @" + carol.name}, http.StatusCreated, nil)
+		env.api(t, bob, "POST", fmt.Sprintf("/repos/%s/issues/%v/comments", repo, first["pull_request"]), map[string]any{"body": "See #2, @" + carol.name}, http.StatusCreated, &control)
 		waitFor(t, "the control", func() bool { return named() == 1 && told() })
 	})
 
@@ -232,6 +233,20 @@ func TestTasks(t *testing.T) {
 	}
 
 	t.Run("a person compares them", func(t *testing.T) {
+		// What people say about a proposal isn't here, so there is no form then. A review counts as that too, also if it only has a comment on a line.
+		review := fmt.Sprintf("/repos/%s/pulls/%v/reviews", repo, first["pull_request"])
+		said := func() bool {
+			return strings.Contains(words(a.giteon(t, page, http.StatusOK)), "People say something about it, and the forge can act on that.")
+		}
+		waitFor(t, "a page that knows of the comment", said)
+		env.api(t, bob, "DELETE", fmt.Sprintf("/repos/%s/issues/comments/%d", repo, control.ID), nil, http.StatusNoContent, nil)
+		ready(bobs)
+		var one struct{ ID int64 }
+		env.api(t, alice, "POST", review, map[string]any{"event": "COMMENT", "commit_id": commit, "comments": []map[string]any{{"path": "tides.txt", "new_position": 1, "body": "Why?"}}}, http.StatusOK, &one)
+		if !said() || form(bobs, a) != "" {
+			t.Error("there is a form beside others, and somebody has said something about a line")
+		}
+		env.api(t, alice, "DELETE", fmt.Sprintf("%s/%d", review, one.ID), nil, http.StatusNoContent, nil)
 		ready(bobs)
 		ready(alices)
 		has(a, "2 proposals", "A Add the third by the agent "+bobs.name, "B Guess the third by the agent "+alices.name, "Fits onto main", "They collide here", "+high (guessed)", "lets it run as a program",

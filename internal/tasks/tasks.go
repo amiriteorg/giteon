@@ -86,12 +86,18 @@ var (
 	ErrLate = errors.New("the forge isn't done with the last push")
 	// ErrNewer means that the agent has pushed something that it hasn't proposed.
 	ErrNewer = errors.New("the branch has a commit that isn't proposed")
-	// ErrLong means that the lines aren't all there.
+	// ErrLong means that the lines, the commits or the text aren't all there.
 	ErrLong = errors.New("the change is too long")
 	// ErrUnseen means that Git doesn't show what changes in some file.
 	ErrUnseen = errors.New("the change has more than lines")
 	// ErrTangled means that merging it can do something else than what its lines say.
 	ErrTangled = errors.New("the history of the change is not simple")
+	// ErrReworded means that the text of an agent's proposal isn't as Giteon writes it. Most likely, somebody has changed it.
+	ErrReworded = errors.New("the text of the proposal isn't the one that Giteon has written")
+	// ErrSaid means that people say something about it that the page doesn't show.
+	ErrSaid = errors.New("people say something that isn't here")
+	// ErrUnclear means that an agent may have proposed it, and that the forge hasn't said so.
+	ErrUnclear = errors.New("nobody knows whether an agent proposes this")
 )
 
 const (
@@ -180,6 +186,13 @@ func (s *Service) hash(i forge.Issue) []byte {
 	mac := hmac.New(sha256.New, s.key)
 	_ = json.NewEncoder(mac).Encode([]string{i.Title, i.Text})
 	return mac.Sum(nil)
+}
+
+// named is a value that only Giteon can make, and only from just this.
+func (s *Service) named(what any) string {
+	mac := hmac.New(sha256.New, s.key)
+	_ = json.NewEncoder(mac).Encode(what)
+	return hex.EncodeToString(mac.Sum(nil))
 }
 
 // Seen names the text of an issue, so that a person can give away only what they have read.
@@ -456,6 +469,19 @@ func (s *Service) list(ctx context.Context, where string, values ...any) ([]Task
 // Of returns the task that an issue is or was.
 func (s *Service) Of(ctx context.Context, repository, issue int64) (Task, error) {
 	return one(s.list(ctx, "repository_id = $1 AND issue = $2", repository, issue))
+}
+
+// ProposalOf returns the issue for which an agent has proposed a pull request, and that agent. If nobody has, there is no proposal in it.
+func (s *Service) ProposalOf(ctx context.Context, repository, pull int64) (issue int64, by Member, err error) {
+	list, err := s.list(ctx, "repository_id = $1 AND EXISTS (SELECT FROM task_agents WHERE task_id = t.id AND pull = $2)", repository, pull)
+	for _, t := range list {
+		for _, m := range t.Members {
+			if m.Proposal != nil && m.Proposal.Pull == pull {
+				return t.Issue, m, nil
+			}
+		}
+	}
+	return 0, Member{}, err
 }
 
 func one(list []Task, err error) (Task, error) {
@@ -879,38 +905,134 @@ func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 
 func closing(issue int64) string { return "Closes #" + strconv.FormatInt(issue, 10) }
 
-// Closes says whether the text of a pull request still ends with the line that closes the issue. Elsewhere, the agent can have written it,
-// and then the forge doesn't act on it.
-func Closes(text string, issue int64) bool {
-	return strings.HasSuffix("\n"+strings.TrimSpace(text), "\n"+closing(issue))
+// parts finds in the text of a proposal what Giteon doesn't keep: where the work began, and what the agent says.
+var parts = regexp.MustCompile("(?s)^[^\n]* It began at ([0-9a-f]+)\\.\n(?:.*?\n```+text\n(.*)\n```+\n)?")
+
+// wrote says whether the text of a proposal is one that Giteon writes, so that the forge does nothing with it but close the issue. Giteon doesn't
+// keep what the agent has said and where it began, so somebody can have changed these two.
+func (s *Service) wrote(text string, repository, issue int64, m Member) bool {
+	found := parts.FindStringSubmatch(text)
+	return found != nil && text == s.text(agents.Lease{Agent: m.Agent}, Task{Repository: repository, Base: found[1]}, forge.Issue{Number: issue}, Offer{Branch: m.Proposal.Branch, Summary: found[2]})
 }
 
-// So much of a change can people see here. Whoever wants to merge a longer one has to look at it in the forge.
-const mostDiff, mostLines = 128 << 10, 3000
+// room is how much of a change people can see here. Whoever wants to merge a longer one has to look at it in the forge.
+type room struct{ bytes, lines int }
 
-// Look is a proposal as a person sees it.
+var (
+	besideOthers = room{128 << 10, 3000}
+	byItself     = room{512 << 10, 6000}
+)
+
+// Look is a pull request as a person sees it.
 type Look struct {
 	forge.Pull
-	Files []compare.File
-	Cut   bool   // there is more than these files
-	Part  bool   // and more of the only one that is here
-	Not   error  // why nobody can merge it here
-	Seen  string // if they can: names this commit, the one that it would be merged into, the title, and the lines
+	Commits []forge.Commit // the newest first, if it is open. If there are more, these are only some of them
+	All     int            // so many are in it
+	Files   []compare.File
+	Cut     bool   // there is more than these files
+	Part    bool   // and more of the only one that is here
+	Not     error  // why nobody can merge it here
+	Seen    string // if they can: names all that merging depends on, and what the page shows
+
+	CalledBy  string // the agent that may have proposed it, if this is unclear
+	CalledFor int64  // the issue for which it does
 }
 
-// Look reads what a person has to know who decides about a proposal.
-func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p Proposal) (l Look, err error) {
+// Look reads what a person has to know who decides about the proposal of an agent for an issue, and sees it beside others. They don't see its
+// text there, so it has to be one that Giteon writes, and nobody can have said anything about it.
+func (s *Service) Look(ctx context.Context, access string, r forge.Repository, issue int64, m Member) (Look, error) {
+	l, err := s.look(ctx, access, r, m.Proposal.Pull, m.Proposal, besideOthers)
+	if l.Seen == "" {
+		return l, err
+	} else if !s.wrote(l.Text, r.ID, issue, m) {
+		l.Not, l.Seen = ErrReworded, ""
+	} else if said, err := s.Said(ctx, access, r, m.Proposal.Pull); err != nil && !errors.Is(err, forge.ErrTooLarge) {
+		return l, err
+	} else if words, all := said.words(); len(words) > 0 || !all || err != nil { // an approval without words is fine
+		l.Not, l.Seen = ErrSaid, ""
+	}
+	return l, nil
+}
+
+// Said is what people say about a pull request. When somebody merges it, the forge acts on that too.
+type Said struct {
+	Comments []forge.Comment
+	Reviews  []forge.Review
+	More     bool // there are more reviews
+}
+
+// Said reads it. What the forge has said is there, even if it doesn't say all.
+func (s *Service) Said(ctx context.Context, access string, r forge.Repository, pull int64) (d Said, err error) {
+	var (
+		errs [2]error
+		wait sync.WaitGroup
+	)
+	wait.Go(func() { d.Comments, errs[0] = s.forge.Comments(ctx, access, r, pull) })
+	wait.Go(func() { d.Reviews, d.More, errs[1] = s.forge.Reviews(ctx, access, r, pull) })
+	wait.Wait()
+	return d, errors.Join(errs[:]...)
+}
+
+// words are those that the forge can act on. Of comments on single lines, it is only how many there are. All says whether nothing is missing.
+func (d Said) words() (list []any, all bool) {
+	all = !d.More
+	for _, c := range d.Comments {
+		if all = all && !c.Cut; c.Text != "" {
+			list = append(list, []any{c.ID, c.Text})
+		}
+	}
+	for _, r := range d.Reviews {
+		if all = all && !r.Cut; r.Text != "" || r.Lines > 0 {
+			list = append(list, []any{r.ID, r.Text, r.Lines})
+		}
+	}
+	return list, all
+}
+
+// With is what a person sees who also reads what people say, if the page shows it.
+func (s *Service) With(l Look, d Said, shown bool) Look {
+	if l.Seen == "" {
+		return l
+	} else if words, all := d.words(); shown && all {
+		l.Seen = s.named([]any{l.Seen, words})
+	} else {
+		l.Not, l.Seen = ErrSaid, ""
+	}
+	return l
+}
+
+// LookAt reads the same about any pull request, for a page of its own. By is the agent's proposal, if it is one. What the forge has said
+// before it fails is in the answer too.
+func (s *Service) LookAt(ctx context.Context, access string, r forge.Repository, pull int64, by *Proposal) (Look, error) {
+	l, err := s.look(ctx, access, r, pull, by, byItself)
+	if err != nil || by != nil || l.Seen == "" || l.Head.Repository != r.ID {
+		return l, err
+	}
+	// The branch can be from a call that still waits for the forge, or that has never heard from it. Or Giteon knows by now that it is a proposal.
+	err = s.db.QueryRow(ctx, `SELECT a.name, t.issue FROM task_agents m JOIN tasks t ON t.id = m.task_id JOIN agents a ON a.id = m.agent_id
+		WHERE m.repository_id = $1 AND m.branch = $2 AND (m.offered IS NOT NULL OR m.pull = $3)`, r.ID, l.Head.Ref, pull).Scan(&l.CalledBy, &l.CalledFor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return l, nil
+	}
+	l.Not, l.Seen = ErrUnclear, ""
+	return l, err
+}
+
+func (s *Service) look(ctx context.Context, access string, r forge.Repository, pull int64, by *Proposal, most room) (l Look, err error) {
 	var (
 		diff string
 		cut  bool
 	)
-	if l.Pull, diff, cut, err = s.lines(ctx, access, r, p.Pull); errors.Is(err, ErrLate) {
+	if l.Pull, diff, cut, err = s.lines(ctx, access, r, pull, most.bytes); errors.Is(err, ErrLate) {
 		l.Not = ErrLate
 		return l, nil
 	} else if err != nil || l.State != "open" {
 		return l, err
 	}
-	begins, straight, err := s.begins(ctx, access, r, l.Head.ID, l.Base.ID)
+	if l.Commits, l.All, err = s.forge.Commits(ctx, access, r, l.Head.ID, l.Base.ID, mostCommits); err != nil {
+		return l, err
+	}
+	begins, straight, err := s.begins(ctx, access, r, l)
 	if err != nil {
 		return l, err
 	} else if begins != "" && begins != l.Begins {
@@ -919,7 +1041,7 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 	}
 	n, end, goesOn := 0, 0, cut // the last file does
 	for line := range strings.Lines(diff) {
-		if n++; n > mostLines {
+		if n++; n > most.lines {
 			diff, cut, goesOn = diff[:end], true, !strings.HasPrefix(line, "diff --git ")
 			break
 		}
@@ -941,7 +1063,7 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 		l.Part = goesOn
 	}
 	switch {
-	case l.Head.ID != p.Commit:
+	case by != nil && by.Commit != l.Head.ID:
 		l.Not = ErrNewer
 	case cut:
 		l.Not = ErrLong
@@ -949,10 +1071,11 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 		l.Not = ErrUnseen
 	case !exact(r.MergeStyle, begins, straight, l.Base.ID):
 		l.Not = ErrTangled
+	case l.All > len(l.Commits) || l.NotAll:
+		l.Not = ErrLong
 	default:
-		mac := hmac.New(sha256.New, s.key)
-		_ = json.NewEncoder(mac).Encode([]string{l.Head.ID, l.Base.Ref, l.Base.ID, l.Title, diff}) // the title gets into the message of the merge
-		l.Seen = hex.EncodeToString(mac.Sum(nil))
+		// The title gets into the message of the merge, and the forge acts on the text then.
+		l.Seen = s.named([]string{l.Head.ID, l.Base.Ref, l.Base.ID, r.MergeStyle, l.Title, l.Text, diff})
 	}
 	return l, nil
 }
@@ -960,7 +1083,7 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 // lines returns what a pull request changes, and what the forge says about it. The forge makes the lines from its own copies
 // of the last commit and of the one where the work begins. After a push it updates both later, one after the other. So it has
 // to name the same two before it sends the lines and afterwards, and the first has to be what is on the branch.
-func (s *Service) lines(ctx context.Context, access string, r forge.Repository, number int64) (p forge.Pull, diff string, cut bool, err error) {
+func (s *Service) lines(ctx context.Context, access string, r forge.Repository, number int64, most int) (p forge.Pull, diff string, cut bool, err error) {
 	before, err := s.forge.Pull(ctx, access, r, number)
 	if err != nil || before.State != "open" {
 		return before, "", false, err
@@ -975,7 +1098,7 @@ func (s *Service) lines(ctx context.Context, access string, r forge.Repository, 
 	if err := ready(); err != nil {
 		return before, "", false, err
 	}
-	if diff, cut, err = s.forge.Diff(ctx, access, r, number, mostDiff); err != nil {
+	if diff, cut, err = s.forge.Diff(ctx, access, r, number, most); err != nil {
 		return before, "", false, err
 	}
 	if err := ready(); err != nil {
@@ -1011,24 +1134,20 @@ func complete(diff string, files []compare.File, w forge.Work) bool {
 
 const mostCommits = 50
 
-// begins finds the commit where two others part, from what is in Git and never changes. Straight says that everything
-// after it is a row of commits without a merge. If the commits could part at several places, or there are too many to
+// begins finds the commit where the work and the branch that it is for part, from what is in Git and never changes. Straight says that
+// everything after it is a row of commits without a merge. If the commits could part at several places, or there are too many to
 // know, it returns nothing.
-func (s *Service) begins(ctx context.Context, access string, r forge.Repository, head, target string) (id string, straight bool, err error) {
-	list, total, err := s.forge.Commits(ctx, access, r, head, target, mostCommits)
-	if err != nil {
-		return "", false, err
-	}
-	if len(list) == total {
-		if id, straight = follow(list, head); straight {
+func (s *Service) begins(ctx context.Context, access string, r forge.Repository, l Look) (id string, straight bool, err error) {
+	if len(l.Commits) == l.All {
+		if id, straight = follow(l.Commits, l.Head.ID); straight {
 			return id, true, nil
 		}
 	}
 	// With merges, it is still certain if the target is part of the work.
-	if n, err := s.forge.Missing(ctx, access, r, target, head); err != nil || n > 0 {
+	if n, err := s.forge.Missing(ctx, access, r, l.Base.ID, l.Head.ID); err != nil || n > 0 {
 		return "", false, err
 	}
-	return target, false, nil
+	return l.Base.ID, false, nil
 }
 
 // follow goes back from a commit through all of the list, and returns the one before that.
@@ -1082,10 +1201,42 @@ func (s *Service) Merge(ctx context.Context, access string, person int64, r forg
 		return ErrNoTask
 	}
 	p := t.Members[at].Proposal
-	l, err := s.Look(ctx, access, r, *p)
-	switch {
-	case err != nil:
+	l, err := s.Look(ctx, access, r, issue, t.Members[at])
+	if err != nil {
 		return err
+	}
+	return s.merge(ctx, access, r, l, seen, record.Entry{Person: person, Agent: t.Members[at].Agent.Name, Issue: issue, Pull: p.Pull,
+		Branch: p.Branch, Into: l.Base.Ref, Commit: p.Commit})
+}
+
+// MergePull merges any pull request in the same way. Of an agent's proposal, the record also says whose it is.
+func (s *Service) MergePull(ctx context.Context, access string, person int64, r forge.Repository, pull int64, seen string) error {
+	if !r.Permissions.Push {
+		return forge.ErrForbidden
+	}
+	issue, by, err := s.ProposalOf(ctx, r.ID, pull)
+	if err != nil {
+		return err
+	}
+	l, err := s.LookAt(ctx, access, r, pull, by.Proposal)
+	if err != nil {
+		return err
+	}
+	said, err := s.Said(ctx, access, r, pull)
+	if err != nil && !errors.Is(err, forge.ErrTooLarge) {
+		return err
+	}
+	l = s.With(l, said, err == nil) // the page has shown all, or there was no form
+	e := record.Entry{Person: person, Pull: pull, Into: l.Base.Ref, Commit: l.Head.ID}
+	if by.Proposal != nil {
+		e.Agent, e.Issue, e.Branch = by.Agent.Name, issue, by.Proposal.Branch
+	}
+	return s.merge(ctx, access, r, l, seen, e)
+}
+
+// merge does it if nothing has changed since the person has looked. The entry says what the record gets to know.
+func (s *Service) merge(ctx context.Context, access string, r forge.Repository, l Look, seen string, e record.Entry) error {
+	switch {
 	case l.State != "open":
 		return ErrDecided
 	case l.Seen == "" || l.Seen != seen || time.Since(l.UpdatedAt) < Settled:
@@ -1096,14 +1247,13 @@ func (s *Service) Merge(ctx context.Context, access string, person int64, r forg
 		return err
 	}
 	if tip.Approvals > 0 { // see ADR 0001: the approvals have to name this commit
-		if n, err := s.forge.Approvals(ctx, access, r, p.Pull, p.Commit); err != nil {
+		if n, err := s.forge.Approvals(ctx, access, r, e.Pull, e.Commit); err != nil {
 			return err
 		} else if n < tip.Approvals {
 			return ErrApprovals
 		}
 	}
-	err = s.change(ctx, r.ID, 0, record.Merging, record.Merged, record.Unmerged, record.Entry{Person: person, Agent: t.Members[at].Agent.Name, Issue: issue, Pull: p.Pull,
-		Branch: p.Branch, Into: l.Base.Ref, Commit: p.Commit}, func() error { return s.forge.MergePull(ctx, access, r, p.Pull, p.Commit) })
+	err = s.change(ctx, r.ID, 0, record.Merging, record.Merged, record.Unmerged, e, func() error { return s.forge.MergePull(ctx, access, r, e.Pull, e.Commit) })
 	if errors.Is(err, forge.ErrUnavailable) {
 		err = fmt.Errorf("%w: %w", ErrNoAnswer, err)
 	}

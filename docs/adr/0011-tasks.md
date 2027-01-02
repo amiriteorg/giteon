@@ -36,7 +36,7 @@ remembers who works on what, at which commit that begins, and which commit each 
   issue, a name of a person or an address in it, the branch only has letters, digits and `. _ / -`, and the summary stands in a block of code
   that it can't end. "Closes #7" comes from Giteon. The messages of its commits are another matter, see the limits.
 - **Only a person who may write merges, and exactly what they have seen.** The form names what the page has shown: the commit, the commit
-  that it goes into, the title, and the lines that change. Before merging, Giteon reads all of that again. If anything is different, it refuses, and
+  that it goes into, how the repository merges, the title, the text, and the lines that change. Before merging, Giteon reads all of that again. If anything is different, it refuses, and
   the person looks again. The forge gets the commit's name too and refuses any other. All of its rules apply, and Giteon checks
   that the approvals name this commit, as [ADR 0001](0001-forge-and-pins.md) asks for.
 
@@ -54,10 +54,18 @@ The page then says why, and people can still merge in the forge.
   page only shows a harmless line. There must be no merge in the work, or the target has to be part of it already.
 - **Nothing gets lost in rebasing.** If the repository merges like that, both have to be true. Git leaves out merges, and commits that the target
   already has. An agent could make such a commit and then undo it.
-- **Everything is there to see.** A change may have 128 KiB and 3000 lines, and no file that Git shows without its contents, as a picture. Such
+- **Everything is there to see.** A change may have 128 KiB and 3000 lines beside others, or 512 KiB and 6000 lines on [its own page](0009-look.md), and no file that Git shows without its contents, as a picture. Such
   a file may be deleted. Giteon has to understand each line of the change, and it must have as many files as the forge has counted, and as many lines more or
   less. It can't compare the added and the removed lines one by one: the forge counts them with another algorithm than it writes them, and they
   differed in 44 of 300 random changes.
+- **Everything that the forge acts on is there to see.** When somebody merges a pull request, the forge acts on its text and on what people say about
+  it, and can close any issue that is named there. The page of the issue doesn't show that. So if the text isn't one that Giteon writes, or if somebody
+  has said something, people merge on the proposal's own page, which shows it. Giteon doesn't keep the summary and the beginning that are in the text, so it
+  can't tell if somebody changes these two. They stand where the forge does nothing with them.
+- **The own page has to show all of it**: the text, 50 commits and the last 100 comments and reviews at most, each with 32 KB at most. Of comments on
+  single lines, it says how many there are, and leads to where they are. If any of this changes after somebody has loaded the page, they have to look again.
+- **The messages of the commits count too**, as soon as they are in the default branch, unless the repository makes one commit of all. Beside the button, the page of the issue shows the first line of each, and leads to
+  the rest.
 
 ## Comparing
 
@@ -84,9 +92,10 @@ link to another place, or that Git doesn't show what is in it.
   the pull request.
 - Between Giteon's last look and the merge, somebody else can still merge something into the same branch. The forge then puts both
   together if they fit. A branch rule that asks for the newest state prevents that. In these milliseconds, an agent could also change the
-  title, but nothing else.
+  title and what it says, and somebody could add a comment, but nothing else.
 - When something is merged, its commits are in the default branch. If a message names an issue, the forge acts on it as whoever
-  has merged, as for everybody's commits. The pull request shows the messages.
+  has merged, as for everybody's commits. Both pages mark the commits whose message says more than its first line, and lead to all of it.
+- Somebody can change a comment on a single line, and Giteon doesn't notice. It only knows how many there are.
 - Everybody who may write to a repository can give a task to each agent that works there, also to somebody else's. The agent's owner
   pays for what it does.
 - If the main branch has given a file another name, Git puts the change into the file with the new name. The page shows the name from where the
@@ -107,7 +116,9 @@ link to another place, or that Git doesn't show what is in it.
   Nobody can merge it on the page, as it isn't at the commit that the agent has named. If somebody then gives the issue of the agent
   that it really belongs to again, the page of that issue doesn't mention it until the agent proposes again. If somebody has closed it by then, the agent
   can open another one.
-- If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it.
+- If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it. On its own
+  page, it is a pull request like those of people, and the record only says who has merged it.
+- While Giteon doesn't know whether an agent has proposed a pull request, nobody can merge it on its page either.
 - An organization can let somebody write who may not see pull requests. If they give an issue again, a proposal that somebody has closed
   stays on the page until somebody gives the issue who may see it.
 - If a picture becomes a link, and the forge's answer ended exactly between the two without any error, the page would only say that the picture is gone.
