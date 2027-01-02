@@ -364,7 +364,7 @@ func TestTasks(t *testing.T) {
 		waitFor(t, "the conflict of the other", func() bool {
 			return strings.Contains(words(a.giteon(t, page, http.StatusOK)), "Doesn't fit onto main")
 		})
-		has(a, "Merged", "The issue is closed, so nobody works on it any more.")
+		has(a, "Merged", "The issue is closed, so nobody works on it now. If somebody opens it again, the agents go on.")
 		if form(alices, a) != "" {
 			t.Error("there is a form for something that doesn't fit")
 		}
