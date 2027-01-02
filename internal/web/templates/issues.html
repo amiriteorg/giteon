@@ -44,7 +44,7 @@
       <a class="button plain" href="{{.OpenOnes}}"{{if not .Closed}} aria-current="true"{{end}}>Open</a>
       <a class="button plain" href="{{.ClosedOnes}}"{{if .Closed}} aria-current="true"{{end}}>{{if eq .Here "pulls"}}Merged or closed{{else}}Closed{{end}}</a>
     </nav>
-    {{- if and (eq .Here "issues") .Repository.Issues (not .Archived) (not .Refused)}}
+    {{- if and (eq .Here "issues") (not .Archived) (not .Refused)}}
     <a class="button" href="/repositories/{{.ID}}/issues/new">New issue</a>
     {{- end}}
   </div>

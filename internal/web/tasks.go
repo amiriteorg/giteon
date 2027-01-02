@@ -329,7 +329,7 @@ func (s *site) hear(ctx context.Context, access string, p *taskPage, person int6
 	}
 	left := allOfIt
 	raw := asWritten(p.Issue.Text, p.Issue.Cut, &left)
-	if p.Text = p.ofIssue(p.Issue.Text, p.Issue.Cut, "", &left); p.May() && p.Text.Prose != nil {
+	if p.Text = p.ofIssue(p.Issue.Text, p.Issue.Cut, "", &left); p.Text.Prose != nil {
 		p.Raw = raw.Plain
 	}
 	p.listen(commented(comments), &p.codePage, p.Itself(), &left)

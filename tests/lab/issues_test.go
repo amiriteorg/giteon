@@ -173,6 +173,30 @@ func TestIssuePages(t *testing.T) {
 		t.Errorf("control: a longer title = %d", status)
 	}
 
+	// A new repository has no commits yet, and can have issues. If somebody turns them off, there is nowhere to write one.
+	var empty struct{ ID int64 }
+	env.api(t, alice, "POST", "/user/repos", map[string]any{"name": "shore", "private": true}, http.StatusCreated, &empty)
+	first := env.giteonBrowser(t, alice)
+	list := fmt.Sprintf("/repositories/%d/issues", empty.ID)
+	form := `href="` + list + `/new"`
+	if body := first.giteon(t, list, http.StatusOK); !strings.Contains(body, form) {
+		t.Errorf("without commits, the list is: %s", plain(body))
+	}
+	if status, to, _ := first.visit(t, "POST", env.url(env.giteonHost)+list, wanted); status != http.StatusSeeOther || to != strings.TrimSuffix(list, "issues")+"tasks/1" {
+		t.Errorf("an issue in a repository without commits = %d %s", status, to)
+	}
+	if body := first.giteon(t, list, http.StatusOK); !strings.Contains(body, "The light is out") {
+		t.Errorf("with the first issue, the list is: %s", plain(body))
+	}
+	env.api(t, alice, "PATCH", "/repos/"+alice.name+"/shore", map[string]any{"has_issues": false}, http.StatusOK, nil)
+	if body := first.giteon(t, list, http.StatusOK); strings.Contains(body, form) || strings.Contains(body, "The light is out") {
+		t.Errorf("after turning them off, the list is: %s", plain(body))
+	}
+	first.giteon(t, list+"/new", http.StatusNotFound)
+	if status, _, _ := first.visit(t, "POST", env.url(env.giteonHost)+list, wanted); status != http.StatusNotFound {
+		t.Errorf("an issue then = %d", status)
+	}
+
 	env.api(t, alice, "PATCH", "/repos/"+repo, map[string]any{"archived": true}, http.StatusOK, nil)
 	for _, path := range []string{"/tasks/1/comment", "/tasks/1/reopen", "/pulls/2/close", "/issues"} {
 		if status, _, problem := send(b, path, url.Values{"text": {"Hello"}, "title": {"Hello"}}); status != http.StatusUnprocessableEntity || !strings.Contains(problem, "archived") {

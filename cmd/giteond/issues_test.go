@@ -478,6 +478,23 @@ func TestSayingSomething(t *testing.T) {
 	}
 }
 
+// Somebody looks at a comment first because of how it will look, and long comments above it don't take that away.
+func TestLookingBelowLongComments(t *testing.T) {
+	w := newPull(t)
+	w.change(func(c *content) {
+		for i := range 20 {
+			c.issues[0].comments = append(c.issues[0].comments, says(100+i, "bob", "*First* "+strings.Repeat("much ", 6000), 0, nil))
+		}
+	})
+	_, body := w.post(t, w.alice, page7+"/comment", url.Values{"text": {"**Well**"}, "look": {"yes"}})
+	if !strings.Contains(body, "<strong>Well</strong>") {
+		t.Errorf("the comment isn't there as others would see it: %.3000s", plainText(body))
+	}
+	if !strings.Contains(body, "<em>First</em>") || !strings.Contains(body, ">*First* much") {
+		t.Error("control: Giteon reads all of the comments above, or none")
+	}
+}
+
 func TestClosing(t *testing.T) {
 	w := newPull(t)
 	w.change(func(c *content) { c.issues[1].by, c.pulls[0].by = bob, bob })
@@ -620,6 +637,9 @@ func TestNewIssue(t *testing.T) {
 	w.want(t, w.alice, "/repositories/2/issues/new", 404)
 	if body := w.want(t, w.alice, "/repositories/2/issues", 200); links(body)["New issue"] != "" {
 		t.Errorf("there is a link to the form in a repository without issues: %s", body)
+	}
+	if body := w.want(t, w.alice, "/repositories/3/issues", 200); links(body)["New issue"] != "/repositories/3/issues/new" {
+		t.Errorf("control: a repository without commits can have some, and its list is: %s", body)
 	}
 	w.forge.set(func() {
 		w.forge.refuse = func(call string) bool {

@@ -196,7 +196,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	// There is also a list of pulls, for which Forgejo compares the branches of each. So Giteon must not ask for it.
 	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
-		if pulls := r.FormValue("type") == "pulls"; pulls && (c.noPulls || blind(r, c)) || !pulls && c.tracker || c.empty() {
+		if pulls := r.FormValue("type") == "pulls"; pulls && (c.noPulls || c.empty() || blind(r, c)) || !pulls && (c.tracker || f.repository(id, 0)["has_issues"] != true) {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
