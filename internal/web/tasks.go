@@ -248,7 +248,7 @@ func (p *proposal) Why() string {
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:
 		return "Merging it could do more than its lines say, because there are merges or many commits in it, or because of how this repository merges. " +
-			"The agent can put its work onto the last commit on " + p.Base.Ref + " as one commit and propose that. Or somebody merges it in the forge."
+			"The agent can put its work onto the last commit on " + inLine(p.Base.Ref) + " as one commit and propose that. Or somebody merges it in the forge."
 	}
 	return ""
 }

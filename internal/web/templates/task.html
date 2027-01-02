@@ -41,9 +41,9 @@
             {{- else if .Late}}The forge is still reading what {{.Agent.Name}} has pushed. Load the page again in a moment
             {{- else if .Newer}}{{.Agent.Name}} has pushed something newer, and hasn't proposed it
             {{- else if .Draft}}A draft
-            {{- else if not .Fits}}Doesn't fit onto {{.Base.Ref}}, or the forge is still checking
-            {{- else if .Moved}}Fits onto {{.Base.Ref}}, which has changed since
-            {{- else}}Fits onto {{.Base.Ref}}{{end -}}
+            {{- else if not .Fits}}Doesn't fit onto {{line .Base.Ref}}, or the forge is still checking
+            {{- else if .Moved}}Fits onto {{line .Base.Ref}}, which has changed since
+            {{- else}}Fits onto {{line .Base.Ref}}{{end -}}
           </span></p>
         <p class="when">{{if .HTMLURL}}<a class="button plain" href="{{.HTMLURL}}">{{if .Open}}Review{{else}}See{{end}} #{{.Proposal.Pull}}</a>{{end}}</p>
         {{- if .Mergeable}}
@@ -52,8 +52,8 @@
           <form method="post" action="{{$here}}/merge">
             <input type="hidden" name="agent" value="{{.Agent.ID}}">
             <input type="hidden" name="seen" value="{{.Seen}}">
-            <p>You put commit <code>{{.Short}}</code> into {{.Base.Ref}}, in your name. {{if .Closes}}The forge closes the issue then.{{else}}Somebody has changed the text of the pull request, so the issue may stay open.{{end}}{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
-            <button class="button">Merge {{.Key}} into {{.Base.Ref}}</button>
+            <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. {{if .Closes}}The forge closes the issue then.{{else}}Somebody has changed the text of the pull request, so the issue may stay open.{{end}}{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+            <button class="button">Merge {{.Key}} into {{line .Base.Ref}}</button>
           </form>
         </details>
         {{- else}}{{with .Why}}
@@ -145,7 +145,7 @@
           <label><input type="checkbox" name="agent" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}} <span>of {{.Owner}}</span></label>
           {{- end}}
         </fieldset>
-        <p>Read the issue first, because they do what it says. Each works for itself, on branches of its own, and all begin at the last commit on {{.DefaultBranch}}. If one has proposed something already, that stays.</p>
+        <p>Read the issue first, because they do what it says. Each works for itself, on branches of its own, and all begin at the last commit on {{line .DefaultBranch}}. If one has proposed something already, that stays.</p>
         <button class="button">Give it to them</button>
         {{- else}}
         <p>No agent may work in this repository. {{if .Permissions.Admin}}<a href="/agents">Let one in</a>{{else}}An administrator can let one in.{{end}}</p>
@@ -165,7 +165,7 @@
     <ol>
       {{- range .Past}}
       <li><time datetime="{{.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.At.UTC.Format "2 January, 15:04"}} UTC</time>
-        <p{{if .Open}} class="open"{{end}}>{{.Who}} {{.Does}}{{with .Commit}} <code>{{.}}</code>{{end}}{{.Then}}{{with .Branch}} <code>{{.}}</code>{{end}}{{with .Rest}}{{.}}{{end}}</p></li>
+        <p{{if .Open}} class="open"{{end}}>{{.Who}} {{.Does}}{{with .Commit}} <code>{{.}}</code>{{end}}{{.Then}}{{with .Branch}} <code>{{line .}}</code>{{end}}{{with .Rest}}{{.}}{{end}}</p></li>
       {{- end}}
     </ol>
   </section>

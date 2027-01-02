@@ -2139,6 +2139,34 @@ func TestNothingIsHidden(t *testing.T) {
 	if !strings.Contains(list, "Waves‹U+202E›") {
 		t.Errorf("the list: %s", list)
 	}
+
+	// Nor can the name of a branch say that somebody merges into another one.
+	const odd = "main\u202enot"
+	w = newWork(t)
+	w.forge.set(func() { w.forge.main[1] = odd })
+	w.change(func(c *content) { c.refs["refs/heads/"+odd] = name("m2") })
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	body = w.want(t, w.alice, page7, 200)
+	if strings.Contains(body, odd) {
+		t.Errorf("the page has the name as it is: %s", body)
+	}
+	for _, part := range []string{"Fits onto main‹U+202E›not", "into main‹U+202E›not, in your name", "Merge A into main‹U+202E›not", "the last commit on main‹U+202E›not", "on main‹U+202E›not "} {
+		if !strings.Contains(plainText(body), part) {
+			t.Errorf("the page lacks %q: %s", part, plainText(body))
+		}
+	}
+	w.change(func(c *content) { c.pulls[0].conflicts = true })
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Doesn't fit onto main‹U+202E›not, or") {
+		t.Errorf("if it doesn't fit: %s", text)
+	}
+	w.change(func(c *content) { // a merge in a repository that rebases
+		c.style, c.commits[name("s1")] = "rebase", commit{parents: []string{name("m1")}, at: time.Now()}
+		c.commits[name("a1")] = commit{parents: []string{name("m2"), name("s1")}, at: time.Now()}
+	})
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "onto the last commit on main‹U+202E›not as one commit") {
+		t.Errorf("why nobody can merge it: %s", text)
+	}
 }
 
 // Proposals that begin at different commits can't stand side by side, and files that go together don't collide.
