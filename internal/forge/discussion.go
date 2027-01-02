@@ -14,6 +14,7 @@ import (
 type Comment struct {
 	ID        int64     `json:"id"`
 	User      User      `json:"user"`
+	Before    string    `json:"original_author"` // who wrote it on another server, if somebody has imported it. User is whoever did that
 	Text      string    `json:"body"`
 	Cut       bool      `json:"-"` // there is more of the text
 	HTMLURL   string    `json:"html_url"`
@@ -37,8 +38,12 @@ type Review struct {
 	At        time.Time `json:"submitted_at"`
 }
 
-// whole says whether an answer that is marked has all of a text.
-func whole(text string) (string, bool) { return strings.CutSuffix(text, string(missing)) }
+// whole returns a text from an answer that is marked, and whether there is more of it.
+func whole(text string) (string, bool) {
+	rest := strings.TrimRight(text, string(missing))
+	n := len(text) - len(rest)
+	return strings.ReplaceAll(text[:len(text)-n%2], string([]rune{missing, missing}), string(missing)), n%2 == 1
+}
 
 // Comments returns all of them, the oldest first. The forge has no pages for that. If people have written too much, it returns ErrTooLarge.
 func (c *Client) Comments(ctx context.Context, access string, r Repository, number int64) (list []Comment, err error) {

@@ -24,7 +24,7 @@ const (
 	mostSigns    = 1000    // of one paragraph, that begin or end a link or something bold. Others are only text
 	mostCells    = 50000   // of all tables together
 	mostNotes    = 1000    // below a text
-	mostPictures = 100     // on one page, each from another file. Others are links
+	mostPictures = 100     // of one text, each from another file. Others are links
 	deepestText  = 100     // lists, quotations and notes in each other
 	deepestPage  = 250     // elements in each other
 	mostMade     = 2 << 20 // bytes of HTML

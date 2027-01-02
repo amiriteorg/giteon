@@ -6,7 +6,7 @@
       <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
       <h1 class="long">{{.Title}}</h1>
       {{- if .Issue.Number}}
-      <p>{{.Number}}{{with .Issue.User.Login}} by {{.}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
+      <p>{{.Number}}{{with .Issue}}{{if .Before}} by {{.Before}} on another server{{else if .User.Login}} by {{.User.Login}}{{end}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
       {{- end}}
     </div>
     {{template "places" .}}
@@ -42,9 +42,11 @@
         <ol>
           {{- range .Said}}
           <li>
-            <p class="says"><b>{{or .By "Somebody"}}</b> {{.Does}}, {{template "moment" .At}}{{if .Later}}, and changed it later{{end}}{{if .Before}}. That was about an earlier commit{{end}}</p>
+            <p class="told"><b>{{or .By "Somebody"}}</b> {{.Does}}, {{template "moment" .At}}{{if .Later}}, and changed it later{{end}}{{if .Before}}. That was about an earlier commit{{end}}</p>
             {{- template "words" .Text}}
-            {{- if .Text.Cut}}
+            {{- if .Text.Long}}
+            <p class="note">There is no room left for it here. <a href="{{.Address}}">See it in the forge</a></p>
+            {{- else if .Text.Cut}}
             <p class="note">This is only the beginning. <a href="{{.Address}}">See all of it in the forge</a></p>
             {{- end}}
             {{- if .Lines}}
@@ -88,7 +90,7 @@
         {{- end}}
         {{- end}}
         {{- if .By}}
-        <p><span class="dot"></span> The agent {{.By}} proposes it for an issue. <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a></p>
+        <p><span class="dot"></span> The agent {{.By}} {{if .Unclear}}may have proposed{{else}}proposes{{end}} it for an issue. <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a></p>
         {{- end}}
         {{- if .Mergeable}}
         <p><a class="button" href="#merge">Merge it below</a></p>

@@ -110,3 +110,27 @@ func TestShortened(t *testing.T) {
 		}
 	}
 }
+
+// A text can have the same character at its end that says that there is more of it.
+func TestWhole(t *testing.T) {
+	del := string(missing)
+	for _, text := range []string{"", "a", del, "a" + del, del + "a" + del + del, strings.Repeat("a", longest), strings.Repeat("a", longest-1) + del, strings.Repeat(del, longest)} {
+		for _, more := range []string{"", "b", del, strings.Repeat(del, 3), strings.Repeat("b", 40<<10)} {
+			raw, err := json.Marshal([]string{text + more, "after"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			if err := json.NewDecoder(iotest.HalfReader(&shortened{from: bytes.NewReader(raw), marks: true})).Decode(&got); err != nil || got[1] != "after" {
+				t.Fatalf("%.20q: %v %v", text, got, err)
+			}
+			want, cut := text+more, false
+			if len(want) > longest {
+				want, cut = want[:longest], true
+			}
+			if s, more := whole(got[0]); s != want || more != cut {
+				t.Errorf("%.20q with %d bytes: %d bytes, cut: %v", text+want, len(want), len(s), more)
+			}
+		}
+	}
+}

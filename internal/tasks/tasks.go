@@ -92,6 +92,8 @@ var (
 	ErrUnseen = errors.New("the change has more than lines")
 	// ErrTangled means that merging it can do something else than what its lines say.
 	ErrTangled = errors.New("the history of the change is not simple")
+	// ErrUnclear means that an agent may have proposed it, and that the forge hasn't said so.
+	ErrUnclear = errors.New("nobody knows whether an agent proposes this")
 )
 
 const (
@@ -916,6 +918,9 @@ type Look struct {
 	Part    bool   // and more of the only one that is here
 	Not     error  // why nobody can merge it here
 	Seen    string // if they can: names this commit, the one that it would be merged into, the title, and the lines
+
+	CalledBy  string // the agent that may have proposed it, if this is unclear
+	CalledFor int64  // the issue for which it does
 }
 
 // Look reads what a person has to know who decides about an agent's proposal, and sees it beside others.
@@ -926,7 +931,18 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 // LookAt reads the same about any pull request, for a page of its own. By is the agent's proposal, if it is one. What the forge has said
 // before it fails is in the answer too.
 func (s *Service) LookAt(ctx context.Context, access string, r forge.Repository, pull int64, by *Proposal) (Look, error) {
-	return s.look(ctx, access, r, pull, by, byItself)
+	l, err := s.look(ctx, access, r, pull, by, byItself)
+	if err != nil || by != nil || l.Seen == "" || l.Head.Repository != r.ID {
+		return l, err
+	}
+	// The branch can be from a call that still waits for the forge, or that has never heard from it. Or Giteon knows by now that it is a proposal.
+	err = s.db.QueryRow(ctx, `SELECT a.name, t.issue FROM task_agents m JOIN tasks t ON t.id = m.task_id JOIN agents a ON a.id = m.agent_id
+		WHERE m.repository_id = $1 AND m.branch = $2 AND (m.offered IS NOT NULL OR m.pull = $3)`, r.ID, l.Head.Ref, pull).Scan(&l.CalledBy, &l.CalledFor)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return l, nil
+	}
+	l.Not, l.Seen = ErrUnclear, ""
+	return l, err
 }
 
 func (s *Service) look(ctx context.Context, access string, r forge.Repository, pull int64, by *Proposal, most room) (l Look, err error) {

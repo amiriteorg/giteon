@@ -107,7 +107,9 @@ link to another place, or that Git doesn't show what is in it.
   Nobody can merge it on the page, as it isn't at the commit that the agent has named. If somebody then gives the issue of the agent
   that it really belongs to again, the page of that issue doesn't mention it until the agent proposes again. If somebody has closed it by then, the agent
   can open another one.
-- If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it.
+- If somebody closes a proposal, gives the issue again, and then opens the proposal again in the forge, the page doesn't mention it. On its own
+  page, it is a pull request like those of people, and the record only says who has merged it.
+- While Giteon doesn't know whether an agent has proposed a pull request, nobody can merge it on its page either.
 - An organization can let somebody write who may not see pull requests. If they give an issue again, a proposal that somebody has closed
   stays on the page until somebody gives the issue who may see it.
 - If a picture becomes a link, and the forge's answer ended exactly between the two without any error, the page would only say that the picture is gone.

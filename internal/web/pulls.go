@@ -3,6 +3,8 @@ package web
 import (
 	"context"
 	"errors"
+	"html"
+	"html/template"
 	"net/http"
 	"slices"
 	"strconv"
@@ -14,8 +16,14 @@ import (
 
 const (
 	mostSaid  = 100     // comments and reviews, the last ones
-	mostWords = 4 << 20 // bytes of HTML in all of them. Others are there as somebody has written them
+	mostWords = 4 << 20 // bytes of HTML in all of them
 )
+
+// space is what is left on a page for what people have written.
+type space struct {
+	read int // bytes that Giteon reads as Markdown. What comes then is there as somebody has written it
+	made int // and bytes of HTML that it writes. What doesn't fit is only in the forge
+}
 
 // pullPage is about a pull request: what it changes, what people say about it, and the form that merges it. Where its texts and files lead,
 // it is the page of its last commit.
@@ -40,10 +48,11 @@ type pullPage struct {
 // words are what somebody has written to others.
 type words struct {
 	Prose   *prose
-	Written string // where the text is as somebody has written it
-	Plain   string // the same here, if there is no page of it
+	Written string        // where the text is as somebody has written it
+	Plain   template.HTML // the same here, if there is no page of it
 	Unseen  bool
 	Cut     bool
+	Long    bool // there is no room for it
 }
 
 // said is a comment or a review.
@@ -124,20 +133,30 @@ func (s *site) readPull(ctx context.Context, access string, p *pullPage, number 
 		return forge.ErrSignedOut
 	}
 	p.Unread, p.Silent = errs[0] != nil, more || errs[1] != nil || errs[2] != nil
+	if p.Look.Title != "" { // the forge has said this one last, and the form is about it
+		p.Title, p.Unseen = inProse(p.Look.Title)
+	}
 	p.listen(comments, reviews)
 	return nil
 }
 
 // readWorkOf finds out what it changes. What is decided already doesn't change any more, so there is nothing to check then.
 func (s *site) readWorkOf(ctx context.Context, access string, p *pullPage, number int64, by *tasks.Proposal) (err error) {
-	if p.Look, err = s.tasks.LookAt(ctx, access, p.Repository, number, by); err != nil {
+	p.Look, err = s.tasks.LookAt(ctx, access, p.Repository, number, by)
+	if p.Open() { // later, the branch can be anywhere
+		p.Commit.ID, p.At = p.Look.Head.ID, p.Look.Head.ID
+	}
+	if err != nil {
 		return err
 	}
-	p.Commit.ID, p.At, p.History, p.Change = p.Look.Head.ID, p.Look.Head.ID, &codeHistory{List: p.Look.Commits, All: p.Look.All}, &codeChange{}
+	if p.History, p.Change = (&codeHistory{List: p.Look.Commits, All: p.Look.All}), (&codeChange{}); errors.Is(p.Look.Not, tasks.ErrUnclear) {
+		p.By, p.For = p.Look.CalledBy, p.Look.CalledFor
+	}
 	const it = "This pull request"
 	file := func(name string) string { return p.fileAt(name, p.Commit.ID) }
 	if p.Open() {
-		if p.Change.show(p.Look.Files, p.Look.Cut, p.Look.Part, it, file); p.Change.Odd && p.Look.Seen != "" {
+		p.Change.show(p.Look.Files, p.Look.Cut, p.Look.Part, it, file)
+		if (p.Change.Odd || p.Look.All > len(p.Look.Commits)) && p.Look.Seen != "" { // somebody has to see all that they merge
 			p.Look.Not, p.Look.Seen = tasks.ErrLong, ""
 		}
 		return nil
@@ -172,7 +191,11 @@ func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
 	}
 	var all []one
 	for _, c := range comments {
-		all = append(all, one{said{By: c.User.Login, Does: "wrote", At: c.At, Later: c.UpdatedAt.Sub(c.At) > time.Second, Address: c.HTMLURL}, c.Text, c.Cut})
+		its := one{said{By: c.User.Login, Does: "wrote", At: c.At, Later: c.UpdatedAt.Sub(c.At) > time.Second, Address: c.HTMLURL}, c.Text, c.Cut}
+		if c.Before != "" {
+			its.By, its.Does = c.Before, "wrote on another server"
+		}
+		all = append(all, its)
 	}
 	for _, r := range reviews {
 		does := map[string]string{"APPROVED": "approves it", "REQUEST_CHANGES": "asks for changes", "COMMENT": "wrote"}[r.State]
@@ -181,13 +204,15 @@ func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
 		}
 		if r.Dismissed {
 			does += ", which doesn't count any more"
+		} else if !r.Official && r.State != "COMMENT" { // from somebody who may only read, or there is a later one
+			does += ", which the forge doesn't count"
 		}
 		all = append(all, one{said{By: r.User.Login, Does: does, At: r.At, Before: r.Commit != "" && p.Commit.ID != "" && r.Commit != p.Commit.ID, Lines: r.Lines, Address: r.HTMLURL}, r.Text, r.Cut})
 	}
 	slices.SortStableFunc(all, func(a, b one) int { return a.At.Compare(b.At) })
 	p.Earlier = max(0, len(all)-mostSaid)
 	all = all[p.Earlier:]
-	left := mostWords
+	left := space{read: longestProse, made: mostWords}
 	p.Text = p.words(p.Issue.Text, p.Issue.Cut, "", &left)
 	p.Said = make([]said, len(all))
 	for i, one := range slices.Backward(all) { // if there is too much, the last ones are more important
@@ -197,24 +222,30 @@ func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
 }
 
 // words makes a page of a text, as long as there is something left for that. Own keeps its anchors apart from those of others.
-func (p *pullPage) words(text string, cut bool, own string, left *int) words {
+func (p *pullPage) words(text string, cut bool, own string, left *space) words {
 	if text == "" {
 		return words{}
 	}
-	if !p.AsText {
+	if !p.AsText && len(text) <= left.read {
+		left.read -= len(text)
 		made, err := readProse(text, whereTo{link: func(to string) string { return p.leads("", to) }, picture: func(to string) string {
 			if p.Commit.ID == "" {
 				return ""
 			}
 			return p.shows("", to)
 		}, own: own})
-		if err == nil && len(made.HTML) <= *left {
-			*left -= len(made.HTML)
+		if err == nil && len(made.HTML) <= left.made {
+			left.made -= len(made.HTML)
 			return words{Prose: &made, Written: p.Itself() + "?as=text", Unseen: made.Unseen, Cut: cut}
 		}
 	}
 	shown, unseen := inProse(text)
-	return words{Plain: shown, Unseen: unseen, Cut: cut}
+	plain := html.EscapeString(shown)
+	if len(plain) > left.made {
+		return words{Long: true}
+	}
+	left.made -= len(plain)
+	return words{Plain: template.HTML(plain), Unseen: unseen, Cut: cut}
 }
 
 // Number is what the forge calls it, for people.
@@ -232,6 +263,9 @@ func (p *pullPage) Merged() bool { return p.Look.Merged || p.Issue.PullRequest.M
 
 // Late says that the forge isn't done with the last push.
 func (p *pullPage) Late() bool { return errors.Is(p.Look.Not, tasks.ErrLate) }
+
+// Unclear says that nobody knows whether an agent has proposed it.
+func (p *pullPage) Unclear() bool { return errors.Is(p.Look.Not, tasks.ErrUnclear) }
 
 // Copy says that it comes from somebody's copy of the repository.
 func (p *pullPage) Copy() bool { return p.Look.Head.Ref != "" && p.Look.Head.Repository != p.ID }
@@ -251,8 +285,10 @@ func (p *pullPage) Way() string {
 	switch p.MergeStyle {
 	case "squash":
 		return "The forge makes one commit of all that is in it."
-	case "rebase", "rebase-merge":
+	case "rebase":
 		return "The forge puts its commits after the last one on " + into + "."
+	case "rebase-merge":
+		return "The forge puts its commits after the last one on " + into + ", and adds one that says so."
 	case "fast-forward-only":
 		return "The commits stay as they are."
 	}
@@ -280,6 +316,10 @@ func (p *pullPage) Why() string {
 	case tasks.ErrTangled:
 		return "Merging it could do more than its lines say, because there are merges or many commits in it, or because of how this repository merges. " +
 			"Its author can put the work onto the last commit on " + into + " as one commit. Or somebody merges it in the forge."
+	}
+	if p.Unclear() {
+		return p.By + " is proposing this, or has tried to and the forge didn't answer. Load the page again in a minute. If it still says so then, " +
+			"give the issue to agents again, and Giteon asks the forge. Or merge it in the forge."
 	}
 	return ""
 }

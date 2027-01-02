@@ -523,7 +523,7 @@ func refusal(err error) string {
 		"required status checks":     "A check that this branch needs hasn't passed.",
 		"requested changes":          "Somebody has asked for changes first, in the pull request.",
 		"official review requests":   "Somebody still has to review it, in the pull request.",
-		"behind the base branch":     "The agent has to bring in what is new on the branch first.",
+		"behind the base branch":     "What is new on the branch has to be in the proposal first.",
 		"protected files":            "It changes files that are protected.",
 		"not an allowed merge style": "The repository doesn't allow its usual way of merging. An administrator can change that in the forge.",
 		"requires signed commits":    "The branch needs signed commits, and the forge couldn't sign this one.",

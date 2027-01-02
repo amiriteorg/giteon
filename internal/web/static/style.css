@@ -319,11 +319,11 @@ del { background: light-dark(#ffe6e3, #2b1518); }
 .talk > ol > li { padding-block: 1.3rem; }
 .talk > ol > li + li { border-block-start: 1px solid var(--line); }
 .talk > ol > li:last-child { padding-block-end: 0; }
-.talk .says { padding-inline: var(--side) var(--gap); color: var(--quiet); }
-.talk .says b { color: var(--ink); }
-.talk .prose, .talk .text { padding: .5rem var(--gap) 0 var(--side); border: 0; }
+.talk .told { padding-inline: var(--side) var(--gap); color: var(--quiet); }
+.talk .told b { color: var(--ink); }
+/* Only what Giteon says stands at the edge. Nothing in a text gets out of its line, so nobody can write a comment that looks like two. */
+.talk .prose, .talk .text { margin: .7rem var(--gap) 0 var(--side); padding: 0 0 0 1.1rem; border: 0; border-inline-start: 2px solid var(--line); }
 .talk .prose h2 { font-size: 1.7rem; }
-.talk .text { margin-block-start: 0; }
 .talk .note { padding-block: .6rem 0; }
 .talk .problem { margin-block: .8rem .2rem; }
 .own-commits { border-block-start: 1px solid var(--line); }

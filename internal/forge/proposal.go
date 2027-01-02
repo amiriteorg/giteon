@@ -21,6 +21,7 @@ type Issue struct {
 	State       string    `json:"state"`
 	HTMLURL     string    `json:"html_url"`
 	User        User      `json:"user"`
+	Before      string    `json:"original_author"` // as in a comment
 	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	PullRequest *struct {
@@ -46,6 +47,7 @@ func (c *Client) PullIssue(ctx context.Context, access string, r Repository, num
 	if err == nil && (i.Number != number || i.PullRequest == nil || i.State != "open" && i.State != "closed") {
 		err = fmt.Errorf("%w: no pull request where there should be one", ErrUnavailable)
 	}
+	i.Title, _ = whole(i.Title)
 	i.Text, i.Cut = whole(i.Text)
 	return i, err
 }
