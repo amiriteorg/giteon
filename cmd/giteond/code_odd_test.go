@@ -593,6 +593,15 @@ func TestSlowReaders(t *testing.T) {
 		if (size > 1<<20) != (name == "long") {
 			t.Errorf("the %s page has %d KB", name, size>>10)
 		}
+		five := func() time.Duration {
+			t.Helper()
+			began := time.Now()
+			for range 5 {
+				s.want(t, b, address, 200)
+			}
+			return time.Since(began)
+		}
+		alone := five()
 		goOn := make(chan struct{})
 		var all sync.WaitGroup
 		got := 0
@@ -611,12 +620,8 @@ func TestSlowReaders(t *testing.T) {
 				t.Errorf("one more: %s", text)
 			}
 		}
-		began := time.Now()
-		for range 5 {
-			s.want(t, b, address, 200)
-		}
-		if took := time.Since(began); took > 2*time.Second {
-			t.Errorf("meanwhile, others need %v for five pages", took)
+		if took := five(); took > 2*alone+time.Second {
+			t.Errorf("meanwhile, others need %v for five pages, and %v before", took, alone)
 		}
 		close(goOn)
 		all.Wait()
