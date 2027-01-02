@@ -249,6 +249,11 @@ func TestListsAfterATask(t *testing.T) {
 	if text := row(); !strings.Contains(text, "1 proposal") || !strings.Contains(text, "fixer, scout") {
 		t.Errorf("control: %s", text)
 	}
+	w.change(func(c *content) { c.issues[0].state = "closed" }) // as a merge does it
+	if text := plainText(w.want(t, w.alice, "/repositories/1/issues?state=closed", 200)); !strings.Contains(text, "1 proposal") || strings.Contains(text, "fixer") {
+		t.Errorf("when the issue is closed: %s", text)
+	}
+	w.change(func(c *content) { c.issues[0].state = "open" })
 	if status, _ := w.post(t, w.alice, page7+"/end", url.Values{}); status != 303 {
 		t.Fatalf("ending it = %d", status)
 	}
@@ -602,12 +607,12 @@ func TestNewIssue(t *testing.T) {
 		t.Errorf("without a session = %d %s", status, body)
 	}
 
-	status, to := w.post(t, w.bob, list, url.Values{"title": {"  Count \r\n the gulls "}, "text": {"All\r\nof them."}})
+	status, to := w.post(t, w.bob, list, url.Values{"title": {" \u00a0Count\r\nthe  gulls\u3000? "}, "text": {"All\r\nof them."}})
 	if status != 303 || to != "/repositories/1/tasks/9" || count() != 3 {
 		t.Fatalf("a new issue = %d %s", status, to)
 	}
 	w.forge.set(func() {
-		if one := w.forge.content[1].issues[2]; one.title != "Count the gulls" || one.text != "All\nof them." || one.by != bob {
+		if one := w.forge.content[1].issues[2]; one.title != "Count the  gulls\u3000?" || one.text != "All\nof them." || one.by != bob {
 			t.Errorf("the forge has %+v", one)
 		}
 	})
@@ -617,7 +622,7 @@ func TestNewIssue(t *testing.T) {
 	}
 
 	w.change(func(c *content) { c.lost = true })
-	if status, body := w.post(t, w.alice, list, url.Values{"title": {"Lost"}, "text": {"Text"}}); status != 422 || problemOf(body) != "The forge didn't say whether it did that. Look before you try again." || draft(body) != "Text" {
+	if status, body := w.post(t, w.alice, list, url.Values{"title": {"Lost"}, "text": {"Text"}}); status != 422 || !strings.HasPrefix(problemOf(body), "The forge didn't say whether it did that. Look before you try again. <a") || links(body)["See the newest issues"] != list || draft(body) != "Text" {
 		t.Errorf("without an answer = %d %s", status, problemOf(body))
 	}
 	w.forge.set(func() { w.forge.archived = 1 })
@@ -800,11 +805,30 @@ func TestSendingItTwice(t *testing.T) {
 			}
 		}
 
+		// A review, or that somebody closes it, is an answer too, although it isn't among the comments.
+		n := len(w.said(number))
+		if status, _ := say(w.alice, "Yes"); status != 303 || len(w.said(number)) != n {
+			t.Errorf("control: again without an answer = %d, and the forge has %q", status, w.said(number))
+		}
+		w.change(func(c *content) {
+			if number == 5 {
+				c.pulls[0].reviews = []map[string]any{says(3, "carol", "Not yet", 0, map[string]any{"state": "REQUEST_CHANGES", "submitted_at": time.Now()})}
+			} else {
+				c.issues[0].events = []map[string]any{{"id": 1000, "type": "close", "created_at": time.Now()}}
+			}
+		})
+		if status, _ := say(w.alice, "Yes"); status != 303 || len(w.said(number)) != n+1 {
+			t.Errorf("after something else = %d, and the forge has %q", status, w.said(number))
+		}
+		w.change(func(c *content) {
+			c.pulls[0].comments, c.issues[0].comments = c.pulls[0].comments[:min(2, len(c.pulls[0].comments))], c.issues[0].comments[:min(2, len(c.issues[0].comments))]
+		})
+
 		// If Giteon can't look first, it sends nothing.
 		w.forge.set(func() {
 			w.forge.refuse = func(call string) bool { return strings.HasPrefix(call, "GET ") && strings.HasSuffix(call, "/comments") }
 		})
-		if status, body := say(w.alice, "Third <b>"); status != 422 || len(w.said(number)) != 2 || draft(body) != "Third <b>" || problemOf(body) != "The forge doesn't answer now, so nothing is sent. Try again in a moment." {
+		if status, body := say(w.alice, "Third <b>"); status != 422 || len(w.said(number)) != 2 || draft(body) != "Third <b>" || problemOf(body) != "The forge doesn't answer now, so Giteon hasn't sent this. If you have sent it before, look whether it is there already." {
 			t.Errorf("if Giteon can't look first = %d %s, and the forge has %q", status, body, w.said(number))
 		}
 		w.forge.set(func() { w.forge.refuse = nil })
@@ -820,12 +844,20 @@ func TestSendingItTwice(t *testing.T) {
 	if status, to := w.post(t, w.alice, page7+"/comment", url.Values{"text": {"Enough"}}); status != 303 || len(w.said(7)) != 81 {
 		t.Errorf("after too much = %d %s, and the forge has %d", status, problemOf(to), len(w.said(7)))
 	}
+	w.change(func(c *content) {
+		for _, one := range c.issues[0].comments[:80] {
+			one["updated_at"] = longAgo
+		}
+	})
+	if status, to := w.post(t, w.alice, page7+"/comment", url.Values{"text": {"Enough"}}); status != 303 || len(w.said(7)) != 81 {
+		t.Errorf("again, when too much is old = %d %s, and the forge has %d", status, problemOf(to), len(w.said(7)))
+	}
 
 	// An issue needs the same title and the same text.
 	form := func(title, text string) url.Values { return url.Values{"title": {title}, "text": {text}} }
 	began := count()
 	w.change(func(c *content) { c.lost = true })
-	if status, body := w.post(t, w.alice, "/repositories/1/issues", form("Gulls", "All\r\nof them")); status != 422 || problemOf(body) != unsure {
+	if status, body := w.post(t, w.alice, "/repositories/1/issues", form("Gulls", "All\r\nof them")); status != 422 || !strings.HasPrefix(problemOf(body), unsure+" <a") {
 		t.Fatalf("control: without an answer = %d %s", status, body)
 	}
 	w.change(func(c *content) { c.lost = false })
@@ -841,9 +873,21 @@ func TestSendingItTwice(t *testing.T) {
 			t.Errorf("control: %v = %d %s, and the forge has %d", next.of, status, to, count())
 		}
 	}
-	w.change(func(c *content) { c.issues[len(c.issues)-1].opened = time.Now().Add(-time.Hour) })
-	if status, _ := w.post(t, w.alice, "/repositories/1/issues", form("Terns", "All")); status != 303 || count() != began+6 {
-		t.Errorf("one that is old = %d, and the forge has %d", status, count())
+	for i, tc := range []struct {
+		what   string
+		change func(i *issue)
+		more   int
+	}{
+		{"as it is (control)", func(*issue) {}, 0},
+		{"old", func(i *issue) { i.opened = time.Now().Add(-time.Hour) }, 1},
+		{"from another server", func(i *issue) { i.before = "alice" }, 2},
+		{"closed", func(i *issue) { i.state = "closed" }, 3},
+		{"answered", func(i *issue) { i.comments = []map[string]any{says(1, "bob", "Yes", 0, nil)} }, 4},
+	} {
+		w.change(func(c *content) { tc.change(&c.issues[len(c.issues)-1]) })
+		if status, _ := w.post(t, w.alice, "/repositories/1/issues", form("Terns", "All")); status != 303 || count() != began+5+tc.more {
+			t.Errorf("%d: one that is %s = %d, and the forge has %d", i, tc.what, status, count())
+		}
 	}
 }
 
@@ -920,10 +964,10 @@ func TestNoPageAfterAForm(t *testing.T) {
 	web.LongestAnswer = time.Second
 	w := newWork(t)
 	w.change(func(c *content) { c.lost = true })
-	slow := time.Duration(0)
+	slow, sent := time.Duration(0), false
 	w.forge.set(func() {
 		w.forge.refuse = func(call string) bool {
-			if call == "GET /api/v1/repos/owner/repo-1/issues/7" {
+			if sent = sent || strings.HasPrefix(call, "POST "); sent && call == "GET /api/v1/repos/owner/repo-1/issues/7" {
 				time.Sleep(slow)
 			}
 			return false
@@ -932,7 +976,7 @@ func TestNoPageAfterAForm(t *testing.T) {
 	if status, body := w.post(t, w.alice, page7+"/comment", url.Values{"text": {"First"}}); status != 422 || draft(body) != "First" {
 		t.Errorf("control: a quick one = %d %s", status, body)
 	}
-	w.forge.set(func() { slow = 3 * time.Second })
+	w.forge.set(func() { slow, sent = 3*time.Second, false })
 	began := time.Now()
 	if status, body := w.post(t, w.alice, page7+"/comment", url.Values{"text": {"Second"}}); status != 422 || !strings.Contains(plainText(body), unsure) || time.Since(began) > 2*time.Second {
 		t.Errorf("a slow one = %d %s after %v", status, body, time.Since(began))
@@ -971,9 +1015,141 @@ func TestClosingEndsTheTask(t *testing.T) {
 	}
 	does(w.alice, "close") // there is nothing to end
 	does(w.alice, "reopen")
-	w.give(t, "fixer")
-	id = w.task(t, "fixer")
+	again := func() {
+		t.Helper()
+		w.change(func(c *content) { c.lost, c.issues[0].state = false, "open" })
+		w.forge.set(func() { w.forge.refuse = nil })
+		w.give(t, "fixer")
+		id = w.task(t, "fixer")
+		get(200)
+	}
+	again()
+
+	// Somebody closes it in the forge. Nothing has ended then, and who may write opens it again or ends it.
+	w.change(func(c *content) { c.issues[0].state = "closed" })
+	get(409)
+	if body := w.want(t, w.alice, page7, 200); !strings.Contains(plainText(body), "so nobody works on it now. If somebody opens it again, the agents go on.") || !strings.Contains(body, page7+"/end") {
+		t.Errorf("closed in the forge: %s", body)
+	}
+	if body := w.want(t, w.bob, page7, 200); strings.Contains(body, page7+"/end") {
+		t.Errorf("who may only read could end it: %s", body)
+	}
+	does(w.alice, "reopen")
 	get(200)
+	w.change(func(c *content) { c.issues[0].state = "closed" })
+	does(w.alice, "end")
+	if body := w.want(t, w.alice, page7, 200); !strings.Contains(plainText(body), "so nobody works on it any more.") || strings.Contains(body, page7+"/end") {
+		t.Errorf("closed and ended: %s", body)
+	}
+	does(w.bob, "reopen")
+	get(409)
+
+	// The forge closes it, and its answer is lost.
+	again()
+	w.change(func(c *content) { c.lost = true })
+	if status, body := w.post(t, w.alice, page7+"/close", url.Values{}); status != 422 || problemOf(body) != "The forge didn't say whether it did that. Look before you try again." || w.state(7) != "closed" {
+		t.Errorf("without an answer = %d %s, and it is %s", status, problemOf(body), w.state(7))
+	}
+	w.change(func(c *content) { c.lost = false })
+	does(w.bob, "reopen")
+	get(409)
+
+	// The browser goes away while the forge does it.
+	again()
+	came, goOn := make(chan bool, 1), make(chan bool)
+	w.forge.set(func() {
+		w.forge.refuse = func(call string) bool {
+			if strings.HasPrefix(call, "PATCH ") {
+				came <- true
+				<-goOn
+			}
+			return false
+		}
+	})
+	ctx, giveUp := context.WithCancel(t.Context())
+	gone := make(chan error)
+	go func() {
+		r, _ := http.NewRequestWithContext(ctx, "POST", w.URL+page7+"/close", nil)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		_, err := w.alice.Do(r)
+		gone <- err
+	}()
+	<-came
+	giveUp()
+	if err := <-gone; err == nil {
+		t.Fatal("control: the browser got an answer")
+	}
+	time.Sleep(50 * time.Millisecond) // until Giteon knows that it is gone
+	close(goOn)
+	for range 100 {
+		if text := plainText(w.want(t, w.alice, page7, 200)); strings.Contains(text, "so nobody works on it any more.") {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	does(w.bob, "reopen")
+	get(409)
+
+	// What the forge refuses ends nothing.
+	again()
+	w.change(func(c *content) { c.issues[0].needs = 8 })
+	if status, _ := w.post(t, w.alice, page7+"/close", url.Values{}); status != 422 || w.state(7) != "open" {
+		t.Errorf("closing what needs another = %d, and it is %s", status, w.state(7))
+	}
+	get(200)
+}
+
+// What becomes of a form doesn't say whether something exists that the person may not see, and a form for an issue does nothing with a pull
+// request.
+func TestFormsForWhatIsNotThere(t *testing.T) {
+	w := newPull(t)
+	w.change(func(c *content) { c.issues[0].by = bob })
+	send := func(c *http.Client, path string) (int, string) {
+		t.Helper()
+		status, body := w.post(t, c, path, url.Values{"text": {"Hello"}, "agent": {"1"}, "seen": {"x"}})
+		return status, regexp.MustCompile(`/repositories/1/(tasks|pulls)/[0-9]+`).ReplaceAllString(body, "")
+	}
+	for _, path := range []string{page5 + "/close", page5 + "/comment", page5 + "/merge"} {
+		if status, _ := send(w.bob, path); status == 404 {
+			t.Errorf("control: who sees it gets 404 for %s", path)
+		}
+	}
+	w.change(func(c *content) { c.blind, c.pulls[0].state, c.pulls[0].comments = bob, "open", nil })
+	for _, name := range []string{"close", "comment", "merge"} {
+		there, page := send(w.bob, page5+"/"+name)
+		missing, other := send(w.bob, "/repositories/1/pulls/99/"+name)
+		if there != 404 || missing != 404 || page != other {
+			t.Errorf("%s: %d and %d\n%s\n%s", name, there, missing, plainText(page), plainText(other))
+		}
+	}
+	w.change(func(c *content) { c.blind = 0 })
+
+	// The other kind.
+	w.change(func(c *content) { c.pulls[0].state = "closed" })
+	for _, name := range []string{"close", "reopen", "comment", "give", "end", "merge"} {
+		if status, _ := send(w.alice, "/repositories/1/tasks/5/"+name); status != 404 || w.state(5) != "closed" || len(w.said(5)) != 0 {
+			t.Errorf("for a pull request at the address of an issue, %s = %d, it is %s and has %q", name, status, w.state(5), w.said(5))
+		}
+	}
+	for _, name := range []string{"close", "comment", "merge"} {
+		if status, _ := send(w.alice, "/repositories/1/pulls/7/"+name); status != 404 || w.state(7) != "open" || len(w.said(7)) != 0 {
+			t.Errorf("for an issue at the address of a pull request, %s = %d, it is %s and has %q", name, status, w.state(7), w.said(7))
+		}
+	}
+	for path, want := range map[string]string{page7 + "/comment": "303", page7 + "/close": "303"} {
+		if status, _ := send(w.alice, path); fmt.Sprint(status) != want {
+			t.Errorf("control: %s = %d", path, status)
+		}
+	}
+
+	// If the forge doesn't say whether it is there, nothing happens, and the text stays.
+	w.forge.set(func() {
+		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues/5" }
+	})
+	w.change(func(c *content) { c.pulls[0].state = "open" })
+	if status, body := send(w.alice, page5+"/comment"); status != 422 || len(w.said(5)) != 0 || !strings.Contains(plainText(body), "The forge doesn't answer now, so nothing has happened. Try again in a moment.") || !strings.Contains(body, `<div class="text">Hello</div>`) {
+		t.Errorf("without an answer = %d %s", status, body)
+	}
 }
 
 // An organization can let people see issues without the pull requests. They hear nothing about what agents propose.
@@ -1009,14 +1185,46 @@ func TestProposalsAreForThoseWhoSeePullRequests(t *testing.T) {
 			t.Errorf("control: %s has for Alice: %s", path, text)
 		}
 	}
+	// Some forges say it in another way.
+	w.forge.set(func() { w.forge.forbid = func(call string) bool { return strings.HasSuffix(call, "/repo-1/issues") } })
+	if text := plainText(w.want(t, w.bob, page7, 200)); len(all(text)) != 0 || !strings.Contains(text, "Count the waves") {
+		t.Errorf("if the forge refuses the list, the page says %q: %s", all(text), text)
+	}
+	w.forge.set(func() { w.forge.forbid = nil })
+
+	// Nor do they hear of one that is over, or that nobody knows about.
+	w.change(func(c *content) { c.pulls[len(c.pulls)-1].state = "closed" })
+	w.give(t, "fixer")
+	for _, tc := range []struct{ what, sql, alice string }{
+		{"is over", "", "fixer proposed"},
+		{"is on its way", "UPDATE task_agents SET branch = 'agents/fixer/x', offered = '" + name("x") + "', newest = 0, busy_until = now() + interval '1 hour'", "fixer is proposing something at the moment"},
+		{"has no answer", "UPDATE task_agents SET busy_until = now() - interval '1 minute'", "There may be a pull request that isn't on this page."},
+	} {
+		if tc.sql != "" {
+			w.exec(t, tc.sql)
+		}
+		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, tc.alice) || strings.Contains(text, "A person decides which one gets in.") {
+			t.Errorf("control: of one that %s, Alice hears: %s", tc.what, text)
+		}
+		text := plainText(w.want(t, w.bob, page7, 200))
+		if strings.Contains(text, "propos") && !strings.Contains(text, "They can propose something until") || strings.Contains(text, "proposed") || strings.Contains(text, "proposing") || strings.Contains(text, "There may be") || !strings.Contains(text, "fixer hasn't read it yet") {
+			t.Errorf("of one that %s, who may not see pull requests hears: %s", tc.what, text)
+		}
+	}
+	w.exec(t, "UPDATE task_agents SET branch = NULL, offered = NULL, newest = NULL, busy_until = NULL")
+	w = newWork(t)
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	w.change(func(c *content) { c.blind = bob })
+
 	// If the forge doesn't say whether somebody may see them, they don't.
 	w.forge.set(func() {
 		w.forge.refuse = func(call string) bool {
 			return strings.Contains(call, "/repo-1/pulls") || strings.HasSuffix(call, "/repo-1/issues")
 		}
 	})
-	for path, status := range map[string]int{page7: 503, "/repositories/1": 200} {
-		if text := plainText(w.want(t, w.bob, path, status)); len(all(text)) != 0 {
+	for path, says := range map[string]string{page7: "Giteon couldn't read what agents propose, because the forge didn't answer.", "/repositories/1": "Giteon couldn't read the pull requests"} {
+		if text := plainText(w.want(t, w.bob, path, 200)); len(all(text)) != 0 || !strings.Contains(text, says) {
 			t.Errorf("without an answer, %s says %q: %s", path, all(text), text)
 		}
 	}

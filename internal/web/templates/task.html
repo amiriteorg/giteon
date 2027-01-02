@@ -18,6 +18,9 @@
   {{- if and .Changed .Going}}
   <p class="problem">The issue has changed since {{with .By}}{{.}}{{else}}somebody{{end}} gave it to agents. They can't go on until somebody has read it and given it to them again.</p>
   {{- end}}
+  {{- if .Untold}}
+  <p class="problem">Giteon couldn't read what agents propose, because the forge didn't answer. Load the page again in a moment.</p>
+  {{- end}}
   {{- with .Task}}{{range .Unclear}}
   {{- if .AtWork}}
   <p class="problem">{{.Agent.Name}} is proposing something at the moment. It isn't on this page yet.</p>
@@ -142,7 +145,7 @@
         <h2>{{if .Going}}Agents on it{{else}}Agents{{end}}</h2>
         {{- if .Task}}
         <p>{{if .Going}}{{with .By}}{{.}} gave it to them{{else}}Somebody gave it to them{{end}} on <time datetime="{{.Task.GivenAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.Task.GivenAt.Format "2 January 2006"}}</time>. They can propose something until <time datetime="{{.Task.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Task.Until.Format "2 January 2006"}}</time>.
-          {{- else if ne .Issue.State "open"}}The issue is closed, so nobody works on it any more.
+          {{- else if ne .Issue.State "open"}}The issue is closed, so nobody works on it {{if .Task.Open}}now. If somebody opens it again, the agents go on{{else}}any more{{end}}.
           {{- else}}It has ended. Nobody can propose anything now.{{end}}</p>
         {{- if .Going}}
         <ul>
@@ -150,9 +153,9 @@
           <li><span class="dot{{if $page.Away .Agent.ID}} off{{end}}"></span>{{.Agent.Name}} <span>{{if $page.Away .Agent.ID}}may not work here any more{{else if .Proposal}}proposed something on <time datetime="{{.Proposal.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.Proposal.At.Format "2 January"}}</time>{{else if .ReadAt}}has read it{{else}}hasn't read it yet{{end}}</span></li>
           {{- end}}
         </ul>
-        {{- if .Permissions.Push}}
-        <form method="post" action="{{$here}}/end"><button class="plain">End it for all</button></form>
         {{- end}}
+        {{- if and .Task.Open .Permissions.Push}}
+        <form method="post" action="{{$here}}/end"><button class="plain">End it for all</button></form>
         {{- end}}
         {{- else}}
         <p>Nobody has given it to agents.</p>

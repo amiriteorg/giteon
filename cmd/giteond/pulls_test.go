@@ -432,9 +432,25 @@ func TestPullRequestOfAnAgent(t *testing.T) {
 		t.Errorf("the page of the issue doesn't lead there: %s", body)
 	}
 	body := w.want(t, w.alice, its, 200)
-	if !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || !strings.Contains(body, `href="`+page7+`"`) {
+	if !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != page7 {
 		t.Errorf("the page doesn't say whose it is: %s", body)
 	}
+	// Somebody can see pull requests without the issues.
+	w.forge.set(func() {
+		w.forge.forbid = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues/7" }
+	})
+	if body := w.want(t, w.alice, its, 200); !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != "" {
+		t.Errorf("without the issue, the page leads there: %s", body)
+	}
+	w.forge.set(func() { w.forge.forbid = nil })
+	w.change(func(c *content) { c.pulls[0].title = "\u00a0" })
+	if body := w.want(t, w.alice, its, 200); !strings.Contains(body, ">No title</h1>") || !strings.Contains(body, "<title>No title ") {
+		t.Errorf("the page of one without a title: %s", body)
+	}
+	if body := w.want(t, w.alice, page7, 200); links(body)["No title"] != its {
+		t.Errorf("beside others, one without a title: %s", body)
+	}
+	w.change(func(c *content) { c.pulls[0].title = "Count them" })
 	seen := w.seenThere(t, its)
 	// What people say about it is only here, and so is the form then.
 	w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Good", 0, nil)} })

@@ -35,6 +35,7 @@ type taskPage struct {
 	Choices []choice      // agents that may work there
 
 	Proposals []*proposal
+	Untold    bool // nobody knows whether this person may see those
 	Beside    []group
 	Problem   string // what was wrong with the form
 
@@ -142,6 +143,10 @@ func (s *site) registerTasks(mux *http.ServeMux) {
 func (s *site) task(r *http.Request) (*subject, *taskPage) {
 	p := &taskPage{codePage: codePage{Here: "issue", AsText: r.URL.Query().Get("as") == "text"}}
 	return &subject{part: "tasks", repository: &p.Repository, problem: &p.Problem,
+		there: func(ctx context.Context, access string, issue int64) error {
+			_, err := s.forge.Issue(ctx, access, p.Repository, issue)
+			return err
+		},
 		read: func(ctx context.Context, access string, person, issue int64) error {
 			return s.readTask(ctx, access, p, person, issue)
 		},
@@ -154,6 +159,7 @@ type subject struct {
 	whole      bool   // there is no number after that, because it is about all of them
 	repository *forge.Repository
 	problem    *string
+	there      func(ctx context.Context, access string, number int64) error         // whether this person can see it at all. Nil if there is no number
 	do         func(ctx context.Context, access string, person, number int64) error // what a form asks for, or nil
 	then       string                                                               // what comes after the address then
 	read       func(ctx context.Context, access string, person, number int64) error
@@ -183,10 +189,18 @@ func (s *site) about(w http.ResponseWriter, r *http.Request, p *subject) {
 			return err
 		}
 		if p.do != nil {
-			if err := p.do(ctx, access, user.ID, number); err == nil {
+			if p.there != nil { // what becomes of the form can say that something exists, and a form could be for something else
+				err = p.there(ctx, access, number)
+			}
+			if errors.Is(err, forge.ErrUnavailable) {
+				err = objection("The forge doesn't answer now, so nothing has happened. Try again in a moment.")
+			} else if err != nil {
+				return err
+			} else if err = p.do(ctx, access, user.ID, number); err == nil {
 				c.to = repositories + here + p.then
 				return nil
-			} else if !errors.Is(err, errNotYet) {
+			}
+			if !errors.Is(err, errNotYet) {
 				if *p.problem = refusal(err); *p.problem == "" {
 					return err
 				}
@@ -258,7 +272,7 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 	each(len(p.Proposals), func(i int) {
 		one := p.Proposals[i]
 		look, err := s.tasks.Look(ctx, access, p.Repository, issue, one.Member)
-		look.Title, _ = inProse(look.Title)
+		look.Title = title(look.Title)
 		if one.Look = look; err != nil {
 			one.Unread = true
 			return
@@ -270,11 +284,12 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 		one.Moved = look.Base.ID != look.Begins
 		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits // which a draft never does
 	})
-	if len(p.Proposals) > 0 && !slices.ContainsFunc(p.Proposals, func(one *proposal) bool { return !one.Unread }) {
-		if may, err := s.seesPulls(ctx, access, p.Repository); err != nil {
+	if given && !slices.ContainsFunc(p.Proposals, func(one *proposal) bool { return !one.Unread }) {
+		may, err := s.seesPulls(ctx, access, p.Repository)
+		if p.Untold = errors.Is(err, forge.ErrUnavailable); err != nil && !p.Untold {
 			return err
 		} else if !may {
-			hide(t)
+			hide(&t)
 			p.Proposals, p.Past, p.Older = nil, nil, false
 		}
 	}
@@ -294,20 +309,21 @@ func (s *site) seesPulls(ctx context.Context, access string, r forge.Repository)
 // asSeen leaves out of tasks what agents have proposed, if the person may not see that.
 func (s *site) asSeen(ctx context.Context, access string, r forge.Repository, list []tasks.Task) error {
 	if !slices.ContainsFunc(list, func(t tasks.Task) bool {
-		return slices.ContainsFunc(t.Members, func(m tasks.Member) bool { return m.Proposal != nil })
+		return len(t.Unclear) > 0 || slices.ContainsFunc(t.Members, func(m tasks.Member) bool { return m.Proposal != nil })
 	}) {
 		return nil
 	} else if may, err := s.seesPulls(ctx, access, r); may || err != nil {
 		return err
 	}
-	for _, t := range list {
-		hide(t)
+	for i := range list {
+		hide(&list[i])
 	}
 	return nil
 }
 
-// hide leaves out of a task what its agents have proposed.
-func hide(t tasks.Task) {
+// hide leaves out of a task what its agents have proposed, or tried to.
+func hide(t *tasks.Task) {
+	t.Unclear = nil
 	for i := range t.Members {
 		t.Members[i].Proposal = nil
 	}

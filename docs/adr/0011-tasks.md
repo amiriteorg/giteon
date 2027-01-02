@@ -129,7 +129,8 @@ link to another place, or that Git doesn't show what is in it.
 - Letters of languages that are written from right to left can still turn the order of a line around.
 - A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. There can be
   more for a while, if some were taken off while they proposed something. The text may have about 28 KB.
-- While an issue is closed, its agents can't go on. If somebody who may write closes it in Giteon, its task has ended. If it is closed in the
+- While an issue is closed, its agents can't go on. If somebody who may write closes it in Giteon, its task has ended, also
+  if the forge doesn't answer then, because it may have closed it. If it is closed in the
   forge, or by merging, Giteon ends nothing. Then whoever has opened the issue can open it again, also if they may only read, and the agents go on
   with the text that somebody has given to them, until the 30 days are over or somebody ends it.
 - Giving again an issue with proposals keeps their beginning and those that are open. An agent whose proposal was closed can make a new one.

@@ -122,6 +122,11 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 				answer(w, 412, map[string]any{"message": "cannot close this issue because it still has open dependencies"})
 			default:
 				i.state = cmp.Or(body["state"], i.state)
+				i.events = append(i.events, map[string]any{"id": 1000 + len(i.events), "type": "close", "created_at": time.Now()})
+				if c.lost {
+					answer(w, 502, nil)
+					return
+				}
 				answer(w, 201, i.answer())
 			}
 			return
@@ -160,6 +165,35 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 			w.Header().Set("X-Total-Count", strconv.Itoa(len(list)))
 			answer(w, 200, list)
 		}
+	})
+	in("GET issues/{number}/timeline", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) { // with what else has happened
+		comments, _ := said(w, r, c)
+		if comments == nil {
+			return
+		}
+		all := slices.Clone(*comments)
+		for _, i := range c.issues {
+			if strconv.FormatInt(i.number, 10) == r.PathValue("number") {
+				all = append(all, i.events...)
+			}
+		}
+		for _, p := range c.pulls {
+			if strconv.FormatInt(p.number, 10) == r.PathValue("number") {
+				for _, one := range p.reviews {
+					all = append(all, map[string]any{"id": 2000 + one["id"].(int), "type": "review", "created_at": one["submitted_at"]})
+				}
+			}
+		}
+		since, _ := time.Parse(time.RFC3339, r.FormValue("since"))
+		all = slices.DeleteFunc(all, func(one map[string]any) bool {
+			at, changed := one["updated_at"].(time.Time)
+			if !changed {
+				at = one["created_at"].(time.Time)
+			}
+			return at.Before(since)
+		})
+		slices.SortStableFunc(all, func(a, b map[string]any) int { return a["created_at"].(time.Time).Compare(b["created_at"].(time.Time)) })
+		answer(w, 200, all)
 	})
 	in("POST issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
 		var body struct{ Body string }
@@ -498,7 +532,7 @@ func TestTask(t *testing.T) {
 		t.Errorf("after merging: %+v", p)
 	}
 	text = plainText(w.want(t, w.alice, page7, 200))
-	for _, part := range []string{"Merged", "Fits onto main, which has changed since", "The issue is closed, so nobody works on it any more."} {
+	for _, part := range []string{"Merged", "Fits onto main, which has changed since", "The issue is closed, so nobody works on it now."} {
 		if !strings.Contains(text, part) {
 			t.Errorf("after merging, the page lacks %q: %s", part, text)
 		}
@@ -1894,7 +1928,7 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			w.forge.set(func() {
 				w.forge.refuse = func(call string) bool {
 					if call == list {
-						if asked++; asked == 2 {
+						if asked++; asked == 3 { // the page has asked first
 							w.change(tc.change)
 						}
 					}
@@ -1994,10 +2028,13 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 		if got := field(t, w.call(t, w.browser(t), "GET", "/api/v1/tasks/"+w.task(t, "scout"), "", 200, apitest.Task, withKey(w.leases["scout"])), "base"); got != name("m2") {
 			t.Errorf("the other begins at %s", got)
 		}
+		if text := page(w); strings.Contains(text, unknown) {
+			t.Errorf("somebody who may not see pull requests hears: %s", text)
+		}
+		w.change(func(c *content) { c.blind = 0 })
 		if text := page(w); !strings.Contains(text, unknown) || strings.Contains(text, "fixer hasn't read it") {
 			t.Errorf("given by somebody who may not see pull requests: %s", text)
 		}
-		w.change(func(c *content) { c.blind = 0 })
 		w.give(t, "scout")
 		if text := page(w); strings.Contains(text, unknown) || !strings.Contains(text, "A One by the agent fixer") || w.seen(t, "fixer") == "" {
 			t.Errorf("given by somebody who may: %s", text)

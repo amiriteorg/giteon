@@ -145,6 +145,32 @@ func TestIssuePages(t *testing.T) {
 		if status, _, _ := send(d, path+"/close", nil); status != http.StatusNotFound || state() != "open" {
 			t.Errorf("somebody else closes %s = %d", path, status)
 		}
+		// The same form again is the same comment, until something else happens there.
+		done := func(after string, want int) {
+			t.Helper()
+			status, _, problem := send(b, path+"/comment", url.Values{"text": {"Done."}})
+			n := 0
+			for _, one := range said() {
+				if one == bob.name+": Done." {
+					n++
+				}
+			}
+			if status != http.StatusSeeOther || n != want {
+				t.Errorf("saying the same about %s after %s = %d %s, and it is there %d times", path, after, status, problem, n)
+			}
+		}
+		done("nothing", 1)
+		done("itself", 1)
+		times := 1
+		if number == "2" {
+			env.api(t, carol, "POST", "/repos/"+repo+"/pulls/2/reviews", map[string]any{"event": "COMMENT", "body": "Not yet."}, http.StatusOK, nil)
+			times++
+			done("a review", times)
+			done("itself", times)
+		}
+		if status, _, _ := send(b, map[string]string{"1": "/pulls/1", "2": "/tasks/2"}[number]+"/close", nil); status != http.StatusNotFound || state() != "open" {
+			t.Errorf("closing %s at the address of the other kind = %d, and it is %s", path, status, state())
+		}
 		if status, _, problem := send(b, path+"/close", nil); status != http.StatusSeeOther || state() != "closed" {
 			t.Errorf("who may write closes %s = %d %s", path, status, problem)
 		}
@@ -157,6 +183,7 @@ func TestIssuePages(t *testing.T) {
 		if number == "2" { // only in the forge, which looks at its branches then
 			env.api(t, bob, "PATCH", "/repos/"+repo+"/issues/2", map[string]any{"state": "open"}, http.StatusCreated, nil)
 		}
+		done("closing and opening it", times+1)
 		// Carol has opened the issue, and not the pull request.
 		if status, _, problem := send(c, path+"/close", nil); number == "1" && (status != http.StatusSeeOther || state() != "closed") ||
 			number == "2" && (status != http.StatusUnprocessableEntity || !strings.HasPrefix(problem, "The forge doesn't let you do that here.") || state() != "open") {

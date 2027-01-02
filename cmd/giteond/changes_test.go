@@ -68,7 +68,8 @@ type issue struct {
 	opened             time.Time
 	locked             bool // somebody has closed it to others
 	comments           []map[string]any
-	needs              int64 // another one that has to be closed first
+	events             []map[string]any // what else has happened, such as that somebody closed it
+	needs              int64            // another one that has to be closed first
 }
 
 // ours returns the hooks that send messages to Giteon.

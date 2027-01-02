@@ -257,10 +257,10 @@ func (s *site) sendOnce(ctx context.Context, person int64, there func(ctx contex
 	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()
 	switch found, err := there(ctx); {
-	case found || errors.Is(err, forge.ErrSignedOut):
-		return err
+	case found:
+		return nil
 	case errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrTooLarge):
-		return objection("The forge doesn't answer now, so nothing is sent. Try again in a moment.")
+		return objection("The forge doesn't answer now, so Giteon hasn't sent this. If you have sent it before, look whether it is there already.")
 	}
 	return unsent(send(ctx)) // others can write too much meanwhile, or the person may not see it. Then the forge says what they may
 }
@@ -271,14 +271,20 @@ func (s *site) open(ctx context.Context, access string, p *codePage, person, num
 	if p.Archived { // the forge wouldn't mind
 		return objection("This repository is archived, so nobody can change anything in it.")
 	}
+	until, _ := ctx.Deadline()
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), until) // both or none, also if the browser goes away
+	defer cancel()
 	err := unsent(s.forge.Open(ctx, access, p.Repository, number, open))
-	if err != nil || open || !p.Permissions.Push {
+	if open || !p.Permissions.Push || err != nil && !errors.Is(err, errUnsure) { // the forge may have closed it without saying so
 		return err
-	} else if err = s.tasks.End(ctx, person, p.Repository, number); errors.Is(err, tasks.ErrNoTask) {
-		return nil
+	} else if ended := s.tasks.End(ctx, person, p.Repository, number); ended != nil && !errors.Is(ended, tasks.ErrNoTask) {
+		return ended
 	}
 	return err
 }
+
+// errUnsure means that nobody knows whether the forge has done something.
+const errUnsure = objection("The forge didn't say whether it did that. Look before you try again.")
 
 // unsent says why the forge didn't take something.
 func unsent(err error) error {
@@ -295,5 +301,5 @@ func unsent(err error) error {
 	case errors.As(err, &refused):
 		return objection("The forge doesn't take this now. Look at it there.")
 	}
-	return objection("The forge didn't say whether it did that. Look before you try again.")
+	return errUnsure
 }

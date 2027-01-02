@@ -8,7 +8,7 @@
   </div>
   {{- if .New}}
   {{- with .Problem}}
-  <p class="problem" role="alert">{{.}}</p>
+  <p class="problem" role="alert">{{.}}{{if $.Unsure}} <a href="{{$.OpenOnes}}">See the newest issues</a>{{end}}</p>
   {{- end}}
   <section class="talk say" aria-label="A new issue">
     {{- if not .Talks}}

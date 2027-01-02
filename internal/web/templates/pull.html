@@ -65,7 +65,7 @@
         {{- end}}
         {{- end}}
         {{- if .By}}
-        <p><span class="dot"></span> The agent {{.By}} {{if .Unclear}}may have proposed{{else}}proposes{{end}} it for an issue. <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a></p>
+        <p><span class="dot"></span> The agent {{.By}} {{if .Unclear}}may have proposed{{else}}proposes{{end}} it for an issue.{{if .For}} <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a>{{end}}</p>
         {{- end}}
         {{- if .Mergeable}}
         <p><a class="button" href="#merge">Merge it below</a></p>

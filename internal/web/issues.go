@@ -28,6 +28,7 @@ type issuePage struct {
 	New     bool // there is a form
 	Name    string
 	Problem string
+	Unsure  bool // it can be there
 	talk
 }
 
@@ -48,7 +49,7 @@ func (i *issue) tell(all []tasks.Task) {
 			case m.Proposal != nil && m.Proposal.Pull == i.Number:
 				i.By = m.Agent.Name
 			case t.Issue == i.Number:
-				if t.Open() {
+				if t.Open() && i.State == "open" {
 					i.Agents = append(i.Agents, m.Agent.Name)
 				}
 				if m.Proposal != nil {
@@ -175,7 +176,7 @@ func (s *site) newIssue(w http.ResponseWriter, r *http.Request, sent bool) {
 		show: func(c *content) { c.Title, c.Issues = p.Lists()+" · "+p.FullName, p }}
 	if sent {
 		of.do = func(ctx context.Context, access string, person, _ int64) error {
-			p.Name, p.Draft = strings.Join(strings.Fields(written(r, "title")), " "), written(r, "text")
+			p.Name, p.Draft = strings.TrimSpace(strings.NewReplacer("\n", " ", "\r", " ").Replace(written(r, "title"))), written(r, "text")
 			switch {
 			case !p.Repository.Issues:
 				return forge.ErrNotFound
@@ -199,7 +200,7 @@ func (s *site) newIssue(w http.ResponseWriter, r *http.Request, sent bool) {
 				number, err = s.forge.NewIssue(ctx, access, p.Repository, p.Name, p.Draft)
 				return err
 			})
-			of.then = "/tasks/" + strconv.FormatInt(number, 10)
+			of.then, p.Unsure = "/tasks/"+strconv.FormatInt(number, 10), errors.Is(err, errUnsure)
 			return err
 		}
 	}

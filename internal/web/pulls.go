@@ -51,6 +51,10 @@ func (s *site) registerPulls(mux *http.ServeMux) {
 func (s *site) pull(r *http.Request) (*subject, *pullPage) {
 	p := &pullPage{codePage: codePage{Here: "pull", AsText: r.URL.Query().Get("as") == "text"}}
 	return &subject{part: "pulls", repository: &p.Repository, problem: &p.Problem,
+		there: func(ctx context.Context, access string, number int64) error {
+			_, err := s.pullIssue(ctx, access, p.Repository, number)
+			return err
+		},
 		read: func(ctx context.Context, access string, person, number int64) error {
 			return s.readPull(ctx, access, p, person, number)
 		},
@@ -65,19 +69,31 @@ func (s *site) noted(ctx context.Context, err error) error {
 	return err
 }
 
+// pullIssue is as in the forge, for an address that somebody can have from elsewhere.
+func (s *site) pullIssue(ctx context.Context, access string, r forge.Repository, number int64) (forge.Issue, error) {
+	i, err := s.forge.PullIssue(ctx, access, r, number)
+	if err != nil && i.Number == number && i.PullRequest == nil { // it is only an issue
+		err = forge.ErrNotFound
+	}
+	return i, err
+}
+
+// called takes its title.
+func (p *pullPage) called(name string) {
+	p.Title = title(name)
+	_, p.Unseen = inProse(name)
+}
+
 func (s *site) readPull(ctx context.Context, access string, p *pullPage, person, number int64) (err error) {
 	if p.Title = "#" + strconv.FormatInt(number, 10); !p.Permissions.Pull {
 		return nil
 	}
 	ctx, cancel := context.WithTimeout(ctx, LongestLook)
 	defer cancel()
-	if p.Issue, err = s.forge.PullIssue(ctx, access, p.Repository, number); err != nil {
-		if p.Issue.Number == number && p.Issue.PullRequest == nil {
-			return forge.ErrNotFound // it is only an issue
-		}
+	if p.Issue, err = s.pullIssue(ctx, access, p.Repository, number); err != nil {
 		return err
 	}
-	p.Title, p.Unseen = inProse(p.Issue.Title)
+	p.called(p.Issue.Title)
 	issue, by, err := s.tasks.ProposalOf(ctx, p.ID, number)
 	if err != nil {
 		return err
@@ -102,9 +118,14 @@ func (s *site) readPull(ctx context.Context, access string, p *pullPage, person,
 	if slices.ContainsFunc(errs[:], func(err error) bool { return errors.Is(err, forge.ErrSignedOut) }) {
 		return forge.ErrSignedOut
 	}
+	if p.For > 0 { // not everybody who sees this can see the issue
+		if _, err := s.forge.Issue(ctx, access, p.Repository, p.For); errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) {
+			p.For = 0
+		}
+	}
 	p.Unread, p.Silent = errs[0] != nil, more || errs[1] != nil || errs[2] != nil
 	if p.Look.State != "" { // the forge has said this last, and the form is about it
-		p.Title, p.Unseen = inProse(p.Look.Title)
+		p.called(p.Look.Title)
 		p.Issue.Text, p.Issue.Cut = p.Look.Text, p.Look.NotAll
 	}
 	left := allOfIt
