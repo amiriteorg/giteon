@@ -359,6 +359,7 @@ func TestOddNamesOfVersions(t *testing.T) {
 }
 
 func TestKindsOfFiles(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	refs, commits := withIDs(map[string]string{"main": "m1"}, []string{"m1 - Begin"})
 	s.history(1, refs, commits...)

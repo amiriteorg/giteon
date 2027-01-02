@@ -583,6 +583,7 @@ func TestWhatTheCommitsSay(t *testing.T) {
 
 // What a person merges is what they have seen. Each case changes one thing after they have loaded the page.
 func TestMergeOnlyWhatWasSeen(t *testing.T) {
+	t.Parallel()
 	const stale = "Something has changed since you loaded the page: the proposal, the branch that it is for, or what people say about it. Look at it again, then merge it."
 	approval := func(change func(one map[string]any)) func(*taskWork) {
 		return func(w *taskWork) {
@@ -692,6 +693,7 @@ func TestNoAnswerBeforeMerging(t *testing.T) {
 
 // The forge can change what it has of a pull request while Giteon reads it. Then nobody knows of which commit the lines are.
 func TestTheForgeCatchesUp(t *testing.T) {
+	t.Parallel()
 	old := func(c *content) { c.pulls[0].lateHead = name("a1") }
 	push := func(c *content) { c.refs["refs/heads/agents/fixer/count"] = name("a1") }
 	for name_, tc := range map[string]struct {
@@ -823,6 +825,7 @@ func TestSomeLinesAreMissing(t *testing.T) {
 
 // Some proposals have no form for merging, because nobody could see here what they would merge.
 func TestSomeProposalsHaveNoForm(t *testing.T) {
+	t.Parallel()
 	w := newWork(t)
 	w.give(t, "fixer", "scout")
 	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
@@ -1301,6 +1304,7 @@ func TestHangingUpWhileProposing(t *testing.T) {
 // People can always give a task to others, whatever its agents do meanwhile. Nothing gets lost then, and there is never an open
 // pull request that the page doesn't show.
 func TestGivingMeanwhile(t *testing.T) {
+	t.Parallel()
 	const pulls = "/api/v1/repos/owner/repo-1/pulls"
 	two := func(w *taskWork) string {
 		return offer("agents/fixer/two", w.commits("agents/fixer/two", "a2", "m2", "few"), "Two", "")

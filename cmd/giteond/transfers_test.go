@@ -380,6 +380,7 @@ func TestTransferEndsWithAccess(t *testing.T) {
 
 // A proxy sends the requests of many people through one connection. If Giteon ends a transfer there, the others go on.
 func TestOthersOnTheSameConnection(t *testing.T) {
+	t.Parallel()
 	w := newWorking(t)
 	stands := make(chan struct{}, 1)
 	w.forge.set(func() {

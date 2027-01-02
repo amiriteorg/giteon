@@ -276,6 +276,7 @@ func TestMergingAPullRequest(t *testing.T) {
 
 // The forge acts on what people say, too. So a form is only for what its page shows of that.
 func TestMergingWhatPeopleSay(t *testing.T) {
+	t.Parallel()
 	w := newPull(t)
 	yes := map[string]any{"state": "APPROVED", "commit_id": name("t1"), "official": true, "comments_count": 1}
 	var reset content
@@ -699,6 +700,7 @@ func TestWordsStayInTheirFrame(t *testing.T) {
 
 // Anybody can write as much as they want. That must not take the page from others.
 func TestPeopleSayTooMuch(t *testing.T) {
+	t.Parallel()
 	w := newPull(t)
 	set := func(comments []map[string]any, text string) {
 		w.change(func(c *content) { c.pulls[0].comments, c.pulls[0].text = comments, text })

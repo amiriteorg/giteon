@@ -518,6 +518,7 @@ func TestPullRequestsSwitchedOff(t *testing.T) {
 
 // While the forge is away, giteond keeps trying and says so. Afterwards nothing is missing.
 func TestForgeOutage(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")
@@ -584,6 +585,7 @@ func readLess(t *testing.T) {
 
 // Whoever may open a pull request can make one that is too long to read. Giteon has to notice everything else.
 func TestPullRequestThatIsTooLong(t *testing.T) {
+	t.Parallel()
 	readLess(t)
 	s := newServer(t)
 	c := s.signIn(t, alice)
@@ -1135,6 +1137,7 @@ func TestPullRequestMovesDuringALook(t *testing.T) {
 
 // A user can make a repository with more refs than Giteon can hold. That is this repository's problem only.
 func TestTooManyRefs(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")
@@ -1158,6 +1161,7 @@ func TestTooManyRefs(t *testing.T) {
 
 // A look that ends giteond must not go on ending it.
 func TestLookThatNeverEnds(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")
