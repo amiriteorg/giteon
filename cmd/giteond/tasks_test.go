@@ -460,6 +460,10 @@ func TestWhatTheCommitsSay(t *testing.T) {
 	if !strings.Contains(body, `<a href="/repositories/1/commits/`+name("a1")+`">Count …`) {
 		t.Errorf("nothing leads to the whole message: %s", body)
 	}
+	w.change(func(c *content) { c.style = "squash" }) // then the forge writes its own
+	if text := plainText(w.want(t, w.alice, page7, 200)); strings.Contains(text, "It also acts on what") || !strings.Contains(text, "Merge A into main") {
+		t.Errorf("if all becomes one commit: %s", text)
+	}
 }
 
 // What a person merges is what they have seen. Each case changes one thing after they have loaded the page.

@@ -305,6 +305,11 @@ func TestMergingWhatPeopleSay(t *testing.T) {
 		"only the notes (control)":   {func(c *content) { review(c, "", 1) }, true, false},
 		"a comment that is too long": {func(c *content) { comment(c, 1, strings.Repeat("sea ", 9<<10)+"Closes #7") }, false, false},
 		"a review that is too long":  {func(c *content) { review(c, strings.Repeat("sea ", 9<<10)+"Closes #7", 1) }, false, false},
+		"too many long comments": {func(c *content) {
+			for i := range 80 {
+				c.pulls[0].comments = append(c.pulls[0].comments[:i:i], says(i+1, "bob", strings.Repeat("x", 40<<10), 0, nil))
+			}
+		}, false, false},
 		"another approval (control)": {func(c *content) {
 			c.pulls[0].reviews = append(slices.Clone(c.pulls[0].reviews), says(2, "erin", "", time.Hour, map[string]any{"state": "APPROVED", "commit_id": name("t1")}))
 		}, true, true},
@@ -330,7 +335,7 @@ func TestMergingWhatPeopleSay(t *testing.T) {
 			if many := strings.Contains(text, "The forge can also act on 2 comments on single lines that aren't here."); many != (name_ == "another note on a line") || !many && tc.form && !strings.Contains(text, note) {
 				t.Errorf("the page says about the notes: %s", text)
 			}
-			if status, answer := w.mergeIt(t, w.alice, seen); (status == 303) != tc.same || w.pull(0).merged != tc.same {
+			if status, answer := w.mergeIt(t, w.alice, seen); status != map[bool]int{true: 303, false: 422}[tc.same] || w.pull(0).merged != tc.same {
 				t.Errorf("merging = %d %s", status, problemOf(answer))
 			}
 		})

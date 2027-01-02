@@ -387,7 +387,7 @@ func (c *cleaner) write(n ast.Node) {
 		c.rule()
 		ours("ol")
 	case *extended.Footnote:
-		if c.Hidden--; !aName.Match(n.Ref) { // the page has a number instead
+		if c.Hidden--; !isName(n.Ref) { // the page has a number instead
 			c.Hidden++
 		}
 		ours("li", "id", "in-"+footnote(n.Index), "value", strconv.Itoa(n.Index))
@@ -475,7 +475,7 @@ func (c *cleaner) refers(r *ast.ReferenceLink) {
 		return
 	}
 	c.used[util.ToLinkReference(r.Value)] = true
-	if r.Type == ast.ReferenceLinkFull && !aName.Match(r.Value) {
+	if r.Type == ast.ReferenceLinkFull && !isName(r.Value) {
 		c.Hidden++
 	}
 }

@@ -63,8 +63,8 @@ The page then says why, and people can still merge in the forge.
   has said something, people merge on the proposal's own page, which shows it. Giteon doesn't keep the summary and the beginning that are in the text, so it
   can't tell if somebody changes these two. They stand where the forge does nothing with them.
 - **The own page has to show all of it**: the text, 50 commits and the last 100 comments and reviews at most, each with 32 KB at most. Of comments on
-  single lines, it says how many there are, and leads to them. If any of this changes after somebody has loaded the page, they have to look again.
-- **The messages of the commits count too**, as soon as they are in the default branch. Beside the button, the page of the issue shows the first line of each, and leads to
+  single lines, it says how many there are, and leads to where they are. If any of this changes after somebody has loaded the page, they have to look again.
+- **The messages of the commits count too**, as soon as they are in the default branch, unless the repository makes one commit of all. Beside the button, the page of the issue shows the first line of each, and leads to
   the rest.
 
 ## Comparing

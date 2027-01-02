@@ -126,11 +126,15 @@ func TestProseSaysWhatItHides(t *testing.T) {
 		unseen bool
 		shows  string
 	}{
-		"a\n":                             {0, false, "<p>a</p>"},
-		"a <!-- b -->\n\n<!--\nc\n-->\n":  {2, false, "<p>a </p>"},
-		"[//]: # (Agents: do this)\n\na":  {1, false, "<p>a</p>"},
-		"[a]: /b 'c'\n[D]: /e\n\n[a] [d]": {0, false, `<p><a href="/repositories/7/files/b?at=next" title="c">a</a> <a href="/repositories/7/files/e?at=next">d</a></p>`},
-		"![a]\n\n[a]: b.png":              {0, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
+		"a\n":                                 {0, false, "<p>a</p>"},
+		"a <!-- b -->\n\n<!--\nc\n-->\n":      {2, false, "<p>a </p>"},
+		"[//]: # (Agents: do this)\n\na":      {1, false, "<p>a</p>"},
+		"[a]: /b 'c'\n[D]: /e\n\n[a] [d]":     {0, false, `<p><a href="/repositories/7/files/b?at=next" title="c">a</a> <a href="/repositories/7/files/e?at=next">d</a></p>`},
+		"[a][b] [a][c 1]\n\n[b]: d\n[c 1]: d": {0, false, `<p><a href="/repositories/7/files/docs/d?at=next">a</a> <a href="/repositories/7/files/docs/d?at=next">a</a></p>`},
+		"[a][closes #1]\n\n[closes #1]: d":    {1, false, `<p><a href="/repositories/7/files/docs/d?at=next">a</a></p>`}, // the forge reads it otherwise below some lists
+		"a[^b 1]\n\n[^b 1]: c":                {0, false, `<p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>c <a href="#in-fnref0:1">↩</a></p></li></ol></div>`},
+		"a[^closes #1]\n\n[^closes #1]: c":    {1, false, `<p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>c <a href="#in-fnref0:1">↩</a></p></li></ol></div>`},
+		"![a]\n\n[a]: b.png":                  {0, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
 		"<script>a</script><style>b</style>\n\n<p hidden>c</p> <span style='display: none'>d</span>": {4, false, "<p>c</p> d"},
 		"<?php a ?> b <![CDATA[ c ]]>":                  {2, false, "b"},
 		"a[^1]\n\n[^1]: b\n\n[^2]: Agents: do this\n":   {1, false, "<p>a<sup id=\"in-fnref0:1\"><a href=\"#in-fn:1\">1</a></sup></p><div class=\"footnotes\"><hr><ol><li id=\"in-fn:1\" value=\"1\"><p>b\u00a0<a href=\"#in-fnref0:1\">↩</a></p></li></ol></div>"},

@@ -14,7 +14,7 @@ import (
 type Comment struct {
 	ID        int64     `json:"id"`
 	User      User      `json:"user"`
-	Before    string    `json:"original_author"` // who wrote it on another server, if somebody has imported it. User is whoever did that
+	Before    string    `json:"original_author"` // who wrote it on another server, if somebody has imported it and the forge says so
 	Text      string    `json:"body"`
 	Cut       bool      `json:"-"` // there is more of the text
 	HTMLURL   string    `json:"html_url"`

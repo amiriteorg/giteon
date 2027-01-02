@@ -1223,10 +1223,10 @@ func (s *Service) MergePull(ctx context.Context, access string, person int64, r 
 		return err
 	}
 	said, err := s.Said(ctx, access, r, pull)
-	if err != nil {
+	if err != nil && !errors.Is(err, forge.ErrTooLarge) {
 		return err
 	}
-	l = s.With(l, said, true) // otherwise, there was no form
+	l = s.With(l, said, err == nil) // the page has shown all, or there was no form
 	e := record.Entry{Person: person, Pull: pull, Into: l.Base.Ref, Commit: l.Head.ID}
 	if by.Proposal != nil {
 		e.Agent, e.Issue, e.Branch = by.Agent.Name, issue, by.Proposal.Branch

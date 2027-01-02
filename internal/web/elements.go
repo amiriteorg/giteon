@@ -681,6 +681,10 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 // aNumber finds what may name an issue or a pull request. The forge can close it, even if only the words of a picture say so.
 var aNumber = regexp.MustCompile(`[#!/][0-9]`)
 
+// isName is for the name of a link or a note, which isn't on the page. The forge knows lists that Giteon doesn't. So what is a name here can be
+// a word there, and the forge acts on words.
+func isName(name []byte) bool { return aName.Match(name) && !aNumber.Match(name) }
+
 // onlyName says whether the address of a picture has nothing but the name of a file in it.
 func onlyName(from string) bool {
 	u, err := url.Parse(from)
