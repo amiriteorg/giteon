@@ -893,6 +893,7 @@ type Look struct {
 	forge.Pull
 	Files []compare.File
 	Cut   bool   // there is more than these files
+	Part  bool   // and more of the only one that is here
 	Not   error  // why nobody can merge it here
 	Seen  string // if they can: names this commit, the one that it would be merged into, the title, and the lines
 }
@@ -936,6 +937,8 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 	}
 	if n := len(l.Files); cut && n > 1 {
 		l.Files = l.Files[:n-1] // part of it is missing, so nobody can say anything about it
+	} else {
+		l.Part = cut
 	}
 	switch {
 	case l.Head.ID != p.Commit:

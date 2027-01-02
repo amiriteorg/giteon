@@ -123,7 +123,6 @@ type changedFile struct {
 	Title   string
 	Address string // where all of it is, if it is still there
 	Open    bool
-	Cut     bool // somewhere in it, what Giteon reads ends. So nobody knows what else there is
 }
 
 func (s *site) registerCode(mux *http.ServeMux) {

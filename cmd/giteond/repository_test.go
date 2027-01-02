@@ -709,6 +709,11 @@ func TestPagesAtOnce(t *testing.T) {
 	if _, body := s.request(t, a, "GET", "/repositories/1/files/a%20b?at=c%26d"); !strings.Contains(body, `href="/repositories/1/files/a%20b?at=c%26d"`) {
 		t.Errorf("to try a page of a file again, Alice gets %s", body)
 	}
+	// A form would lead to an address that only takes forms.
+	res, body = s.request(t, a, "POST", "/repositories/1/tasks/7/give")
+	if res.StatusCode != 429 || !strings.Contains(body, `href="/repositories/1/tasks/7"`) {
+		t.Errorf("after a form, Alice gets %d %s", res.StatusCode, body)
+	}
 	s.want(t, b, "/repositories/6", 200)
 	web.LongestLook = longest
 	pages.Go(func() { s.want(t, a, "/repositories/1", 200) }) // waits for a place, and gets one

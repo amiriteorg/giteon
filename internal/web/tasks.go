@@ -80,6 +80,7 @@ type side struct {
 	What           string // what it is, if it is new or gone
 	Mode           string // what else becomes of it
 	Unseen         bool
+	Cut            bool // somewhere in it, what Giteon reads ends. So nobody knows what else there is
 	Added, Removed int
 	Parts          []piece
 }
@@ -301,14 +302,19 @@ func (g *group) compare() {
 		f := changed{Same: row.Same, Meet: row.Meet, Open: row.Meet || len(rows) <= 3 || slices.ContainsFunc(row.Files, special)}
 		f.Name = inLine(row.Name)
 		for i, one := range row.Files {
+			if one != nil && g.Of[i].Part { // nobody knows what the rest is
+				f.Same = false
+			}
+		}
+		for i, one := range row.Files {
 			if one == nil {
 				continue
-			} else if row.Same && len(f.Sides) > 0 {
+			} else if f.Same && len(f.Sides) > 0 {
 				f.Sides[0].Of = append(f.Sides[0].Of, g.Of[i])
 				continue
 			}
 			of := describe(one)
-			of.Of = []*proposal{g.Of[i]}
+			of.Of, of.Cut = []*proposal{g.Of[i]}, g.Of[i].Part
 			f.Sides = append(f.Sides, of)
 		}
 		g.Files = append(g.Files, f)

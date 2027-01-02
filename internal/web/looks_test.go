@@ -3,6 +3,7 @@ package web
 import (
 	"context"
 	"html"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
@@ -92,31 +93,57 @@ func TestLooksGoInOrder(t *testing.T) {
 func TestUnread(t *testing.T) {
 	u := newUnread()
 	var all []func()
-	put := func(person int64, size int, want bool) {
+	put := func(person int64, size int, want string) {
 		t.Helper()
-		if read, ok := u.add(person, size); ok != want {
-			t.Errorf("%d MB more for %d: %v", size>>20, person, ok)
-		} else if ok {
+		if read, full := u.add(person, size); full != want {
+			t.Errorf("%d MB more for %d: %q", size>>20, person, full)
+		} else if full == "" {
 			all = append(all, read)
 		}
 	}
-	const mb = 1 << 20
-	put(1, 20*mb, true) // otherwise, nobody could ever get it
-	put(1, 1, false)
-	put(2, 10*mb, true)
-	put(2, 6*mb, true)
-	put(2, 1, false)
-	put(3, 15*mb, true)
-	put(4, 12*mb, true)
-	put(4, 2*mb, false) // together it is too much
-	put(4, mb, true)
-	put(5, 20*mb, true) // who has nothing always gets one
-	put(5, 1, false)
+	const mb, own, others = 1 << 20, "Others that you have opened are still on their way to you.", "Long ones are still on their way to many others."
+	put(1, 20*mb, "") // otherwise, nobody could ever get it
+	put(1, 1, own)
+	put(2, 10*mb, "")
+	put(2, 6*mb, "")
+	put(2, 1, own)
+	put(3, 15*mb, "")
+	put(4, 12*mb, "")
+	put(4, 2*mb, own) // together it is too much
+	put(4, mb, "")
+	put(5, 20*mb, "") // who has nothing still gets one
+	put(5, 1, own)
+	put(6, 13*mb, others) // but not without an end
+	put(6, 12*mb, "")
+	put(7, 1, others)
 	for _, read := range all {
 		read()
 	}
 	if u.all != 0 || len(u.of) != 0 {
 		t.Errorf("something is left: %d %v", u.all, u.of)
+	}
+}
+
+// Giteon keeps a page until somebody has read it, and counts what it has kept.
+func TestPagesHaveNoRoomLeft(t *testing.T) {
+	s := &site{}
+	for _, size := range []int{0, 10_000, 1_100_000, 3_000_000} {
+		made, err := s.make(content{Title: "x", Text: strings.Repeat("a", size)})
+		if err != nil || len(made) < size || cap(made)-len(made) > len(made)/8+1000 {
+			t.Errorf("a page of %d bytes keeps %d, %v", len(made), cap(made), err)
+		}
+	}
+}
+
+// Nobody counts the page that refuses others. So it can't be long because the address is.
+func TestRefusedPagesAreShort(t *testing.T) {
+	s := &site{}
+	for wanted, link := range map[string]string{"1/files?at=a&x=%2B": "/repositories/1/files?at=a&amp;x=%2B", "1/files?x=" + strings.Repeat("+", 60_000): "/"} {
+		w := httptest.NewRecorder()
+		s.tooMany(w, wanted, "No.")
+		if body := w.Body.String(); w.Code != 429 || len(body) > 10_000 || !strings.Contains(body, `<a class="button" href="`+link+`">`) {
+			t.Errorf("for %.30q = %d with %d bytes: %.2000s", wanted, w.Code, len(body), body)
+		}
 	}
 }
 

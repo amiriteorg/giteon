@@ -2285,6 +2285,20 @@ func TestMoreThanLines(t *testing.T) {
 	if rest := strings.ReplaceAll(added, "+"+long+"\n", ""); rest != "" || added == "" {
 		t.Errorf("a long file ends with %q", rest)
 	}
+	// If not even its first line fits, the page doesn't say that there is none. Nor does it know whether two such files are the same.
+	w.give(t, "scout")
+	w.propose(t, "scout", offer("agents/scout/count", w.commits("agents/scout/count", "b1", "m2", "many"), "Count them", ""), 201)
+	for head, does := range map[string]string{"new file mode 100644\n--- /dev/null\n+++ b/long\n@@ -0,0 +1 @@\n": " makes this file", "--- a/long\n+++ b/long\n@@ -0,0 +1 @@\n": ""} {
+		w.change(func(now *content) {
+			for commit, letter := range map[string]string{"a1": "a", "b1": "b"} {
+				now.diffs[name(commit)] = "diff --git a/long b/long\n" + head + "+" + strings.Repeat(letter, 200<<10) + "\n"
+			}
+		})
+		text := plainText(w.want(t, w.alice, page7, 200))
+		if want := "long A the beginning B the beginning A fixer" + does + " What changes in it isn't here. B scout" + does + " What changes in it isn't here. Only the beginning of A is here."; !strings.Contains(text, want) || strings.Contains(text, "They do the same") {
+			t.Errorf("of one long line, the page says: %s", text)
+		}
+	}
 }
 
 // The page of a repository leads to its issues, and a link to a task still works after signing in.

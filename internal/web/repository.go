@@ -147,7 +147,8 @@ func (l *looks) next() {
 
 var errBusy = errors.New("too many pages about repositories at once")
 
-const mostUnread, mostUnreadOfOne = 64 << 20, 16 << 20
+// Who reads nothing of a long page can have others up to these limits. The last one is for everybody, and keeps Giteon alive.
+const mostUnread, mostUnreadOfOne, mostUnreadEver = 64 << 20, 16 << 20, 96 << 20
 
 // unread counts the bytes that Giteon keeps because people read them slowly. They have no place in the line any more, so nobody waits for them.
 type unread struct {
@@ -158,12 +159,15 @@ type unread struct {
 
 func newUnread() *unread { return &unread{of: map[int64]int{}} }
 
-// add says whether there is room for more of it. There always is for somebody who has everything else, so others can't shut anybody out.
-func (u *unread) add(person int64, size int) (read func(), ok bool) {
+// add says why there is no room for more of it. A third of the room is only for who has nothing there, so somebody with many pages can't shut
+// others out. Many people can, as long as they read nothing.
+func (u *unread) add(person int64, size int) (read func(), full string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	if before := u.of[person]; before > 0 && (before+size > mostUnreadOfOne || u.all+size > mostUnread) {
-		return nil, false
+		return nil, "Others that you have opened are still on their way to you."
+	} else if u.all+size > mostUnreadEver {
+		return nil, "Long ones are still on their way to many others."
 	}
 	u.all, u.of[person] = u.all+size, u.of[person]+size
 	return func() {
@@ -172,7 +176,7 @@ func (u *unread) add(person int64, size int) (read func(), ok bool) {
 		if u.all, u.of[person] = u.all-size, u.of[person]-size; u.of[person] == 0 {
 			delete(u.of, person)
 		}
-	}, true
+	}, ""
 }
 
 // look shows a page about a repository, for which somebody may have to wait in line. After signing in, people get to what
@@ -204,9 +208,9 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do fu
 	case err == nil && c.to != "":
 		http.Redirect(w, r, c.to, http.StatusSeeOther)
 	case err == nil:
-		read, ok := s.unread.add(person, cap(made))
-		if !ok {
-			s.tooMany(w, r, "Others that you have opened are still on their way to you.")
+		read, full := s.unread.add(person, len(made))
+		if full != "" {
+			s.tooMany(w, wanted, full)
 			return
 		}
 		defer read()
@@ -216,16 +220,23 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do fu
 	case errors.Is(err, forge.ErrNotFound):
 		s.notFound(w)
 	case errors.Is(err, errBusy):
-		s.tooMany(w, r, "Giteon is still putting others together.")
+		s.tooMany(w, wanted, "Giteon is still putting others together.")
 	default:
 		s.fail(w, r, err)
 	}
 }
 
-func (s *site) tooMany(w http.ResponseWriter, r *http.Request, why string) {
+// tooMany leads to the same page again. Nobody counts this one, so it has to be short.
+func (s *site) tooMany(w http.ResponseWriter, wanted, why string) {
 	w.Header().Set("Retry-After", "5")
-	s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once", Text: why + " Wait a moment.", Link: r.URL.RequestURI(), Action: "Try again"})
+	c := content{Title: "Too many pages at once", Text: why + " Wait a moment.", Link: repositories + wanted, Action: "Try again"}
+	if len(c.Link) > longestAgain {
+		c.Link, c.Action = "/", "Go to your repositories"
+	}
+	s.show(w, http.StatusTooManyRequests, c)
 }
+
+const longestAgain = 2000 // bytes of an address
 
 func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)

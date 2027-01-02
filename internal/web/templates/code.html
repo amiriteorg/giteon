@@ -206,11 +206,7 @@
       <div class="columns">
         <div class="change">
           <p>{{if .Says}}This commit{{template "does" .}}. {{end}}{{with .Address}}<a href="{{.}}">Open the file</a>{{end}}</p>
-          {{- if and .Cut (not .Parts)}}
-          <p class="quiet">What changes in it isn't here.</p>
-          {{- else}}
           {{- template "lines" .}}
-          {{- end}}
         </div>
       </div>
     </details>
@@ -237,6 +233,6 @@
           <pre><span class="where">Line {{.Line}}{{with .Heading}} in {{.}}{{end}}</span>
 {{range .Runs}}{{if eq .Kind "comes"}}<ins>{{.Text}}</ins>{{else if eq .Kind "goes"}}<del>{{.Text}}</del>{{else}}{{.Text}}{{end}}{{end}}</pre>
           {{- else}}
-          <p class="quiet">{{if .Unseen}}Git doesn't show what is in it, as with a picture. Look at it in the forge.{{else if or (eq .Kind "new") (eq .Kind "deleted")}}It is empty.{{else}}Its text stays the same.{{end}}</p>
+          <p class="quiet">{{if .Cut}}What changes in it isn't here.{{else if .Unseen}}Git doesn't show what is in it, as with a picture. Look at it in the forge.{{else if or (eq .Kind "new") (eq .Kind "deleted")}}It is empty.{{else}}Its text stays the same.{{end}}</p>
           {{- end}}
 {{- end}}

@@ -284,7 +284,7 @@ func (s *site) show(w http.ResponseWriter, status int, c content) {
 func (s *site) make(c content) ([]byte, error) {
 	var b bytes.Buffer
 	err := page.Execute(&b, c)
-	return b.Bytes(), err
+	return bytes.Clone(b.Bytes()), err // people can take long to read it, and the buffer can have room for as much again
 }
 
 func (s *site) send(w http.ResponseWriter, status int, made []byte) {

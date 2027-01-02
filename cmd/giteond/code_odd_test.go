@@ -589,8 +589,9 @@ func TestSlowReaders(t *testing.T) {
 	b := s.signIn(t, bob)
 	for name, most := range map[string]int{"short": 100, "long": 16} { // of 7 KB and of 1 MB
 		address := "/repositories/1/files/" + name + "?at=old"
-		if n := len(s.want(t, a, address, 200)); (n > 1<<20) != (name == "long") {
-			t.Errorf("the %s page has %d KB", name, n>>10)
+		size := len(s.want(t, a, address, 200))
+		if (size > 1<<20) != (name == "long") {
+			t.Errorf("the %s page has %d KB", name, size>>10)
 		}
 		goOn := make(chan struct{})
 		var all sync.WaitGroup
@@ -602,8 +603,8 @@ func TestSlowReaders(t *testing.T) {
 				t.Errorf("a %s page that nobody reads = %d", name, status)
 			}
 		}
-		if name == "short" && got != most || name == "long" && (got < 7 || got == most) {
-			t.Errorf("somebody gets %d %s pages and reads none", got, name)
+		if want := min(most, 16<<20/size); got != want || (want == most) != (name == "short") {
+			t.Errorf("somebody gets %d %s pages and reads none, and not %d", got, name, want)
 		}
 		if name == "long" {
 			if text := plainText(s.want(t, a, address, 429)); !strings.Contains(text, "Others that you have opened are still on their way to you.") {
@@ -676,6 +677,9 @@ func TestNamesThatAreNotUTF8(t *testing.T) {
 	}
 	if text := plainText(s.want(t, a, "/repositories/1/commits?path=nothing", 404)); strings.Contains(text, "UTF-8") {
 		t.Errorf("control: the commits of another name: %s", text)
+	}
+	if text := plainText(s.want(t, a, "/repositories/1/commits?at=nothing&path="+url.QueryEscape(told), 404)); strings.Contains(text, "UTF-8") || !strings.Contains(text, "Giteon finds no branch, tag or commit of this name") {
+		t.Errorf("its commits in a version that isn't there: %s", text)
 	}
 	if text := plainText(s.want(t, a, "/repositories/1/files?at=refs/tags/file", 404)); !strings.Contains(text, "Giteon finds no branch, tag or commit of this name that has files.") {
 		t.Errorf("a tag for a file: %s", text)
