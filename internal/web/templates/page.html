@@ -60,6 +60,8 @@
 {{- template "code" .Code}}
 {{- else if .Pull}}
 {{- template "pull" .Pull}}
+{{- else if .Issues}}
+{{- template "issues" .Issues}}
 {{- else if .Person}}
 {{- template "repositories" .}}
 {{- else}}
@@ -71,6 +73,15 @@
     <p class="request">Request <code>{{.}}</code></p>
     {{- end}}
   </div>
+  {{- if or .Written .Longer}}
+  <section class="written" aria-labelledby="written">
+    <h2 id="written">What you have written</h2>
+    <p class="quiet">{{if .Longer}}Some of it is too long for this page. Your browser may still have it if you go back.{{else}}Copy what you still need.{{end}}</p>
+    {{- range .Written}}
+    <div class="text">{{.}}</div>
+    {{- end}}
+  </section>
+  {{- end}}
 {{- end}}
 </main>
 <footer>

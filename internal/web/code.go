@@ -161,7 +161,7 @@ func (s *site) registerCode(mux *http.ServeMux) {
 func (s *site) code(w http.ResponseWriter, r *http.Request, here string, do func(ctx context.Context, access string, p *codePage) error) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		s.notFound(w)
+		s.notFound(w, r)
 		return
 	}
 	p := &codePage{Here: here, At: r.FormValue("at"), Path: r.PathValue("path"), AsText: r.FormValue("as") == "text"}

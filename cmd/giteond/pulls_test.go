@@ -276,6 +276,7 @@ func TestMergingAPullRequest(t *testing.T) {
 
 // The forge acts on what people say, too. So a form is only for what its page shows of that.
 func TestMergingWhatPeopleSay(t *testing.T) {
+	t.Parallel()
 	w := newPull(t)
 	yes := map[string]any{"state": "APPROVED", "commit_id": name("t1"), "official": true, "comments_count": 1}
 	var reset content
@@ -432,9 +433,32 @@ func TestPullRequestOfAnAgent(t *testing.T) {
 		t.Errorf("the page of the issue doesn't lead there: %s", body)
 	}
 	body := w.want(t, w.alice, its, 200)
-	if !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || !strings.Contains(body, `href="`+page7+`"`) {
+	if !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != page7 {
 		t.Errorf("the page doesn't say whose it is: %s", body)
 	}
+	// Somebody can see pull requests without the issues.
+	w.forge.set(func() {
+		w.forge.forbid = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues/7" }
+	})
+	if body := w.want(t, w.alice, its, 200); !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != "" {
+		t.Errorf("without the issue, the page leads there: %s", body)
+	}
+	w.forge.set(func() {
+		w.forge.forbid = nil
+		w.forge.refuse = func(call string) bool { return call == "GET /api/v1/repos/owner/repo-1/issues/7" }
+	})
+	if body := w.want(t, w.alice, its, 200); !strings.Contains(plainText(body), "The agent fixer proposes it for an issue.") || links(body)["See it beside what others propose"] != "" {
+		t.Errorf("if the forge doesn't say whether she can see the issue, the page leads there: %s", body)
+	}
+	w.forge.set(func() { w.forge.refuse = nil })
+	w.change(func(c *content) { c.pulls[0].title = "\u00a0" })
+	if body := w.want(t, w.alice, its, 200); !strings.Contains(body, ">No title</h1>") || !strings.Contains(body, "<title>No title ") {
+		t.Errorf("the page of one without a title: %s", body)
+	}
+	if body := w.want(t, w.alice, page7, 200); links(body)["No title"] != its {
+		t.Errorf("beside others, one without a title: %s", body)
+	}
+	w.change(func(c *content) { c.pulls[0].title = "Count them" })
 	seen := w.seenThere(t, its)
 	// What people say about it is only here, and so is the form then.
 	w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "Good", 0, nil)} })
@@ -555,11 +579,11 @@ func TestDecidedPullRequest(t *testing.T) {
 		t.Errorf("what was merged isn't there: %s", text)
 	}
 	w.forge.set(func() { w.forge.refuse = func(asked string) bool { return strings.HasSuffix(asked, "/pulls/5.diff") } })
-	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "Merged Giteon couldn't read what it changes.") {
+	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "Merged Giteon couldn't read what it changes.") || strings.Contains(text, "Open it again") {
 		t.Errorf("without its lines: %s", text)
 	}
 	w.forge.set(func() { w.forge.refuse = func(asked string) bool { return strings.HasSuffix(asked, "/pulls/5") } })
-	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "Merged Giteon couldn't read what it changes.") {
+	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "Merged Giteon couldn't read what it changes.") || strings.Contains(text, "Open it again") {
 		t.Errorf("without more than its text: %s", text)
 	}
 	w.forge.set(func() { w.forge.refuse = nil })
@@ -676,6 +700,7 @@ func TestWordsStayInTheirFrame(t *testing.T) {
 
 // Anybody can write as much as they want. That must not take the page from others.
 func TestPeopleSayTooMuch(t *testing.T) {
+	t.Parallel()
 	w := newPull(t)
 	set := func(comments []map[string]any, text string) {
 		w.change(func(c *content) { c.pulls[0].comments, c.pulls[0].text = comments, text })
@@ -720,6 +745,9 @@ func TestPeopleSayTooMuch(t *testing.T) {
 	body = w.want(t, w.alice, page5, 200)
 	if !strings.Contains(body, "<strong>last</strong>") || !strings.Contains(body, "<strong>text</strong>") || !strings.Contains(body, "<p>Long 10:</p>") || !strings.Contains(body, "Long 9:\n\n- [a](b)") || !strings.Contains(body, "<strong>first</strong>") {
 		t.Errorf("with long texts: %.2000s", plainText(body))
+	}
+	if _, body := w.post(t, w.alice, page5+"/comment", url.Values{"text": {"My **draft**"}, "look": {"yes"}}); !strings.Contains(body, "<strong>draft</strong>") || !strings.Contains(body, "Long 9:\n\n- [a](b)") {
+		t.Errorf("a draft below long texts isn't as others would see it: %.2000s", plainText(body))
 	}
 
 	// A page can become much longer than what somebody has written. What has no room is only in the forge.

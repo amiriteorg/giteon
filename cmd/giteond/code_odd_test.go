@@ -200,6 +200,7 @@ func TestUnreadableCommits(t *testing.T) {
 
 // Git's own program makes no such folders. But everybody can push them, and the forge takes them.
 func TestNamesThatAreNotClear(t *testing.T) {
+	t.Parallel()
 	s, a := newCode(t)
 	file := func(name, text string) treeEntry { return treeEntry{name, "100644", oid("file " + text), len(text)} }
 	s.forge.set(func() {
@@ -494,6 +495,7 @@ func TestCommitThatGoesAway(t *testing.T) {
 
 // Who pushes decides how long names are, and many of them are on one page. Each of these letters takes 12 bytes where Giteon says that it is there.
 func TestLongNamesOnOnePage(t *testing.T) {
+	t.Parallel()
 	const zero, most = "\u200b", 1400 << 10
 	s, a := newCode(t)
 	folder := strings.Repeat(zero, 333)

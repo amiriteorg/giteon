@@ -41,6 +41,7 @@ type content struct {
 	failed   int
 	commits  map[string]commit
 	blind    int64 // this person may not see the pull requests
+	tracker  bool  // the issues are on another website
 	issues   []issue
 	diffs    map[string]string // what a pull request with this last commit changes
 	needs    int               // so many have to approve what goes into a branch
@@ -51,9 +52,24 @@ type content struct {
 	blobs    map[string]string
 }
 
+// elsewhere is what the forge says about another website with the issues.
+func (c *content) elsewhere() map[string]string {
+	if c == nil || !c.tracker {
+		return nil
+	}
+	return map[string]string{"external_tracker_url": "https://tracker.example"}
+}
+
 type issue struct {
 	number             int64
 	title, text, state string
+	by                 int64  // who has opened it: Carol, if not set
+	before             string // who has opened it on another server
+	opened             time.Time
+	locked             bool // somebody has closed it to others
+	comments           []map[string]any
+	events             []map[string]any // what else has happened, such as that somebody closed it
+	needs              int64            // another one that has to be closed first
 }
 
 // ours returns the hooks that send messages to Giteon.
@@ -181,7 +197,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	// There is also a list of pulls, for which Forgejo compares the branches of each. So Giteon must not ask for it.
 	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
-		if c.noPulls || c.empty() || blind(r, c) {
+		if pulls := r.FormValue("type") == "pulls"; pulls && (c.noPulls || c.empty() || blind(r, c)) || !pulls && (c.tracker || f.repository(id, 0)["has_issues"] != true) {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}
@@ -191,18 +207,17 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 			answer(w, 502, nil)
 			return
 		}
-		if r.FormValue("type") == "issues" && r.FormValue("state") == "open" && r.FormValue("sort") == "recentupdate" {
-			var open []issue
-			for _, i := range c.issues {
-				if i.state == "open" {
-					open = append(open, i)
-				}
-			}
-			page(w, r, open, issue.answer)
+		state, sort := r.FormValue("state"), r.FormValue("sort")
+		if !slices.Contains([]string{"open", "closed", "all"}, state) || !slices.Contains([]string{"recentupdate", "latest"}, sort) || r.FormValue("type") != "issues" && r.FormValue("type") != "pulls" {
+			answer(w, 422, nil)
 			return
 		}
-		if state := r.FormValue("state"); r.FormValue("type") != "pulls" || state != "open" && state != "all" || !slices.Contains([]string{"recentupdate", "latest"}, r.FormValue("sort")) {
-			answer(w, 422, nil)
+		if r.FormValue("type") == "issues" {
+			some := slices.DeleteFunc(slices.Clone(c.issues), func(i issue) bool { return state != "all" && i.state != state })
+			if sort == "latest" {
+				slices.SortFunc(some, func(a, b issue) int { return cmp.Compare(b.number, a.number) })
+			}
+			page(w, r, some, issue.answer)
 			return
 		}
 		f.listed(w, r, map[int64]*content{id: c})
@@ -503,6 +518,7 @@ func TestPullRequestsSwitchedOff(t *testing.T) {
 
 // While the forge is away, giteond keeps trying and says so. Afterwards nothing is missing.
 func TestForgeOutage(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")
@@ -569,6 +585,7 @@ func readLess(t *testing.T) {
 
 // Whoever may open a pull request can make one that is too long to read. Giteon has to notice everything else.
 func TestPullRequestThatIsTooLong(t *testing.T) {
+	t.Parallel()
 	readLess(t)
 	s := newServer(t)
 	c := s.signIn(t, alice)
@@ -1120,6 +1137,7 @@ func TestPullRequestMovesDuringALook(t *testing.T) {
 
 // A user can make a repository with more refs than Giteon can hold. That is this repository's problem only.
 func TestTooManyRefs(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")
@@ -1143,6 +1161,7 @@ func TestTooManyRefs(t *testing.T) {
 
 // A look that ends giteond must not go on ending it.
 func TestLookThatNeverEnds(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	c := s.signIn(t, alice)
 	s.forge.push(1, "refs/heads/main", "a1")

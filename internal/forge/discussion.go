@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -78,4 +79,67 @@ func (c *Client) Reviews(ctx context.Context, access string, r Repository, numbe
 		}
 	}
 	return list, more, nil
+}
+
+// List returns a page of the issues or of the pull requests in a repository, the newest first. Skipped are those about which the forge
+// says too much. If the person may see none of them, there are none.
+func (c *Client) List(ctx context.Context, access string, r Repository, kind, state string, page, limit int) (list []Issue, skipped, total int, err error) {
+	list, skipped, total, err = readPage[Issue](ctx, c, access, "repos/"+r.FullName+"/issues", url.Values{"type": {kind}, "state": {state}, "sort": {"latest"}}, page, limit, maxAnswer)
+	return slices.DeleteFunc(list, func(i Issue) bool { return i.Number <= 0 || (i.PullRequest != nil) != (kind == "pulls") }), skipped, total, err
+}
+
+// Say adds a comment to an issue or a pull request.
+func (c *Client) Say(ctx context.Context, access string, r Repository, number int64, text string) error {
+	return c.send(ctx, access, http.MethodPost, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10)+"/comments", map[string]string{"body": text})
+}
+
+// Said says whether the last that has happened there since then is that this person has said exactly this.
+func (c *Client) Said(ctx context.Context, access string, r Repository, number, person int64, text string, since time.Time) (bool, error) {
+	var list []Comment // also those that somebody has changed since
+	path, query := "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), url.Values{"since": {since.UTC().Format(time.RFC3339)}}
+	_, err := c.get(ctx, access, path+"/comments", query, marked{&list})
+	if err != nil || len(list) == 0 {
+		return false, err
+	}
+	last := list[len(list)-1]
+	if said, _ := whole(last.Text); said != text || last.User.ID != person || last.Before != "" || !last.At.After(since) {
+		return false, nil
+	}
+	// A review isn't in this list, nor that somebody has closed it. Whoever writes the same after that answers it.
+	var all []struct {
+		ID int64 `json:"id"`
+	}
+	_, err = c.get(ctx, access, path+"/timeline", query, &all)
+	return err == nil && len(all) > 0 && all[len(all)-1].ID == last.ID, err
+}
+
+// Open opens an issue or a pull request again, or closes it. The forge lets those do it who may write, and who has opened it.
+func (c *Client) Open(ctx context.Context, access string, r Repository, number int64, open bool) error {
+	state := "closed"
+	if open {
+		state = "open"
+	}
+	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), map[string]string{"state": state})
+}
+
+// Opened returns the number of the newest issue, if it is exactly this one by this person, not older than that, and nobody has answered or
+// closed it. Otherwise, it returns 0.
+func (c *Client) Opened(ctx context.Context, access string, r Repository, person int64, title, text string, since time.Time) (int64, error) {
+	list, _, _, err := c.List(ctx, access, r, "issues", "all", 1, 1)
+	if err != nil || len(list) == 0 {
+		return 0, err
+	} else if i := list[0]; i.User.ID == person && i.Title == title && i.Text == text && i.Before == "" && i.CreatedAt.After(since) && i.State == "open" && i.Comments == 0 {
+		return i.Number, nil
+	}
+	return 0, nil
+}
+
+// NewIssue returns the number of an issue that it opens.
+func (c *Client) NewIssue(ctx context.Context, access string, r Repository, title, text string) (int64, error) {
+	var made Issue
+	_, err := c.do(ctx, access, http.MethodPost, "repos/"+r.FullName+"/issues", nil, map[string]string{"title": title, "body": text}, &made, size{maxSent, maxAnswer})
+	if err == nil && made.Number <= 0 {
+		err = fmt.Errorf("%w: an issue without a number", ErrUnavailable)
+	}
+	return made.Number, err
 }

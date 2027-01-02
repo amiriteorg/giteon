@@ -6,13 +6,14 @@
       <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
       <h1 class="long">{{.Title}}</h1>
       {{- if .Issue.Number}}
-      <p>{{.Number}}{{with .Issue}}{{if .Before}} by {{elsewhere .Before}}{{else if .User.Login}} by {{.User.Login}}{{end}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
+      <p>{{.Number}}{{template "by" .Issue}}, {{template "moment" .Issue.CreatedAt}}</p>
       {{- end}}
     </div>
     {{template "places" .}}
   </div>
   {{- if not .Permissions.Pull}}
   {{template "no-code"}}
+  {{- template "unsent" .}}
   {{- else}}
   {{- with .Problem}}
   <p class="problem" role="alert">{{.}}</p>
@@ -33,33 +34,7 @@
         <p class="note">Nobody has written anything about it.</p>
         {{- end}}
       </section>
-      {{- if or .Said .Silent}}
-      <section class="talk" aria-labelledby="said">
-        <h2 id="said">What people say</h2>
-        {{- if .Earlier}}
-        <p class="note">{{.Earlier}} earlier comment{{if ne .Earlier 1}}s are{{else}} is{{end}} only in the forge. <a href="{{.Issue.HTMLURL}}">See all of them</a></p>
-        {{- end}}
-        <ol>
-          {{- range .Said}}
-          <li>
-            <p class="told"><b>{{or .By "Somebody"}}</b> {{.Does}}, {{template "moment" .At}}{{if .Later}}, and somebody changed it later{{end}}{{if .Before}}. That was about an earlier commit{{end}}</p>
-            {{- template "words" .Text}}
-            {{- if .Text.Long}}
-            <p class="note">There is no room left for it here. <a href="{{.Address}}">See it in the forge</a></p>
-            {{- else if .Text.Cut}}
-            <p class="note">This is only the beginning. <a href="{{.Address}}">See all of it in the forge</a></p>
-            {{- end}}
-            {{- if .Lines}}
-            <p class="note"><a href="{{.Address}}">{{.Lines}} comment{{if ne .Lines 1}}s{{end}} on single lines</a>, in the forge</p>
-            {{- end}}
-          </li>
-          {{- end}}
-        </ol>
-        {{- if .Silent}}
-        <p class="note">Giteon couldn't read all of it. <a href="{{.Issue.HTMLURL}}">See it in the forge</a></p>
-        {{- end}}
-      </section>
-      {{- end}}
+      {{- template "talk" .}}
     </div>
     <div class="side">
       <section class="on-it" aria-labelledby="state">
@@ -90,15 +65,21 @@
         {{- end}}
         {{- end}}
         {{- if .By}}
-        <p><span class="dot"></span> The agent {{.By}} {{if .Unclear}}may have proposed{{else}}proposes{{end}} it for an issue. <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a></p>
+        <p><span class="dot"></span> The agent {{.By}} {{if .Unclear}}may have proposed{{else}}proposes{{end}} it for an issue.{{if .For}} <a href="/repositories/{{.ID}}/tasks/{{.For}}">See it beside what others propose</a>{{end}}</p>
         {{- end}}
         {{- if .Mergeable}}
         <p><a class="button" href="#merge">Merge it below</a></p>
         {{- end}}
+        {{- if .Closes}}
+        {{- if .Open}}
+        <form method="post" action="{{.Itself}}/close"><button class="plain">Close it without merging</button></form>
+        {{- else}}
+        <p><a href="{{.Issue.HTMLURL}}">Open it again in the forge</a></p>
+        {{- end}}
+        {{- end}}
       </section>
       <section class="on-it">
         <h2>In the forge</h2>
-        <p><a href="{{.Issue.HTMLURL}}">Comment on it or close it</a></p>
         <p><a href="{{.Issue.HTMLURL}}/files">Review its lines</a></p>
         {{- if .AsText}}
         <p><a href="{{.Itself}}">Show its texts as pages again</a></p>
@@ -154,17 +135,3 @@
   {{- end}}
   {{- end}}
 {{end}}
-{{define "words"}}
-  {{- if .Unseen}}
-  <p class="problem">There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›.</p>
-  {{- end}}
-  {{- with .Prose}}
-  {{- if .Hidden}}
-  <p class="note">{{if eq .Hidden 1}}One thing in it isn't{{else}}{{.Hidden}} things in it aren't{{end}} on this page, such as a hidden note. An agent may read that too. <a href="{{$.Written}}">See what is written</a></p>
-  {{- end}}
-  <div class="prose">{{.HTML}}</div>
-  {{- else}}{{with .Plain}}
-  <div class="text">{{.}}</div>
-  {{- end}}{{end}}
-{{- end}}
-{{define "moment"}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.UTC.Format "2 January 2006, 15:04"}} UTC</time>{{end}}

@@ -10,7 +10,7 @@
       {{- range .Waiting}}
       <li>
         <h3><a href="/repositories/{{.Repository.ID}}/pulls/{{.Number}}">{{title .Title}}</a></h3>
-        <p class="about"><a href="/repositories/{{.Repository.ID}}">{{.Repository.FullName}}</a>, by {{.User.Login}}</p>
+        <p class="about"><a href="/repositories/{{.Repository.ID}}">{{.Repository.FullName}}</a>,{{template "by" .}}</p>
         <p class="facts">Changed <time datetime="{{.UpdatedAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.UpdatedAt.Format "2 January 2006"}}</time></p>
         <p class="when"><a class="button plain" href="/repositories/{{.Repository.ID}}/pulls/{{.Number}}">Review #{{.Number}}</a></p>
       </li>

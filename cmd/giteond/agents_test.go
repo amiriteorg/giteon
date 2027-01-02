@@ -190,6 +190,7 @@ func (s *server) lease(t *testing.T, key string, repository int) (token, address
 }
 
 func TestAgentPushes(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	root, pushers := s.serveGit(t)
 	c := s.signIn(t, alice)

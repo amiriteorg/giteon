@@ -133,6 +133,7 @@ type OpenPull struct {
 	Draft     bool      `json:"draft"`
 	HTMLURL   string    `json:"html_url"`
 	User      User      `json:"user"`
+	Before    string    `json:"original_author"` // as in a comment
 	UpdatedAt time.Time `json:"updated_at"`
 	Work      Work      `json:"-"` // only from OpenPull
 }
@@ -162,7 +163,7 @@ func (c *Client) OpenPulls(ctx context.Context, access string, r Repository, mos
 	}
 	some, skipped, total, err := c.waiting(ctx, access, "repos/"+r.FullName+"/issues", most)
 	for _, one := range some {
-		list = append(list, OpenPull{Number: one.Number, Title: one.Title, Draft: one.PullRequest.Draft, HTMLURL: one.HTMLURL, User: one.User, UpdatedAt: one.UpdatedAt})
+		list = append(list, OpenPull{Number: one.Number, Title: one.Title, Draft: one.PullRequest.Draft, HTMLURL: one.HTMLURL, User: one.User, Before: one.Before, UpdatedAt: one.UpdatedAt})
 	}
 	return list, skipped, total, err
 }
@@ -252,6 +253,7 @@ type Waiting struct {
 	Title       string    `json:"title"`
 	HTMLURL     string    `json:"html_url"`
 	User        User      `json:"user"`
+	Before      string    `json:"original_author"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	PullRequest struct {
 		Draft bool `json:"draft"`

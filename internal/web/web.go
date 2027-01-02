@@ -67,11 +67,14 @@ type content struct {
 	Task         *taskPage       // the same
 	Code         *codePage       // the same
 	Pull         *pullPage       // the same
+	Issues       *issuePage      // the same
 
 	Front string // for everybody who isn't signed in: the address of this Giteon, without a slash
 
 	// Something is wrong, or has ended.
 	Text, Link, Action, RequestID string
+	Written                       []string // in the form that somebody has sent
+	Longer                        bool     // there is more of that
 
 	status int
 	to     string // leads there instead
@@ -87,6 +90,7 @@ type site struct {
 	publicURL string
 	log       *slog.Logger
 	looks     *looks
+	sending   *looks // texts of people
 	pictures  *looks
 	unread    *unread
 	known     *known
@@ -94,7 +98,7 @@ type site struct {
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, given *tasks.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(pagesAtOnce, pagesOne), pictures: newLooks(picturesAtOnce, picturesOne), unread: newUnread(), known: newKnown()}
+	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(pagesAtOnce, pagesOne), sending: newLooks(pagesAtOnce, 1), pictures: newLooks(picturesAtOnce, picturesOne), unread: newUnread(), known: newKnown()}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {
@@ -108,7 +112,8 @@ func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, w
 	s.registerCode(mux)
 	s.registerTasks(mux)
 	s.registerPulls(mux)
-	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) { s.notFound(w) })
+	s.registerIssues(mux)
+	mux.HandleFunc("/", s.notFound)
 }
 
 func (s *site) home(w http.ResponseWriter, r *http.Request) {
@@ -141,13 +146,13 @@ func (s *site) home(w http.ResponseWriter, r *http.Request) {
 		return err
 	})
 	if errors.Is(err, forge.ErrSignedOut) {
-		s.show(w, http.StatusOK, content{Front: strings.TrimSuffix(s.url.String(), "/")})
+		s.show(w, r, http.StatusOK, content{Front: strings.TrimSuffix(s.url.String(), "/")})
 		return
 	} else if err != nil {
 		s.fail(w, r, err)
 		return
 	}
-	s.show(w, http.StatusOK, c)
+	s.show(w, r, http.StatusOK, c)
 }
 
 // waiting returns the pull requests that this person may decide about, the last changed first. The forge also tells about
@@ -172,8 +177,8 @@ func (s *site) waiting(ctx context.Context, access string, writes map[int64]bool
 }
 
 // notFound doesn't say whether something is there that the person may not see.
-func (s *site) notFound(w http.ResponseWriter) {
-	s.show(w, http.StatusNotFound, content{Title: "There is nothing here",
+func (s *site) notFound(w http.ResponseWriter, r *http.Request) {
+	s.show(w, r, http.StatusNotFound, content{Title: "There is nothing here",
 		Text: "The address may be wrong, or the page has moved. It may also be something that you can't see.", Link: "/", Action: "Go to your repositories"})
 }
 
@@ -198,7 +203,7 @@ const (
 	repositories = "/repositories/"
 )
 
-var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/(tasks|pulls)/[1-9][0-9]*|/(files|commits)([/?][!"$-\[\]-~]*)?)?$`) // without # and \
+var wantedPage = regexp.MustCompile(`^[1-9][0-9]*(/(tasks|pulls)/[1-9][0-9]*|/issues/new|/(issues|pulls)(\?[!"$-\[\]-~]*)?|/(files|commits)([/?][!"$-\[\]-~]*)?)?$`) // without # and \
 
 // wantedAddress is that of a page about a repository, or the first page for anything else. So nobody can use this to send people elsewhere.
 func wantedAddress(value string) string {
@@ -223,8 +228,9 @@ func setWanted(w http.ResponseWriter, value string, seconds int) {
 // text of a proposal.
 func (s *site) signInFor(w http.ResponseWriter, r *http.Request, wanted string) {
 	setWanted(w, wanted, 600)
-	if s.auth.HasSession(r) { // if the forge refuses even new tokens, leading there by itself would go in a circle
-		s.show(w, http.StatusUnauthorized, content{Title: "Your sign-in has ended",
+	// If the forge refuses even new tokens, leading there by itself would go in a circle. And nobody would see again what they have written.
+	if written, longer := unsaid(r); s.auth.HasSession(r) || len(written) > 0 || longer {
+		s.show(w, r, http.StatusUnauthorized, content{Title: "Your sign-in has ended",
 			Text: "Sign in again, and you get to the page.", Link: "/auth/login", Action: "Sign in"})
 		return
 	}
@@ -239,8 +245,8 @@ func (s *site) signOut(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/auth/signed-out", http.StatusSeeOther)
 }
 
-func (s *site) signedOut(w http.ResponseWriter, _ *http.Request) {
-	s.show(w, http.StatusOK, content{Title: "You are signed out of Giteon",
+func (s *site) signedOut(w http.ResponseWriter, r *http.Request) {
+	s.show(w, r, http.StatusOK, content{Title: "You are signed out of Giteon",
 		Text: "This browser may still be signed in to the forge. If other people use it, sign out there too.",
 		Link: s.forgeSignIn(), Action: "Go to the forge"})
 }
@@ -273,10 +279,12 @@ func (s *site) fail(w http.ResponseWriter, r *http.Request, err error) {
 	if status >= 500 || errors.Is(err, auth.ErrStale) {
 		s.log.ErrorContext(r.Context(), "request failed", "id", id, "error", err)
 	}
-	s.show(w, status, c)
+	s.show(w, r, status, c)
 }
 
-func (s *site) show(w http.ResponseWriter, status int, c content) {
+// show is for pages that nobody has to wait for, and above all for those that say what is wrong.
+func (s *site) show(w http.ResponseWriter, r *http.Request, status int, c content) {
+	c.Written, c.Longer = unsaid(r)
 	made, err := s.make(c)
 	if err != nil {
 		s.log.Error("page failed", "error", err)

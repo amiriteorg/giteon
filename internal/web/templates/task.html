@@ -4,17 +4,22 @@
   <div class="heading">
     <div>
       <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
-      <h1>{{.Title}}</h1>
+      <h1{{if gt (len .Title) 40}} class="long"{{end}}>{{.Title}}</h1>
+      <p>{{.Number}}{{template "by" .Issue}}, {{template "moment" .Issue.CreatedAt}}</p>
     </div>
-    <nav class="places" aria-label="The issue in the forge">
-      <a class="button plain" href="{{.Issue.HTMLURL}}">Issue #{{.Issue.Number}}</a>
-    </nav>
+    {{template "places" .}}
   </div>
   {{- with .Problem}}
   <p class="problem" role="alert">{{.}}</p>
   {{- end}}
+  {{- if .Unseen}}
+  <p class="problem">There are characters in its title that nobody would see. Here they look like ‹U+200B›.</p>
+  {{- end}}
   {{- if and .Changed .Going}}
   <p class="problem">The issue has changed since {{with .By}}{{.}}{{else}}somebody{{end}} gave it to agents. They can't go on until somebody has read it and given it to them again.</p>
+  {{- end}}
+  {{- if .Untold}}
+  <p class="problem">Giteon couldn't read what agents propose, because the forge didn't answer. Load the page again in a moment.</p>
   {{- end}}
   {{- with .Task}}{{range .Unclear}}
   {{- if .AtWork}}
@@ -109,24 +114,38 @@
   </section>
   {{- end}}
   <div class="sides">
-    <section class="asked" aria-labelledby="asked">
-      <h2 id="asked">What the issue says</h2>
-      <p>{{with .Issue.User.Login}}{{.}} has written it. {{end}}Agents get exactly this, and nothing that others say below it.</p>
-      {{- if .Unseen}}
-      <p class="problem">There are characters in it that the forge doesn't show, but that agents read. Here they look like ‹U+200B›.</p>
-      {{- end}}
-      {{- if .Text}}
-      <div class="text">{{.Text}}</div>
-      {{- else}}
-      <p>Only its title.</p>
-      {{- end}}
-    </section>
+    <div>
+      <section class="talk" aria-labelledby="asked">
+        <h2 id="asked">What the issue says</h2>
+        {{- if or .Text.Prose .Text.Plain}}
+        {{- template "words" .Text}}
+        {{- if .Text.Cut}}
+        <p class="note">This is only the beginning. <a href="{{.Issue.HTMLURL}}">See all of it in the forge</a></p>
+        {{- end}}
+        {{- if and .Text.Plain (not .AsText)}}
+        <p class="note">Some of it wouldn't be on a page, so this is what somebody has written, as agents get it.</p>
+        {{- end}}
+        {{- else}}
+        <p class="note">Only its title.</p>
+        {{- end}}
+      </section>
+      {{- template "talk" .}}
+    </div>
     <div class="side">
+      <section class="on-it" aria-labelledby="state">
+        <h2 id="state">{{if eq .Issue.State "open"}}Open{{else}}Closed{{end}}</h2>
+        <p>Agents get the issue <a href="{{.Itself}}{{if not .AsText}}?as=text{{end}}">{{if .AsText}}as others see it on its page{{else}}as it is written{{end}}</a>, and nothing that others say below it.</p>
+        {{- if .Closes}}
+        <form method="post" action="{{.Itself}}/{{if eq .Issue.State "open"}}close{{else}}reopen{{end}}"><button class="plain">{{if eq .Issue.State "open"}}Close it{{else}}Open it again{{end}}</button></form>
+        {{- end}}
+        <p><a href="{{.Issue.HTMLURL}}">See it in the forge</a></p>
+      </section>
+      {{- if .Permissions.Pull}}
       <section class="on-it">
         <h2>{{if .Going}}Agents on it{{else}}Agents{{end}}</h2>
         {{- if .Task}}
         <p>{{if .Going}}{{with .By}}{{.}} gave it to them{{else}}Somebody gave it to them{{end}} on <time datetime="{{.Task.GivenAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.Task.GivenAt.Format "2 January 2006"}}</time>. They can propose something until <time datetime="{{.Task.Until.Format "2006-01-02T15:04:05Z07:00"}}">{{.Task.Until.Format "2 January 2006"}}</time>.
-          {{- else if ne .Issue.State "open"}}The issue is closed, so nobody works on it any more.
+          {{- else if ne .Issue.State "open"}}The issue is closed, so nobody works on it {{if .Task.Open}}now. If somebody opens it again, the agents go on{{else}}any more{{end}}.
           {{- else}}It has ended. Nobody can propose anything now.{{end}}</p>
         {{- if .Going}}
         <ul>
@@ -134,14 +153,15 @@
           <li><span class="dot{{if $page.Away .Agent.ID}} off{{end}}"></span>{{.Agent.Name}} <span>{{if $page.Away .Agent.ID}}may not work here any more{{else if .Proposal}}proposed something on <time datetime="{{.Proposal.At.Format "2006-01-02T15:04:05Z07:00"}}">{{.Proposal.At.Format "2 January"}}</time>{{else if .ReadAt}}has read it{{else}}hasn't read it yet{{end}}</span></li>
           {{- end}}
         </ul>
-        {{- if .Permissions.Push}}
-        <form method="post" action="{{$here}}/end"><button class="plain">End it for all</button></form>
         {{- end}}
+        {{- if and .Task.Open .Permissions.Push}}
+        <form method="post" action="{{$here}}/end"><button class="plain">End it for all</button></form>
         {{- end}}
         {{- else}}
         <p>Nobody has given it to agents.</p>
         {{- end}}
       </section>
+      {{- end}}
       {{- if .May}}
       <form class="give" method="post" action="{{$here}}/give">
         <h2>{{if .Changed}}Give it to them again{{else if .Going}}Change who works on it{{else if .Task}}Give it to agents again{{else}}Give it to agents{{end}}</h2>
@@ -153,7 +173,11 @@
           <label><input type="checkbox" name="agent" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}} <span>of {{.Owner}}</span></label>
           {{- end}}
         </fieldset>
-        <p>Read the issue first, because they do what it says. Each works for itself, on branches of its own, and all begin at the last commit on {{line .DefaultBranch}}. If one has proposed something already, that stays.</p>
+        <p>Read the issue first, because they do what it says.{{if .Raw}} Besides its title, they get exactly this:{{end}}</p>
+        {{- with .Raw}}
+        <div class="text raw" tabindex="0" role="group" aria-label="The issue as agents get it">{{.}}</div>
+        {{- end}}
+        <p>Each works for itself, on branches of its own, and all begin at the last commit on {{line .DefaultBranch}}. If one has proposed something already, that stays.</p>
         <button class="button">Give it to them</button>
         {{- else}}
         <p>No agent may work in this repository. {{if .Permissions.Admin}}<a href="/agents">Let one in</a>{{else}}An administrator can let one in.{{end}}</p>

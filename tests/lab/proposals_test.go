@@ -421,7 +421,7 @@ func TestAWriterWhoSeesNoPulls(t *testing.T) {
 		r.a = his
 		defer func() { r.a = hers }()
 		seen, text := r.form("give")
-		if strings.Contains(text, "Giteon couldn't read it") == sees {
+		if strings.Contains(text, "1 proposal") != sees {
 			t.Errorf("Bob's page: %s", text)
 		}
 		if status, problem := r.post("give", url.Values{"seen": {seen}, "agent": {r.id}}); status != http.StatusSeeOther {

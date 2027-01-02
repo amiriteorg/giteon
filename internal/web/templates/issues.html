@@ -1,0 +1,86 @@
+{{define "issues"}}
+  <div class="heading">
+    <div>
+      <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
+      <h1>{{.Lists}}</h1>
+    </div>
+    {{template "places" .}}
+  </div>
+  {{- if .New}}
+  {{- with .Problem}}
+  <p class="problem" role="alert">{{.}}{{if $.Unsure}} <a href="{{$.OpenOnes}}">See the newest issues</a>{{end}}</p>
+  {{- end}}
+  <section class="talk say" aria-label="A new issue">
+    {{- if not .Talks}}
+    {{- if not .Problem}}
+    <p class="note">This repository is archived, so nobody can change anything in it.</p>
+    {{- end}}
+    {{- if or .Name .Draft}}
+    {{- template "keep"}}
+    {{- with .Name}}
+    <div class="text">{{.}}</div>
+    {{- end}}
+    {{- with .Draft}}
+    <div class="text">{{.}}</div>
+    {{- end}}
+    {{- end}}
+    {{- else}}
+    {{- template "preview" .Preview}}
+    <form method="post" action="/repositories/{{.ID}}/issues">
+      <label for="title">Title</label>
+      <input id="title" name="title" value="{{.Name}}" required autocomplete="off">
+      <label for="text">What it is about, in Markdown</label>
+      {{- template "writes" .Draft}}
+      <p class="quiet">Agents read it exactly as it is written, if somebody gives it to them.</p>
+      <p><button class="button">Open the issue</button> <button class="plain" name="look" value="yes">See it first</button></p>
+    </form>
+    {{- end}}
+  </section>
+  {{- else if and (eq .Here "pulls") (not .Permissions.Pull)}}
+  {{template "no-code"}}
+  {{- else}}
+  <div class="choose">
+    <nav class="places" aria-label="Which of them">
+      <a class="button plain" href="{{.OpenOnes}}"{{if not .Closed}} aria-current="true"{{end}}>Open</a>
+      <a class="button plain" href="{{.ClosedOnes}}"{{if .Closed}} aria-current="true"{{end}}>{{if eq .Here "pulls"}}Merged or closed{{else}}Closed{{end}}</a>
+    </nav>
+    {{- if and (eq .Here "issues") (not .Archived) (not .Refused)}}
+    <a class="button" href="/repositories/{{.ID}}/issues/new">New issue</a>
+    {{- end}}
+  </div>
+  {{- if .List}}
+  <ul class="rows work">
+    {{- range .List}}
+    {{- $to := printf "/repositories/%d/%s/%d" $.ID (or (and .PullRequest "pulls") "tasks") .Number}}
+    <li>
+      <h3><a href="{{$to}}">{{.Title}}</a></h3>
+      <p class="about">#{{.Number}}{{if .By}} by the agent {{.By}}{{else}}{{template "by" .}}{{end}}, {{template "day" .CreatedAt}}</p>
+      <p class="facts">{{if .Agents}}<span class="dot"></span>{{range $i, $name := .Agents}}{{if $i}}, {{end}}{{$name}}{{end}}{{end}}
+        <span class="behind">{{with .PullRequest}}{{if .Merged}}Merged{{else if $.Closed}}Closed without merging{{else if .Draft}}A draft{{end}}{{else}}{{if .Proposals}}{{.Proposals}} proposal{{if ne .Proposals 1}}s{{end}}{{else if .Agents}}Nothing proposed yet{{end}}{{end}}</span></p>
+      <p class="when">{{if .Comments}}{{.Comments}} comment{{if ne .Comments 1}}s{{end}}{{end}}</p>
+    </li>
+    {{- end}}
+  </ul>
+  {{- else if .Skipped}}
+  {{- else if .All}}
+  <p class="note">There are no more.</p>
+  {{- else}}
+  <p class="note">{{if .Closed}}Nothing is closed{{else}}Nothing is open{{end}} that you can see.</p>
+  {{- end}}
+  {{- if .Skipped}}
+  <p class="note">{{if eq .Skipped 1}}One is{{else}}{{.Skipped}} are{{end}} missing here, because the forge says too much about {{if eq .Skipped 1}}it{{else}}them{{end}}. <a href="{{.HTMLURL}}/{{.Here}}">See them in the forge</a></p>
+  {{- end}}
+  {{- if or .Newer .Older}}
+  <nav class="pages" aria-label="More of them">
+    {{- with .Newer}}
+    <a class="button plain" rel="prev" href="{{.}}">Newer</a>
+    {{- end}}
+    {{- with .Older}}
+    <a class="button plain" rel="next" href="{{.}}">Older</a>
+    {{- end}}
+  </nav>
+  {{- end}}
+  {{- end}}
+{{end}}
+{{define "by"}}{{if .Before}} by {{elsewhere .Before}}{{else}}{{with .User.Login}} by {{.}}{{end}}{{end}}{{end}}
+{{define "day"}}<time datetime="{{.Format "2006-01-02T15:04:05Z07:00"}}">{{.UTC.Format "2 January 2006"}}</time>{{end}}

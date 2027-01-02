@@ -269,6 +269,34 @@ func TestItself(t *testing.T) {
 	}
 }
 
+// What the forge says has to be what Giteon has asked for.
+func TestIssuesOfTheForge(t *testing.T) {
+	says := `[{"number": 4}, {"number": 5, "pull_request": {}}, {"number": 0}, {"title": "x"}, {"number": 6}]`
+	fake := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("X-Total-Count", "5")
+		_, _ = fmt.Fprint(w, says)
+	}))
+	defer fake.Close()
+	base, _ := url.Parse(fake.URL)
+	c, r := New(base, base, "", "", ""), Repository{FullName: "a/b"}
+	for kind, want := range map[string]string{"issues": "[4 6]", "pulls": "[5]"} {
+		var numbers []int64
+		list, _, total, err := c.List(t.Context(), "token", r, kind, "open", 1, 30)
+		for _, i := range list {
+			numbers = append(numbers, i.Number)
+		}
+		if fmt.Sprint(numbers) != want || total != 5 || err != nil {
+			t.Errorf("%s = %v of %d, %v", kind, numbers, total, err)
+		}
+	}
+	for answer, want := range map[string]int64{`{"number": 7}`: 7, `{}`: 0, `{"number": -1}`: 0} {
+		says = answer
+		if number, err := c.NewIssue(t.Context(), "token", r, "Title", ""); (err != nil) != (want == 0) || err == nil && number != want {
+			t.Errorf("after %s, the new issue is %d, %v", answer, number, err)
+		}
+	}
+}
+
 // Without the total of a list, nobody knows whether something is missing.
 func TestReviewsWithoutTheirTotal(t *testing.T) {
 	for total, want := range map[string]struct {

@@ -518,6 +518,7 @@ func (w *working) streams(takes time.Duration) (done chan struct{}) {
 
 // An agent stops in the middle of a push, or after its end without saying that it is one. What the forge makes of that is in the record.
 func TestRecordOfAPushThatStops(t *testing.T) {
+	t.Parallel()
 	w := newWorking(t)
 	said := int64(len(w.recorded(t, 1, 0)))
 	nothing, head := strings.Repeat("0", 40), w.head[:6]
@@ -586,6 +587,7 @@ func TestRecordOfAPushThatStops(t *testing.T) {
 // Somebody can send much more than a push. The forge answers once it is done with the push, and hangs up because it doesn't want the rest.
 // Giteon has the end of a long answer nevertheless, also if the agent takes its time.
 func TestRecordOfALongAnswer(t *testing.T) {
+	t.Parallel()
 	w := newWorking(t)
 	said, done := int64(len(w.recorded(t, 1, 0))), w.streams(200*time.Millisecond) // by then, all of it is on its way
 	address := w.limited(t, gateway.Limits{Idle: 2 * time.Second, Again: time.Minute, Wanted: 1 << 20, Pushed: 8 << 20, Most: 9, Turns: 1, Turn: time.Minute}) + push
@@ -1439,6 +1441,7 @@ func TestWhoGetsTheRecord(t *testing.T) {
 
 // A long copy may take longer than other answers. If it breaks off, that has to look like it.
 func TestLongCopyOfTheRecord(t *testing.T) {
+	t.Parallel()
 	s := newServer(t)
 	a := s.signIn(t, alice)
 	s.exec(t, `INSERT INTO records SELECT 1, n, n, NULL, '{}', '{"number":' || n || ',"previous":"' || repeat('ab', 100000) || '"}', '' FROM generate_series(1, 200) n`)

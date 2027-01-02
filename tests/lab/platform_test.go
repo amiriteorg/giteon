@@ -578,9 +578,9 @@ func TestRepositoryPage(t *testing.T) {
 
 // GIT-022: an organization can let somebody see the code without its pull requests.
 func TestCodeWithoutPullRequests(t *testing.T) {
-	alice, bob, carol := env.newUser(t, "alice"), env.newUser(t, "bob"), env.newUser(t, "carol")
+	alice, bob, carol, dave := env.newUser(t, "alice"), env.newUser(t, "bob"), env.newUser(t, "carol"), env.newUser(t, "dave")
 	alice.token = strings.TrimSpace(env.forgejo(t, "admin", "user", "generate-access-token", "--raw", "--username", alice.name, "--token-name", "organizations",
-		"--scopes", "write:organization,write:repository"))
+		"--scopes", "write:organization,write:repository,write:issue"))
 	org := "moon-" + randomHex(4)
 	env.api(t, alice, "POST", "/orgs", map[string]any{"username": org, "visibility": "private"}, http.StatusCreated, nil)
 	var made struct{ ID int64 }
@@ -591,7 +591,8 @@ func TestCodeWithoutPullRequests(t *testing.T) {
 		status, _ := env.do(t, alice, "POST", "/api/v1/repos/"+repo+"/pulls", map[string]any{"head": "topic", "base": "main", "title": "Seven days"})
 		return status == http.StatusCreated
 	})
-	for u, units := range map[*user]map[string]string{bob: {"repo.code": "read"}, carol: {"repo.code": "read", "repo.pulls": "read"}} {
+	env.api(t, alice, "POST", "/repos/"+repo+"/issues", map[string]any{"title": "Too high"}, http.StatusCreated, nil)
+	for u, units := range map[*user]map[string]string{bob: {"repo.code": "read"}, carol: {"repo.code": "read", "repo.pulls": "read"}, dave: {"repo.code": "read", "repo.issues": "read"}} {
 		var team struct{ ID int64 }
 		env.api(t, alice, "POST", "/orgs/"+org+"/teams", map[string]any{"name": "team-" + randomHex(4), "permission": "read", "units_map": units}, http.StatusCreated, &team)
 		env.api(t, alice, "PUT", fmt.Sprintf("/teams/%d/repos/%s", team.ID, repo), nil, http.StatusNoContent, nil)
@@ -604,6 +605,19 @@ func TestCodeWithoutPullRequests(t *testing.T) {
 	}
 	if page := env.giteonBrowser(t, bob).giteon(t, path, http.StatusOK); strings.Contains(page, "Seven days") || !strings.Contains(page, "topic") {
 		t.Errorf("Bob may see the branch, but not the pull request: %s", page)
+	}
+
+	// With this answer, Giteon finds out who may not hear what agents propose for an issue.
+	for u, want := range map[*user]int{carol: http.StatusOK, dave: http.StatusNotFound} {
+		if status, answer := env.do(t, u, "GET", "/api/v1/repos/"+repo+"/issues?type=pulls&state=open&limit=1", nil); status != want || strings.Contains(string(answer), "Seven days") != (want == http.StatusOK) {
+			t.Errorf("the forge lists pull requests for %s = %d %s", u.name, status, answer)
+		}
+	}
+	d := env.giteonBrowser(t, dave)
+	for list, shown := range map[string]bool{path + "/issues": true, path + "/pulls": false} {
+		if page := d.giteon(t, list, http.StatusOK); strings.Contains(page, "Too high") != shown || strings.Contains(page, "Seven days") {
+			t.Errorf("%s has for Dave, who may see only issues and code: %s", list, page)
+		}
 	}
 }
 

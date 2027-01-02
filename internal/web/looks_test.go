@@ -4,6 +4,7 @@ import (
 	"context"
 	"html"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -140,9 +141,18 @@ func TestRefusedPagesAreShort(t *testing.T) {
 	s := &site{}
 	for wanted, link := range map[string]string{"1/files?at=a&x=%2B": "/repositories/1/files?at=a&amp;x=%2B", "1/files?x=" + strings.Repeat("+", 60_000): "/"} {
 		w := httptest.NewRecorder()
-		s.tooMany(w, wanted, "No.")
+		s.tooMany(w, httptest.NewRequest("GET", "/", nil), wanted, "No.")
 		if body := w.Body.String(); w.Code != 429 || len(body) > 10_000 || !strings.Contains(body, `<a class="button" href="`+link+`">`) {
 			t.Errorf("for %.30q = %d with %d bytes: %.2000s", wanted, w.Code, len(body), body)
+		}
+	}
+	for text, kept := range map[string]bool{"&": true, strings.Repeat("&", 13_000): true, strings.Repeat("&", 14_000): false, strings.Repeat("&", 1_000_000): false} {
+		w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/", nil)
+		r.PostForm = url.Values{"title": {"A title"}, "text": {text}}
+		s.tooMany(w, r, "1", "No.")
+		if body := w.Body.String(); len(body) > 75_000 || !strings.Contains(body, `<div class="text">A title</div>`) ||
+			strings.Contains(body, `<div class="text">&amp;`) != kept || strings.Contains(body, "Copy what you still need.") != kept || strings.Contains(body, "Some of it is too long for this page.") == kept {
+			t.Errorf("with a text of %d bytes, it has %d bytes: %.3000s", len(text), len(body), body)
 		}
 	}
 }

@@ -204,7 +204,7 @@ type Repository struct {
 	Private       bool      `json:"private"`
 	Archived      bool      `json:"archived"`
 	Empty         bool      `json:"empty"`
-	Issues        bool      `json:"has_issues"`
+	Issues        bool      `json:"has_issues"`        // but not if they are on another website
 	PullRequests  bool      `json:"has_pull_requests"` // mirrors have none, and an administrator can switch them off
 	DefaultBranch string    `json:"default_branch"`
 	MergeStyle    string    `json:"default_merge_style"`
@@ -216,6 +216,7 @@ type Repository struct {
 	Permissions   struct {
 		Admin, Push, Pull bool
 	} `json:"permissions"`
+	Tracker *struct{} `json:"external_tracker"` // that website
 }
 
 // User returns the person that the token acts for.
@@ -285,6 +286,7 @@ func (c *Client) Repository(ctx context.Context, access string, id int64) (Repos
 	if err == nil && r.ID != id {
 		err = fmt.Errorf("%w: another repository than asked for", ErrUnavailable)
 	}
+	r.Issues = r.Issues && r.Tracker == nil
 	return r, err
 }
 
@@ -340,7 +342,7 @@ func (c *Client) do(ctx context.Context, access, method, path string, query url.
 		return nil, ErrForbidden
 	case http.StatusNotFound:
 		return nil, ErrNotFound
-	case http.StatusConflict, http.StatusMethodNotAllowed: // the latter if a rule of the repository is against it
+	case http.StatusConflict, http.StatusMethodNotAllowed, http.StatusPreconditionFailed, http.StatusLocked: // a rule or the state of something is against it
 		var why struct{ Message string }
 		_ = json.NewDecoder(io.LimitReader(res.Body, 8<<10)).Decode(&why)
 		if refused := (&Refused{why.Message}); res.StatusCode == http.StatusConflict {

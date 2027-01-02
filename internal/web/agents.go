@@ -193,7 +193,7 @@ func (s *site) agentsPage(w http.ResponseWriter, r *http.Request, do func(ctx co
 		http.Redirect(w, r, "/agents", http.StatusSeeOther)
 		return
 	}
-	s.show(w, status, c)
+	s.show(w, r, status, c)
 }
 
 func (s *site) listAgents(ctx context.Context, access string, person int64, p *agentsPage) error {
