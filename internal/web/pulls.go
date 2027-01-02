@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"html"
@@ -133,8 +134,9 @@ func (s *site) readPull(ctx context.Context, access string, p *pullPage, number 
 		return forge.ErrSignedOut
 	}
 	p.Unread, p.Silent = errs[0] != nil, more || errs[1] != nil || errs[2] != nil
-	if p.Look.Title != "" { // the forge has said this one last, and the form is about it
+	if p.Look.State != "" { // the forge has said this last, and the form is about it
 		p.Title, p.Unseen = inProse(p.Look.Title)
+		p.Issue.Text, p.Issue.Cut = p.Look.Text, p.Look.NotAll
 	}
 	p.listen(comments, reviews)
 	return nil
@@ -156,7 +158,7 @@ func (s *site) readWorkOf(ctx context.Context, access string, p *pullPage, numbe
 	file := func(name string) string { return p.fileAt(name, p.Commit.ID) }
 	if p.Open() {
 		p.Change.show(p.Look.Files, p.Look.Cut, p.Look.Part, it, file)
-		if (p.Change.Odd || p.Look.All > len(p.Look.Commits)) && p.Look.Seen != "" { // somebody has to see all that they merge
+		if p.Change.Odd && p.Look.Seen != "" { // somebody has to see all that they merge
 			p.Look.Not, p.Look.Seen = tasks.ErrLong, ""
 		}
 		return nil
@@ -193,7 +195,7 @@ func (p *pullPage) listen(comments []forge.Comment, reviews []forge.Review) {
 	for _, c := range comments {
 		its := one{said{By: c.User.Login, Does: "wrote", At: c.At, Later: c.UpdatedAt.Sub(c.At) > time.Second, Address: c.HTMLURL}, c.Text, c.Cut}
 		if c.Before != "" {
-			its.By, its.Does = c.Before, "wrote on another server"
+			its.By, its.Does = "“"+inLine(c.Before)+"”", "wrote on another server"
 		}
 		all = append(all, its)
 	}
@@ -256,7 +258,7 @@ func (p *pullPage) Itself() string {
 	return p.address("pulls/"+strconv.FormatInt(p.Issue.Number, 10), "", nil)
 }
 
-func (p *pullPage) Open() bool { return p.Issue.State == "open" && p.Look.State != "closed" }
+func (p *pullPage) Open() bool { return cmp.Or(p.Look.State, p.Issue.State) == "open" }
 
 // Merged is also true if Giteon couldn't read more than that.
 func (p *pullPage) Merged() bool { return p.Look.Merged || p.Issue.PullRequest.Merged }

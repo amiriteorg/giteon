@@ -86,12 +86,14 @@ var (
 	ErrLate = errors.New("the forge isn't done with the last push")
 	// ErrNewer means that the agent has pushed something that it hasn't proposed.
 	ErrNewer = errors.New("the branch has a commit that isn't proposed")
-	// ErrLong means that the lines aren't all there.
+	// ErrLong means that the lines, the commits or the text aren't all there.
 	ErrLong = errors.New("the change is too long")
 	// ErrUnseen means that Git doesn't show what changes in some file.
 	ErrUnseen = errors.New("the change has more than lines")
 	// ErrTangled means that merging it can do something else than what its lines say.
 	ErrTangled = errors.New("the history of the change is not simple")
+	// ErrReworded means that somebody has changed the text of an agent's proposal.
+	ErrReworded = errors.New("the text of the proposal isn't the one that Giteon has written")
 	// ErrUnclear means that an agent may have proposed it, and that the forge hasn't said so.
 	ErrUnclear = errors.New("nobody knows whether an agent proposes this")
 )
@@ -894,10 +896,13 @@ func (s *Service) text(l agents.Lease, t Task, i forge.Issue, o Offer) string {
 
 func closing(issue int64) string { return "Closes #" + strconv.FormatInt(issue, 10) }
 
-// Closes says whether the text of a pull request still ends with the line that closes the issue. Elsewhere, the agent can have written it,
-// and then the forge doesn't act on it.
-func Closes(text string, issue int64) bool {
-	return strings.HasSuffix("\n"+strings.TrimSpace(text), "\n"+closing(issue))
+// parts finds in the text of a proposal what Giteon doesn't keep: where the work began, and what the agent says.
+var parts = regexp.MustCompile("(?s)^[^\n]* It began at ([0-9a-f]+)\\.\n(?:.*?\n```+text\n(.*)\n```+\n)?")
+
+// wrote says whether the text of a proposal is still the one that Giteon has written. The forge acts on any other, and it can say anything.
+func (s *Service) wrote(text string, repository, issue int64, m Member) bool {
+	found := parts.FindStringSubmatch(text)
+	return found != nil && text == s.text(agents.Lease{Agent: m.Agent}, Task{Repository: repository, Base: found[1]}, forge.Issue{Number: issue}, Offer{Branch: m.Proposal.Branch, Summary: found[2]})
 }
 
 // room is how much of a change people can see here. Whoever wants to merge a longer one has to look at it in the forge.
@@ -917,15 +922,20 @@ type Look struct {
 	Cut     bool   // there is more than these files
 	Part    bool   // and more of the only one that is here
 	Not     error  // why nobody can merge it here
-	Seen    string // if they can: names this commit, the one that it would be merged into, the title, and the lines
+	Seen    string // if they can: names all that merging depends on, and what the page shows
 
 	CalledBy  string // the agent that may have proposed it, if this is unclear
 	CalledFor int64  // the issue for which it does
 }
 
-// Look reads what a person has to know who decides about an agent's proposal, and sees it beside others.
-func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p Proposal) (Look, error) {
-	return s.look(ctx, access, r, p.Pull, &p, besideOthers)
+// Look reads what a person has to know who decides about the proposal of an agent for an issue, and sees it beside others. They don't see its
+// text there, so it has to be the one that Giteon has written.
+func (s *Service) Look(ctx context.Context, access string, r forge.Repository, issue int64, m Member) (Look, error) {
+	l, err := s.look(ctx, access, r, m.Proposal.Pull, m.Proposal, besideOthers)
+	if l.Seen != "" && !s.wrote(l.Text, r.ID, issue, m) {
+		l.Not, l.Seen = ErrReworded, ""
+	}
+	return l, err
 }
 
 // LookAt reads the same about any pull request, for a page of its own. By is the agent's proposal, if it is one. What the forge has said
@@ -998,9 +1008,12 @@ func (s *Service) look(ctx context.Context, access string, r forge.Repository, p
 		l.Not = ErrUnseen
 	case !exact(r.MergeStyle, begins, straight, l.Base.ID):
 		l.Not = ErrTangled
+	case l.All > len(l.Commits) || l.NotAll:
+		l.Not = ErrLong
 	default:
 		mac := hmac.New(sha256.New, s.key)
-		_ = json.NewEncoder(mac).Encode([]string{l.Head.ID, l.Base.Ref, l.Base.ID, l.Title, diff}) // the title gets into the message of the merge
+		// The title gets into the message of the merge, and the forge acts on the text then.
+		_ = json.NewEncoder(mac).Encode([]string{l.Head.ID, l.Base.Ref, l.Base.ID, r.MergeStyle, l.Title, l.Text, diff})
 		l.Seen = hex.EncodeToString(mac.Sum(nil))
 	}
 	return l, nil
@@ -1127,7 +1140,7 @@ func (s *Service) Merge(ctx context.Context, access string, person int64, r forg
 		return ErrNoTask
 	}
 	p := t.Members[at].Proposal
-	l, err := s.Look(ctx, access, r, *p)
+	l, err := s.Look(ctx, access, r, issue, t.Members[at])
 	if err != nil {
 		return err
 	}

@@ -55,7 +55,6 @@ type proposal struct {
 	Newer     bool   // the agent has pushed something that it hasn't proposed
 	Moved     bool   // the branch that it is for has changed since the work began
 	Mergeable bool   // this person may try it, here
-	Closes    bool   // the issue, when somebody merges it
 }
 
 // group is some proposals that begin at the same commit, so that people can compare them.
@@ -236,7 +235,7 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 	}
 	each(len(p.Proposals), func(i int) {
 		one := p.Proposals[i]
-		look, err := s.tasks.Look(ctx, access, p.Repository, *one.Proposal)
+		look, err := s.tasks.Look(ctx, access, p.Repository, issue, one.Member)
 		look.Title, _ = inProse(look.Title)
 		if one.Look = look; err != nil {
 			one.Unread = true
@@ -246,7 +245,7 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, issue i
 			one.Files, one.Cut, one.Not, one.Look.Seen = nil, true, tasks.ErrLong, ""
 		}
 		one.Late, one.Newer = errors.Is(one.Not, tasks.ErrLate), errors.Is(one.Not, tasks.ErrNewer)
-		one.Moved, one.Closes = look.Base.ID != look.Begins, tasks.Closes(look.Text, issue)
+		one.Moved = look.Base.ID != look.Begins
 		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits // which a draft never does
 	})
 	p.compare()
@@ -262,7 +261,9 @@ func (p *proposal) Short() string { return p.Proposal.Commit[:min(10, len(p.Prop
 func (p *proposal) Why() string {
 	switch p.Not {
 	case tasks.ErrLong:
-		return "It is too long to show all of it beside others. Look at it on its own page, which has more room."
+		return "It is too long to show all of it beside others. Look at it on its own page."
+	case tasks.ErrReworded:
+		return "Somebody has changed its text, and the forge can act on that. Read it on its own page, and merge it there."
 	case tasks.ErrUnseen:
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:

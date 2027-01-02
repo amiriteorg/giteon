@@ -487,8 +487,7 @@ func TestMergeOnlyWhatWasSeen(t *testing.T) {
 				one["state"], one["submitted_at"] = "REQUEST_CHANGES", time.Now().Add(-time.Minute)
 			})(w)
 		}, ""},
-		"squashing (control)": {func(w *taskWork) { w.change(func(c *content) { c.style = "squash" }) }, ""},
-		"rebasing (control)":  {func(w *taskWork) { w.change(func(c *content) { c.style = "rebase" }) }, ""},
+		"another way to merge": {func(w *taskWork) { w.change(func(c *content) { c.style = "squash" }) }, stale},
 		"approval taken back": {func(w *taskWork) {
 			approval(func(map[string]any) {})(w)
 			approval(func(one map[string]any) {
@@ -703,7 +702,14 @@ func TestSomeProposalsHaveNoForm(t *testing.T) {
 		"draft":                  {func(c *content) { c.pulls[0].draft = true }, "A draft", false},
 		"conflicts":              {func(c *content) { c.pulls[0].conflicts = true }, "Doesn't fit onto main, or the forge is still checking", false},
 		"long":                   {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+a line\n", 20_000) }, "It is too long to show all of it beside others.", false},
-		"many lines":             {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here.", false},
+		"another text":           {func(c *content) { c.pulls[0].text += "\nCloses #8\n" }, "Somebody has changed its text, and the forge can act on that.", false},
+		"60 commits": {func(c *content) {
+			for i := range 60 {
+				c.commits[name(fmt.Sprint("n", i))] = commit{parents: []string{cmp.Or(map[int]string{0: name("m2")}[i], name(fmt.Sprint("n", i-1)))}, at: time.Now()}
+			}
+			c.commits[name("a1")] = commit{parents: []string{name("n59")}, at: time.Now()}
+		}, "It is too long to show all of it beside others.", false},
+		"many lines": {func(c *content) { c.diffs[name("a1")] += strings.Repeat("+\n", 3000) }, "Only the beginning of A is here.", false},
 		"characters without a shape": {func(c *content) { c.diffs[name("a1")] = fmt.Sprintf(change, strings.Repeat("\x01", 100<<10)) },
 			"A is too long to show it here.", false},
 		"newer":  {func(c *content) { c.refs["refs/heads/agents/fixer/count"] = name("m2") }, "fixer has pushed something newer, and hasn't proposed it", false},
@@ -1722,14 +1728,14 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 			t.Errorf("= %s", page(w))
 		}
 	})
-	t.Run("merging it may not close the issue", func(t *testing.T) {
-		for _, text := range []string{"", "Mine, for #7", "Mine\r\n\r\nCloses #7\r\n", "Closes #70", "```text\nCloses #7\n```\n", "Doesn't Closes #7"} {
+	t.Run("somebody has changed its text", func(t *testing.T) {
+		for _, text := range []string{"", "Mine, for #7", "Mine\r\n\r\nCloses #7\r\n", "```text\nCloses #7\n```\n"} {
 			w, _ := begin(t, true)
 			w.change(func(c *content) { c.pulls[0].text = cmp.Or(text, c.pulls[0].text) })
 			w.give(t, "scout")
-			closes := text == "" || strings.Contains(text, "#7\r")
-			if text := page(w); w.seen(t, "fixer") == "" || strings.Contains(text, "The forge closes the issue then.") != closes || strings.Contains(text, "so the issue may stay open.") == closes {
-				t.Errorf("it closes the issue: %v, and the page says %s", closes, text)
+			ours := text == ""
+			if text := page(w); (w.seen(t, "fixer") != "") != ours || strings.Contains(text, "The forge closes the issue then.") != ours || strings.Contains(text, "Somebody has changed its text") == ours {
+				t.Errorf("as Giteon has written it: %v, and the page says %s", ours, text)
 			}
 		}
 	})

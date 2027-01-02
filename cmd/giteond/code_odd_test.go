@@ -421,7 +421,7 @@ func TestUnseenCharactersInNames(t *testing.T) {
 		"files/nothing?at=refs%2Ftags%2Fv%E2%80%8B1": {"v|1 doesn't have it"},
 		"files?at=nothing":                           {"See the files on ma|in"},
 		"files?at=refs%2Ftags%2Fv%E2%80%8B1":         {"v|1"},
-		"commits":                                    {"Go|on ca|rol", "Begin|"},
+		"commits":                                    {"Go|on … , and its message says more ca|rol", "Begin| ca|rol"},
 		"commits?path=" + path:                       {"Only those that change fol|der"},
 		"commits/" + oid("m2"):                       {"Go|on", "With|more", "ca|rol", "o|ld", "calls it n|ew", "third|file", "in fu|nc", "+b|"},
 	} {

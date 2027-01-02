@@ -6,7 +6,7 @@
       <p class="up"><a href="/repositories/{{.ID}}">{{.FullName}}</a></p>
       <h1 class="long">{{.Title}}</h1>
       {{- if .Issue.Number}}
-      <p>{{.Number}}{{with .Issue}}{{if .Before}} by {{.Before}} on another server{{else if .User.Login}} by {{.User.Login}}{{end}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
+      <p>{{.Number}}{{with .Issue}}{{if .Before}} by “{{line .Before}}” on another server{{else if .User.Login}} by {{.User.Login}}{{end}}{{end}}, {{template "moment" .Issue.CreatedAt}}</p>
       {{- end}}
     </div>
     {{template "places" .}}
@@ -42,7 +42,7 @@
         <ol>
           {{- range .Said}}
           <li>
-            <p class="told"><b>{{or .By "Somebody"}}</b> {{.Does}}, {{template "moment" .At}}{{if .Later}}, and changed it later{{end}}{{if .Before}}. That was about an earlier commit{{end}}</p>
+            <p class="told"><b>{{or .By "Somebody"}}</b> {{.Does}}, {{template "moment" .At}}{{if .Later}}, and somebody changed it later{{end}}{{if .Before}}. That was about an earlier commit{{end}}</p>
             {{- template "words" .Text}}
             {{- if .Text.Long}}
             <p class="note">There is no room left for it here. <a href="{{.Address}}">See it in the forge</a></p>

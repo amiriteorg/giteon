@@ -52,7 +52,7 @@
           <form method="post" action="{{$here}}/merge">
             <input type="hidden" name="agent" value="{{.Agent.ID}}">
             <input type="hidden" name="seen" value="{{.Seen}}">
-            <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. {{if .Closes}}The forge closes the issue then.{{else}}Somebody has changed the text of the pull request, so the issue may stay open.{{end}}{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
+            <p>You put commit <code>{{.Short}}</code> into {{line .Base.Ref}}, in your name. The forge closes the issue then.{{if gt (len $page.Proposals) 1}} Other proposals stay open until somebody closes them there.{{end}}</p>
             <button class="button">Merge {{.Key}} into {{line .Base.Ref}}</button>
           </form>
         </details>

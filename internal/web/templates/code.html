@@ -192,7 +192,7 @@
   {{- else}}
   <ol class="rows commits">
     {{- range .History.List}}
-    <li><a href="{{$.CommitAt .ID}}">{{subject .}}</a> <span>{{line .Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span> <a class="files-at" href="{{$.FilesOf .ID}}"><code>{{short .ID}}</code><span class="hidden">, the files as they were then</span></a></li>
+    <li><a href="{{$.CommitAt .ID}}">{{subject .}}{{if .More}} …<span class="hidden">, and its message says more</span>{{end}}</a> <span>{{line .Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span> <a class="files-at" href="{{$.FilesOf .ID}}"><code>{{short .ID}}</code><span class="hidden">, the files as they were then</span></a></li>
     {{- end}}
   </ol>
   {{- end}}

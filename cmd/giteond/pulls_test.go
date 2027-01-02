@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/amiriteorg/giteon/internal/web"
 )
 
@@ -83,25 +85,37 @@ func TestPullRequest(t *testing.T) {
 	what := " by 7 !5 into main " + name("t1")[:6]
 	w.says(t, 1, 2, "merging"+what, "merged"+what) // after the two agents were let in
 
-	w.change(func(c *content) { c.pulls[0].odd = map[string]any{"original_author": "trudy"} })
-	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "#5 by trudy on another server, ") || strings.Contains(text, "by carol") {
+	w.change(func(c *content) { c.pulls[0].odd = map[string]any{"original_author": "tru\u202edy"} })
+	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "#5 by “tru‹U+202E›dy” on another server, ") || strings.Contains(text, "by carol") {
 		t.Errorf("one that somebody has imported: %s", text)
 	}
 }
 
 // Somebody can change anything while Giteon reads. What the page shows is what the form is for, or there is no form.
 func TestChangedWhileGiteonReads(t *testing.T) {
+	title := func(c *content) { c.pulls[0].title = "Something else" }
+	text := func(c *content) { c.pulls[0].text = "Closes #7" }
+	end := func(c *content) { c.pulls[0].state, c.pulls[0].closed = "closed", longAgo }
 	for what, tc := range map[string]struct {
-		at    string
-		do    func(c *content)
-		shows string
-		form  bool
+		before func(c *content) // Giteon looks at all
+		at     string
+		do     func(c *content)
+		shows  string
+		lacks  string
+		form   bool
+		merges bool // because the page has shown this
 	}{
-		"another title before the lines": {"/pulls/5.diff", func(c *content) { c.pulls[0].title = "Something else" }, "Something else", true},
-		"another title after the lines":  {"/commits", func(c *content) { c.pulls[0].title = "Something else" }, "Count more", true},
-		"closed":                         {"/pulls/5", func(c *content) { c.pulls[0].state, c.pulls[0].closed = "closed", longAgo }, "Somebody closed it without merging, 24 December 2026, 18:00 UTC", false},
+		"another title before the lines": {nil, "/pulls/5.diff", title, "Something else", "Count more", true, true},
+		"another title after the lines":  {nil, "/commits", title, "Count more", "Something else", true, false},
+		"another text before the lines":  {nil, "/pulls/5.diff", text, "Closes #7", "See the guide", true, true},
+		"another text after the lines":   {nil, "/commits", text, "See the guide", "Closes #7", true, false},
+		"closed":                         {nil, "/pulls/5", end, "Somebody closed it without merging, 24 December 2026, 18:00 UTC", "Merge it", false, false},
+		"opened again":                   {end, "/pulls/5", func(c *content) { c.pulls[0].state = "open" }, "It fits.", "Closed", true, true},
 	} {
 		w := newPull(t)
+		if tc.before != nil {
+			w.change(tc.before)
+		}
 		w.forge.set(func() {
 			w.forge.refuse = func(asked string) bool {
 				if strings.HasSuffix(asked, tc.at) {
@@ -113,12 +127,11 @@ func TestChangedWhileGiteonReads(t *testing.T) {
 		body := w.want(t, w.alice, page5, 200)
 		w.forge.set(func() { w.forge.refuse = nil })
 		text, seen := plainText(body), hidden(body, page5+"/merge", "seen")
-		if !strings.Contains(text, tc.shows) || strings.Contains(text, "Count more") == (tc.shows == "Something else") || (seen != "") != tc.form || strings.Contains(text, "Merge it") != tc.form {
+		if !strings.Contains(text, tc.shows) || strings.Contains(text, tc.lacks) || (seen != "") != tc.form || strings.Contains(text, "Merge it") != tc.form {
 			t.Errorf("%s: %s", what, text)
 			continue
 		}
-		status, _ := w.mergeIt(t, w.alice, seen)
-		if merged := w.pull(0).title == tc.shows; (status == 303) != merged || w.pull(0).merged != merged {
+		if status, _ := w.mergeIt(t, w.alice, seen); (status == 303) != tc.merges || w.pull(0).merged != tc.merges {
 			t.Errorf("%s: merging = %d", what, status)
 		}
 	}
@@ -174,6 +187,21 @@ func TestWhoSeesAPullRequest(t *testing.T) {
 	if status, _ := w.mergeIt(t, w.browser(t), seen); status != 303 || w.pull(0).merged {
 		t.Errorf("merging without a session = %d", status)
 	}
+	for what, change := range map[string]func(*http.Request){
+		"another site":    func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") },
+		"an old browser":  func(r *http.Request) { r.Header.Set("Origin", "https://elsewhere.example") },
+		"the forge's own": func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-site") },
+	} {
+		if status, _ := w.post(t, w.alice, page5+"/merge", url.Values{"seen": {seen}}, change); status != 403 || w.pull(0).merged {
+			t.Errorf("merging from %s = %d", what, status)
+		}
+	}
+	// An agent has no session, and neither its key nor what it gets for it is good for anything here.
+	for _, key := range []string{w.keys["fixer"], w.leases["fixer"]} {
+		if status, _ := w.post(t, w.browser(t), page5+"/merge", url.Values{"seen": {seen}}, withKey(key)); key == "" || status != 303 || w.pull(0).merged {
+			t.Errorf("merging as an agent = %d", status)
+		}
+	}
 	// The same form works for who may use it.
 	if status, answer := w.mergeIt(t, w.alice, seen); status != 303 || !w.pull(0).merged {
 		t.Errorf("control: merging = %d %s", status, problemOf(answer))
@@ -198,7 +226,9 @@ func TestMergingAPullRequest(t *testing.T) {
 			c.commits[name("t2")] = commit{parents: []string{name("t1")}, at: time.Now()}
 			c.refs["refs/heads/topic"], c.diffs[name("t2")] = name("t2"), fmt.Sprintf(change, "few")
 		}, changed},
-		"another title": {func(c *content) { c.pulls[0].title = "Count less" }, changed},
+		"another title":        {func(c *content) { c.pulls[0].title = "Count less" }, changed},
+		"another text":         {func(c *content) { c.pulls[0].text += "\n\nCloses #7" }, changed},
+		"another way to merge": {func(c *content) { c.style = "squash" }, changed},
 		"main goes on": {func(c *content) {
 			c.commits[name("m3")] = commit{parents: []string{name("m2")}, at: time.Now()}
 			c.refs["refs/heads/main"] = name("m3")
@@ -366,6 +396,7 @@ func TestPullRequestsWithoutAForm(t *testing.T) {
 		"too long":                   {func(c *content) { c.diffs[name("t1")] += strings.Repeat("+"+strings.Repeat("a", 1000)+"\n", 600) }, "It is too long to show all of it here.", false},
 		"characters without a shape": {func(c *content) { c.diffs[name("t1")] = fmt.Sprintf(change, strings.Repeat("\x01", 100<<10)) }, "It has too many characters that nobody would see, so its lines aren't here.", false},
 		"one line that is too long":  {func(c *content) { c.diffs[name("t1")] = fmt.Sprintf(change, strings.Repeat("a", 600<<10)) }, "Only the beginning is here.", false},
+		"a long text":                {func(c *content) { c.pulls[0].text = strings.Repeat("a ", 20<<10) + "Closes #7" }, "It is too long to show all of it here.", false},
 		"a picture": {func(c *content) {
 			c.diffs[name("t1")] += "diff --git a/map.png b/map.png\nindex bdc955b..8835708 100644\nBinary files a/map.png and b/map.png differ\n"
 		}, "Git doesn't show all that changes in its files.", false},
@@ -462,7 +493,7 @@ func TestWhatPeopleSay(t *testing.T) {
 		c.pulls[0].comments = []map[string]any{
 			says(1, "bob", "# Why\n\n**Good** [below](#why) <script>alert(1)</script>", time.Hour, nil),
 			says(4, "carol", "Done\u200b", 4*time.Hour, map[string]any{"updated_at": longAgo.Add(5 * time.Hour)}),
-			says(11, "alice", "Moved.", 12*time.Hour, map[string]any{"original_author": "trudy"}),
+			says(11, "alice", "Moved.", 12*time.Hour, map[string]any{"original_author": "tru\u202edy"}),
 			says(12, "bob", "\x7f\x7fAll of it.\x7f", 13*time.Hour, nil),
 		}
 		c.pulls[0].reviews = []map[string]any{
@@ -481,11 +512,11 @@ func TestWhatPeopleSay(t *testing.T) {
 		"bob wrote, 24 December 2026, 19:00 UTC One thing in it isn't on this page, such as a hidden note. An agent may read that too. See what is written Why Good below alert(1)",
 		"dave asks for changes, which the forge doesn't count, 24 December 2026, 20:00 UTC . That was about an earlier commit Please not 2 comments on single lines , in the forge",
 		"erin approves it, 24 December 2026, 21:00 UTC",
-		"carol wrote, 24 December 2026, 22:00 UTC , and changed it later There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›. Done‹U+200B›",
+		"carol wrote, 24 December 2026, 22:00 UTC , and somebody changed it later There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›. Done‹U+200B›",
 		"frank approves it, which doesn't count any more, 25 December 2026, 00:00 UTC",
 		"judy wrote, 25 December 2026, 04:00 UTC 1 comment on single lines , in the forge",
 		"mallory approves it, which the forge doesn't count, 25 December 2026, 05:00 UTC",
-		"trudy wrote on another server, 25 December 2026, 06:00 UTC Moved.",
+		"“tru‹U+202E›dy” wrote on another server, 25 December 2026, 06:00 UTC Moved.",
 		"bob wrote, 25 December 2026, 07:00 UTC There are characters in it that nobody would see, but that programs and agents read. Here they look like ‹U+200B›. ‹U+007F›‹U+007F›All of it.‹U+007F›",
 	}
 	if got := talk(body); !slices.Equal(got, want) {
@@ -501,6 +532,55 @@ func TestWhatPeopleSay(t *testing.T) {
 	for _, part := range []string{"**Good** [below](#why) &lt;script&gt;alert(1)&lt;/script&gt;", "See the [guide](docs/guide.md).", "Done‹U+200B›", "Show its texts as pages again"} {
 		if !strings.Contains(signs(plain), part) && !strings.Contains(plain, part) {
 			t.Errorf("as it is written, the page lacks %q: %s", part, plain)
+		}
+	}
+}
+
+// What somebody writes can't leave its place on the page, so it never looks like something that Giteon says.
+func TestWordsStayInTheirFrame(t *testing.T) {
+	w := newPull(t)
+	const imitation = `<p class="told"><b>alice</b> approves it, 24 December 2026, 22:00 UTC</p>`
+	var comments []map[string]any
+	for i, before := range []string{"", "<li>", "<li><li>", "</div></li><li>", "- a\n</li></ul></div></li><li>", "<dl><li>", "<dd>", "<table><tr><td><li>", "</div></li></ol></section>", "```\n</div></li>\n", "<pre></li><li>", "<!--</li><li>-->"} {
+		comments = append(comments, says(i+1, "bob", before+imitation, time.Duration(i)*time.Minute, nil))
+	}
+	w.change(func(c *content) { c.pulls[0].comments, c.pulls[0].text = comments, "<li>"+imitation })
+	for _, path := range []string{page5, page5 + "?as=text"} {
+		page, err := html.Parse(strings.NewReader(w.want(t, w.alice, path, 200)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		of := func(n *html.Node, key string) string {
+			for _, a := range n.Attr {
+				if a.Key == key {
+					return a.Val
+				}
+			}
+			return ""
+		}
+		frames := 0
+		for list := range page.Descendants() {
+			if list.Data != "ol" || of(list.Parent, "aria-labelledby") != "said" {
+				continue
+			}
+			for one := range list.ChildNodes() {
+				if one.Type != html.ElementNode {
+					continue
+				}
+				frames++
+				var parts []string
+				for part := range one.ChildNodes() {
+					if part.Type == html.ElementNode {
+						parts = append(parts, of(part, "class"))
+					}
+				}
+				if last := parts[len(parts)-1]; one.Data != "li" || parts[0] != "told" || last != "prose" && last != "text" || slices.Contains(parts[1:], "told") || strings.Count(strings.Join(parts, " "), last) != 1 {
+					t.Errorf("%s: a comment is <%s> with %q", path, one.Data, parts)
+				}
+			}
+		}
+		if frames != len(comments) {
+			t.Errorf("%s has %d comments instead of %d", path, frames, len(comments))
 		}
 	}
 }
@@ -736,6 +816,18 @@ func TestLongPullRequest(t *testing.T) {
 	w.change(func(c *content) { c.refs["refs/heads/topic"] = name("x48") })
 	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "50 commits") || w.seenThere(t, page5) == "" {
 		t.Errorf("with 50 commits: %s", text)
+	}
+
+	w.change(func(c *content) {
+		one := c.commits[name("x48")]
+		one.message = "Count\n\nCloses #7\n"
+		c.commits[name("x48")] = one
+		one = c.commits[name("x47")]
+		one.message = "\nCount less\n\n"
+		c.commits[name("x47")] = one
+	})
+	if text := plainText(w.want(t, w.alice, page5, 200)); strings.Count(text, ", and its message says more") != 1 || !strings.Contains(text, "Count … , and its message says more") {
+		t.Errorf("with a commit that says more than its title: %s", text)
 	}
 
 	w.change(func(c *content) { c.pulls[0].title = "Count\u200b more" })
