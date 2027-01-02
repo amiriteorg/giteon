@@ -269,8 +269,18 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 			p.Proposals = append(p.Proposals, &proposal{Member: m, Key: string(rune('A' + len(p.Proposals)))})
 		}
 	}
-	each(len(p.Proposals), func(i int) {
-		one := p.Proposals[i]
+	var (
+		may   bool // see pull requests
+		wrong error
+	)
+	each(1+len(p.Proposals), func(i int) {
+		if i == 0 { // not after the others, because one that the forge can't read in time takes all of it
+			if given {
+				may, wrong = s.seesPulls(ctx, access, p.Repository)
+			}
+			return
+		}
+		one := p.Proposals[i-1]
 		look, err := s.tasks.Look(ctx, access, p.Repository, issue, one.Member)
 		look.Title = title(look.Title)
 		if one.Look = look; err != nil {
@@ -285,9 +295,8 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits // which a draft never does
 	})
 	if given && !slices.ContainsFunc(p.Proposals, func(one *proposal) bool { return !one.Unread }) {
-		may, err := s.seesPulls(ctx, access, p.Repository)
-		if p.Untold = errors.Is(err, forge.ErrUnavailable); err != nil && !p.Untold {
-			return err
+		if p.Untold = errors.Is(wrong, forge.ErrUnavailable); wrong != nil && !p.Untold {
+			return wrong
 		} else if !may {
 			hide(&t)
 			p.Proposals, p.Past, p.Older = nil, nil, false

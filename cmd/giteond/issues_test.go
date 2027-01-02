@@ -1235,6 +1235,20 @@ func TestProposalsAreForThoseWhoSeePullRequests(t *testing.T) {
 	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it.") || !strings.Contains(text, "#100") {
 		t.Errorf("without the pull request: %s", text)
 	}
+	// Nor is one for which the forge needs longer than Giteon waits.
+	defer func(d time.Duration) { web.LongestLook = d }(web.LongestLook)
+	web.LongestLook = time.Second
+	w.forge.set(func() {
+		w.forge.refuse = func(call string) bool {
+			if strings.HasSuffix(call, "/pulls/100") {
+				time.Sleep(1500 * time.Millisecond)
+			}
+			return false
+		}
+	})
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Giteon couldn't read it.") || !strings.Contains(text, "#100") {
+		t.Errorf("without the pull request in time: %s", text)
+	}
 }
 
 // Many comments keep nobody from the issue.

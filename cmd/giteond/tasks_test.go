@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1961,9 +1962,10 @@ func TestNobodyKnowsHowItEnded(t *testing.T) {
 	})
 	t.Run("somebody else finds it while Giteon looks for it", func(t *testing.T) {
 		w, _ := begin(t, true)
+		var asked atomic.Int32
 		w.forge.set(func() {
 			w.forge.refuse = func(call string) bool {
-				if call == "GET /api/v1/repos/owner/repo-1/issues" {
+				if call == list && asked.Add(1) == 2 { // the page has asked first
 					w.exec(t, "UPDATE task_agents SET commit = offered, pull = 100, proposed_at = now(), offered = NULL, newest = NULL")
 				}
 				return false
