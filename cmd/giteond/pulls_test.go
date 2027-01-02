@@ -85,8 +85,8 @@ func TestPullRequest(t *testing.T) {
 	what := " by 7 !5 into main " + name("t1")[:6]
 	w.says(t, 1, 2, "merging"+what, "merged"+what) // after the two agents were let in
 
-	w.change(func(c *content) { c.pulls[0].odd = map[string]any{"original_author": "tru\u202edy"} })
-	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "#5 by “tru‹U+202E›dy” on another server, ") || strings.Contains(text, "by carol") {
+	w.change(func(c *content) { c.pulls[0].odd = map[string]any{"original_author": "tru\u202edy” says “so"} })
+	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "#5 by “tru‹U+202E›dy\" says \"so” on another server, ") || strings.Contains(text, "by carol") {
 		t.Errorf("one that somebody has imported: %s", text)
 	}
 }
