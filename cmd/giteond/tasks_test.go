@@ -2452,7 +2452,6 @@ func TestATaskWithoutSomeAnswers(t *testing.T) {
 	w.give(t, "fixer", "scout")
 	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
 	w.propose(t, "scout", offer("agents/scout/x", w.commits("agents/scout/x", "b1", "m2", "few"), "Estimate them", ""), 201)
-	w.change(func(c *content) { c.pulls[0].comments = []map[string]any{says(1, "bob", "", 0, nil)} })
 	if w.seen(t, "fixer") == "" {
 		t.Error("control: there is no form")
 	}

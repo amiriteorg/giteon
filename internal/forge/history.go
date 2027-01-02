@@ -184,7 +184,6 @@ type Pull struct {
 	Merged    bool      `json:"merged"`
 	MergedBy  *User     `json:"merged_by"`
 	UpdatedAt time.Time `json:"updated_at"`
-	Comments  int       `json:"comments"`   // and reviews
 	NotAll    bool      `json:"-"`          // the text, or the title, goes on
 	ClosedAt  time.Time `json:"closed_at"`  // also if it is merged
 	Fits      bool      `json:"mergeable"`  // the forge has tried it, and nothing in the files is against merging it

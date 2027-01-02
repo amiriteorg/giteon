@@ -946,13 +946,10 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, i
 		return l, err
 	} else if !s.wrote(l.Text, r.ID, issue, m) {
 		l.Not, l.Seen = ErrReworded, ""
-	} else if l.Comments > 0 {
-		said, err := s.Said(ctx, access, r, m.Proposal.Pull)
-		if err != nil && !errors.Is(err, forge.ErrTooLarge) {
-			return l, err
-		} else if words, all := said.words(); len(words) > 0 || !all || err != nil { // otherwise, somebody has only approved it
-			l.Not, l.Seen = ErrSaid, ""
-		}
+	} else if said, err := s.Said(ctx, access, r, m.Proposal.Pull); err != nil && !errors.Is(err, forge.ErrTooLarge) {
+		return l, err
+	} else if words, all := said.words(); len(words) > 0 || !all || err != nil { // an approval without words is fine
+		l.Not, l.Seen = ErrSaid, ""
 	}
 	return l, nil
 }
