@@ -83,6 +83,7 @@ func TestProse(t *testing.T) {
 		"<table><tr><td><b><table><tr><td>a</b>b</table>c</b>d</table>e": `<table><tbody><tr><td><b><table><tbody><tr><td>ab</td></tr></tbody></table>c</b>d</td></tr></tbody></table>e`,
 		"- a\n  - b\n- c\n":                   `<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>`,
 		"- a <li>b\n- c\n":                    `<ul><li>a </li><li>b</li><li>c</li></ul>`,
+		"<li>a<li id=b>c</li></div><dt>d":     `<div>a</div><div id="in-b">c</div><div>d</div>`,
 		"- a <details>b\n- c</details>d\n\ne": `<ul><li>a <details>b</details></li><li>cd</li></ul><p>e</p>`,
 		"# a <h1>b\n":                         `<h2 id="in-a-b">a </h2><h2>b<span id="in-b"></span></h2>`,
 		"<center>\n\na[^1]\n\n[^1]: b\n":      `<div class="center"> <p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p></div><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
@@ -274,6 +275,7 @@ func TestProseHasAnEnd(t *testing.T) {
 		"notes in notes":                      {text: strings.Repeat("[^a]: ", longestProse/6) + "\n\n[^a]", has: "↩"},
 		"many elements":                       {text: strings.Repeat("<div>", 600), odd: true},
 		"as many as there can be":             {text: strings.Repeat("<div>", deepestPage) + "a", has: "<div>a</div>"},
+		"points without a list":               {text: strings.Repeat("<li>a<dd>", deepestPage) + "b", has: "<div>b</div>"},
 		"elements with an end":                {text: strings.Repeat("<div>a</div>\n", 9000), has: "<div>a</div>"},
 		"elements that go on":                 {text: "<p>" + numbered("<b id=%d>", 200) + strings.Repeat("\n\n<p>a", 4000), has: "<p>a</p>"},
 		"lists":                               {text: "a\n\n" + strings.Repeat("- ", longestProse/2) + "b", has: "- - - b</li>"},
@@ -400,25 +402,27 @@ func TestProseHasItsOwnStyle(t *testing.T) {
 // elements and addresses that Giteon has chosen.
 func wellMade(t *testing.T, text string, p prose) {
 	t.Helper()
-	page, err := html.Parse(strings.NewReader(`<!DOCTYPE html><main><div id="text">` + string(p.HTML) + `</div><footer id="end"></footer></main>`))
-	if err != nil {
-		t.Fatal(err)
-	}
 	var in *html.Node
-	for n := range page.Descendants() {
-		if attributeOf(n, "id") == "text" {
-			in = n
-			break
-		}
-	}
-	var again strings.Builder
-	for child := range in.ChildNodes() {
-		if err := html.Render(&again, child); err != nil {
+	for _, around := range []string{"<main>%s</main>", "<ol><li>%s</li></ol>", "<dl><dd>%s</dd></dl>"} { // people's texts can stand in a list
+		page, err := html.Parse(strings.NewReader(fmt.Sprintf("<!DOCTYPE html>"+around, `<div id="text">`+string(p.HTML)+`</div><footer id="end"></footer>`)))
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	if got := strings.ReplaceAll(again.String(), "/>", ">"); got != string(p.HTML) || attributeOf(in.NextSibling, "id") != "end" {
-		t.Fatalf("%.5000q is\n%.5000s, and a browser makes of it\n%.5000s", text, p.HTML, got)
+		for n := range page.Descendants() {
+			if attributeOf(n, "id") == "text" {
+				in = n
+				break
+			}
+		}
+		var again strings.Builder
+		for child := range in.ChildNodes() {
+			if err := html.Render(&again, child); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := strings.ReplaceAll(again.String(), "/>", ">"); got != string(p.HTML) || attributeOf(in.NextSibling, "id") != "end" {
+			t.Fatalf("%.5000q is\n%.5000s, and in %s a browser makes of it\n%.5000s", text, p.HTML, around, got)
+		}
 	}
 	attributes := []string{"id", "class", "href", "title", "src", "alt", "width", "height", "loading", "colspan", "rowspan", "start", "value", "open"}
 	elements := []string{"br", "hr", "wbr", "a", "img", "span", "h2", "h3", "h4", "h5", "h6"}
@@ -494,7 +498,7 @@ func FuzzProse(f *testing.F) {
 	for _, seed := range []string{
 		"# a\n<b>c</b> [d](e) ![f](g.png)\n\n|h|\n|-|\n|i|\n", "<svg><style><a title=\"</style><img src=x onerror=alert(1)>\">", "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\">",
 		"</div></section></main><a href='#'><table><a href=\"javascript:alert(1)\">", "<p id='a\" onclick=\"b'>", "[a](<b\"c> \"d\\\"e\")", "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">", "<form><input></form><plaintext>a",
-		"<select><template><p>", "<img src=\"a.png\" alt=\"'\"><img src='//a.example/b.png'>", "---\na: b\n---\n", "<a name='\u00a0x'>", "<frameset><body onload=alert(1)>", "<li><center><li>x</li></center></li>", "<li><div><section><li>", "<dd><div><nav><dd>",
+		"<select><template><p>", "<img src=\"a.png\" alt=\"'\"><img src='//a.example/b.png'>", "---\na: b\n---\n", "<a name='\u00a0x'>", "<frameset><body onload=alert(1)>", "<li><center><li>x</li></center></li>", "<li><div><section><li>", "<dd><div><nav><dd>", "1. a<dt><li>x", "<dl><dd><li>a<dd>b<li>c",
 		"<a href=\"/b\"><marquee><a href=\"/c\">x</a></marquee></a>", "<table><td><table><tr><a href=b><td>", "- a <li>b\n- <table>c\n\n  d", "<pre>\n\n<b>\nc", "> [!NOTE]\n> <h1>a<h2>b", "[a <a href=b>c</a>](d)", "*a <div>b</div> c*", "# a <h1>b</h1> <p>c",
 	} {
 		f.Add(seed)
