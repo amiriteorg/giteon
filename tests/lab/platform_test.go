@@ -607,8 +607,8 @@ func TestForgeOutlivesManyPushes(t *testing.T) {
 	if _, err := fmt.Fprintf(conn, "POST /%s.git/git-receive-pack HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: 100\r\n\r\n0", repo, env.gitHost, alice.basicToken()); err != nil {
 		t.Fatal(err)
 	}
-	numbers := func(program string) []string {
-		return strings.Fields(inside(`for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null | grep -qE '` + program + `' && cat $p/oom_score_adj; done; true`))
+	numbers := func(program string) []string { // other processes can end while this looks at them
+		return strings.Fields(inside(`{ for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline | grep -qE '` + program + `' && cat $p/oom_score_adj; done; true; } 2>/dev/null`))
 	}
 	waitFor(t, "Git", func() bool { return len(numbers("^[^ ]*git .*receive-pack")) > 0 })
 	for program, want := range map[string]string{"^[^ ]*git .*receive-pack": "1000", "^[^ ]*gitea .*web": "0"} {
