@@ -769,8 +769,10 @@ func TestSendingItTwice(t *testing.T) {
 		} {
 			list := []map[string]any{says(alice, "alice", "Yes", 0, change)}
 			w.change(func(c *content) {
-				if c.issues[0].comments = list; number == 5 {
+				if number == 5 {
 					c.pulls[0].comments = list
+				} else {
+					c.issues[0].comments = list
 				}
 			})
 			if status, _ := say(w.alice, "Yes"); status != 303 || len(w.said(number)) != 2 {
@@ -782,10 +784,21 @@ func TestSendingItTwice(t *testing.T) {
 		w.forge.set(func() {
 			w.forge.refuse = func(call string) bool { return strings.HasPrefix(call, "GET ") && strings.HasSuffix(call, "/comments") }
 		})
-		if status, body := say(w.alice, "Third <b>"); status != 503 || len(w.said(number)) != 2 || !strings.Contains(body, `<div class="text">Third &lt;b&gt;</div>`) {
+		if status, body := say(w.alice, "Third <b>"); status != 422 || len(w.said(number)) != 2 || draft(body) != "Third <b>" || problemOf(body) != "The forge doesn't answer now, so nothing is sent. Try again in a moment." {
 			t.Errorf("if Giteon can't look first = %d %s, and the forge has %q", status, body, w.said(number))
 		}
 		w.forge.set(func() { w.forge.refuse = nil })
+	}
+
+	// Others can write so much meanwhile that Giteon can't look. That keeps nobody from saying something.
+	w.change(func(c *content) {
+		c.issues[0].comments = nil
+		for i := range 80 {
+			c.issues[0].comments = append(c.issues[0].comments, says(100+i, "bob", strings.Repeat("much ", 6000), 0, map[string]any{"updated_at": time.Now()}))
+		}
+	})
+	if status, to := w.post(t, w.alice, page7+"/comment", url.Values{"text": {"Enough"}}); status != 303 || len(w.said(7)) != 81 {
+		t.Errorf("after too much = %d %s, and the forge has %d", status, problemOf(to), len(w.said(7)))
 	}
 
 	// An issue needs the same title and the same text.

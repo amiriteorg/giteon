@@ -256,10 +256,13 @@ func (s *site) sendOnce(ctx context.Context, person int64, there func(ctx contex
 	until, _ := ctx.Deadline()
 	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), until)
 	defer cancel()
-	if found, err := there(ctx); found || errors.Is(err, forge.ErrSignedOut) || errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrTooLarge) {
-		return err // others can write too much meanwhile, or the person may not see it. Then the forge says what they may
+	switch found, err := there(ctx); {
+	case found || errors.Is(err, forge.ErrSignedOut):
+		return err
+	case errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrTooLarge):
+		return objection("The forge doesn't answer now, so nothing is sent. Try again in a moment.")
 	}
-	return unsent(send(ctx))
+	return unsent(send(ctx)) // others can write too much meanwhile, or the person may not see it. Then the forge says what they may
 }
 
 // open closes an issue or a pull request, or opens an issue again. Whoever has opened it may do that too, also if they may only read. So if
