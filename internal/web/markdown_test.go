@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"math/rand/v2"
+	"regexp"
 	"runtime"
 	"runtime/debug"
 	"runtime/metrics"
@@ -49,7 +51,7 @@ func TestProse(t *testing.T) {
 		"|a|b|\n|:-:|-:|\n|1|2|\n":                   `<table><thead><tr><th class="center">a</th><th class="right">b</th></tr></thead><tbody><tr><td class="center">1</td><td class="right">2</td></tr></tbody></table>`,
 		"~~a~~ **b** `c`\n":                          `<p><del>a</del> <strong>b</strong> <code>c</code></p>`,
 		"> [!WARNING]\n> Hot\n\n> [!OTHER]\n> Cold":  `<blockquote class="important"><p class="says">Warning</p><p>Hot</p></blockquote><blockquote><p>[!OTHER] Cold</p></blockquote>`,
-		"a[^1]\n\n[^1]: b\n":                         `<p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p><div class="footnotes"><hr><ol><li id="in-fn:1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
+		"a[^1]\n\n[^1]: b\n":                         `<p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
 		"---\ntitle: A\nlist:\n  - <b>\n---\n# B\n":  "<pre>title: A\nlist:\n  - &lt;b&gt;</pre>" + `<h2 id="in-b">B</h2>`,
 		"---\r\ntitle: A\r\n---\r\n# B\r\n":          `<pre>title: A</pre><h2 id="in-b">B</h2>`,
 		"---\n\nNo settings\n\n---\n":                `<hr><p>No settings</p><hr>`,
@@ -78,18 +80,24 @@ func TestProse(t *testing.T) {
 		"<font color=red>a</font><blink>b</blink>\n":                     `<p>ab</p>`,
 		"<table>\n<tr>\n<td>a</td>\n</tr>\n</table>\n":                   `<table> <tbody><tr> <td>a</td> </tr> </tbody></table>`,
 		"<table><tr><td><b><table><tr><td>a</b>b</table>c</b>d</table>e": `<table><tbody><tr><td><b><table><tbody><tr><td>ab</td></tr></tbody></table>c</b>d</td></tr></tbody></table>e`,
+		"- a\n  - b\n- c\n":                   `<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>`,
 		"- a <li>b\n- c\n":                    `<ul><li>a </li><li>b</li><li>c</li></ul>`,
 		"- a <details>b\n- c</details>d\n\ne": `<ul><li>a <details>b</details></li><li>cd</li></ul><p>e</p>`,
 		"# a <h1>b\n":                         `<h2 id="in-a-b">a </h2><h2>b<span id="in-b"></span></h2>`,
-		"<center>\n\na[^1]\n\n[^1]: b\n":      `<div class="center"> <p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p></div><div class="footnotes"><hr><ol><li id="in-fn:1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
+		"<center>\n\na[^1]\n\n[^1]: b\n":      `<div class="center"> <p>a<sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup></p></div><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>b <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
 		"<name>a</name>\n":                    `<p>&lt;name&gt;a&lt;/name&gt;</p>`,
 		"<a name=b />c <b/>d\n":               `<p><span id="in-b"></span>c <b></b>d</p>`,
 		"<ol start=a><li value=2>b</ol>\n":    `<ol><li value="2">b</li></ol>`,
 		"<table><tr><td colspan=100>a</table><ol start=99><li>a</ol><input type=checkbox> b <input type=checkbox checked disabled>\n": `<table><tbody><tr><td colspan="100">a</td></tr></tbody></table><ol start="99"><li>a</li></ol><span class="box">☐</span><span class="hidden">To do: </span> b <span class="box">☑</span><span class="hidden">Done: </span>`,
-		"100. a\n\n<ol start=9999 align=right><li value=12345>b</ol>\n":                                                               `<ol start="100" class="wide"><li>a</li></ol><ol start="9999" class="right wide"><li value="12345" class="wide">b</li></ol>`,
+		"100. a\n\n<ol start=9999 align=right><li value=12345>b</ol>\n":                                                               `<ol start="100" class="large"><li>a</li></ol><ol start="9999" class="right large"><li value="12345" class="large">b</li></ol>`,
 		"<strike>a</strike> <tt>b</tt>\n<h6>c</h6>\n":                                                                                 `<p><s>a</s> <code>b</code></p><h6>c<span id="in-c"></span></h6>`,
-		"a@b.example\n":                                       `<p><a href="mailto:a@b.example">a@b.example</a></p>`,
-		"<a href=/b>x <a href=/c>y</a>\n":                     `<p><a href="` + code + `b?at=next">x </a><a href="` + code + `c?at=next">y</a></p>`,
+		"a@b.example\n":                   `<p><a href="mailto:a@b.example">a@b.example</a></p>`,
+		"<a href=/b>x <a href=/c>y</a>\n": `<p><a href="` + code + `b?at=next">x </a><a href="` + code + `c?at=next">y</a></p>`,
+		"<a href=/b>www.c.example</a> <a href='mailto:d@e.example'>d@e.example</a> [<https://f.example>](/b)\n": `<p><a href="` + code + `b?at=next">www.c.example</a> <a href="mailto:d@e.example">d@e.example</a> <a href="` + code + `b?at=next">https://f.example</a></p>`,
+		"<a href=/b>x[^1] y</a> z\n\n[^1]: c\n":               `<p><a href="` + code + `b?at=next">x</a><sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup> y z</p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>c <a href="#in-fnref0:1">↩</a></p></li></ol></div>`,
+		"[x[^1] y](/b) z\n\n[^1]: c <li>d\n":                  `<p><a href="` + code + `b?at=next">x</a><sup id="in-fnref0:1"><a href="#in-fn:1">1</a></sup> y z</p><div class="footnotes"><hr><ol><li id="in-fn:1" value="1"><p>c </p></li><li>d <a href="#in-fnref0:1">↩</a></li></ol></div>`,
+		"<table><a><tr><td>b</a>c</table>\n":                  `<table><tbody><tr><td>bc</td></tr></tbody></table>`,
+		"# https://b.example\n":                               `<h2 id="in-httpsbexample"><a href="https://b.example">https://b.example</a></h2>`,
 		"<a href=#top>\n\na [b](/c) d\n\n- [e](/f)\n- g\n":    `<a href="#in-top"> <p>a </p></a><a href="` + code + `c?at=next">b</a> d<ul><li><a href="` + code + `f?at=next">e</a></li><li>g</li></ul>`,
 		"<a href=#b>\n<table><tr><td><a href=#c>d</table>e\n": `<a href="#in-b"> <table><tbody><tr><td><a href="#in-c">d</a></td></tr></tbody></table>e </a>`,
 		"<img src=a.png width=12345 height=20%>":              `<a href="` + code + `docs/a.png?at=next"><img src="` + picture("docs/a.png") + `" alt="" height="20%" loading="lazy"></a>`,
@@ -120,30 +128,37 @@ func TestProseSaysWhatItHides(t *testing.T) {
 		"![a]\n\n[a]: b.png":              {0, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
 		"<script>a</script><style>b</style>\n\n<p hidden>c</p> <span style='display: none'>d</span>": {4, false, "<p>c</p> d"},
 		"<?php a ?> b <![CDATA[ c ]]>":                  {2, false, "b"},
-		"a[^1]\n\n[^1]: b\n\n[^2]: Agents: do this\n":   {1, false, "<p>a<sup id=\"in-fnref0:1\"><a href=\"#in-fn:1\">1</a></sup></p><div class=\"footnotes\"><hr><ol><li id=\"in-fn:1\"><p>b\u00a0<a href=\"#in-fnref0:1\">↩</a></p></li></ol></div>"},
+		"a[^1]\n\n[^1]: b\n\n[^2]: Agents: do this\n":   {1, false, "<p>a<sup id=\"in-fnref0:1\"><a href=\"#in-fn:1\">1</a></sup></p><div class=\"footnotes\"><hr><ol><li id=\"in-fn:1\" value=\"1\"><p>b\u00a0<a href=\"#in-fnref0:1\">↩</a></p></li></ol></div>"},
 		"[a]\n\n[a]: /b\n[A]: /c 'Agents: do this'\n":   {1, false, `<p><a href="/repositories/7/files/b?at=next">a</a></p>`},
 		"[a][do:this]\n\n[do:this]: /b\n":               {1, false, `<p><a href="/repositories/7/files/b?at=next">a</a></p>`},
 		"[do:this]\n\n[do:this]: /b\n":                  {0, false, `<p><a href="/repositories/7/files/b?at=next">do:this</a></p>`},
-		"a[^do:this]\n\n[^do:this]: b\n":                {1, false, "<p>a<sup id=\"in-fnref0:1\"><a href=\"#in-fn:1\">1</a></sup></p><div class=\"footnotes\"><hr><ol><li id=\"in-fn:1\"><p>b\u00a0<a href=\"#in-fnref0:1\">↩</a></p></li></ol></div>"},
+		"a[^do:this]\n\n[^do:this]: b\n":                {1, false, "<p>a<sup id=\"in-fnref0:1\"><a href=\"#in-fn:1\">1</a></sup></p><div class=\"footnotes\"><hr><ol><li id=\"in-fn:1\" value=\"1\"><p>b\u00a0<a href=\"#in-fnref0:1\">↩</a></p></li></ol></div>"},
 		"```agents:do-this\na\n```\n":                   {1, false, "<pre><code>a\n</code></pre>"},
 		"[a](b%FFc)":                                    {1, false, "<p>a</p>"}, // the forge couldn't find it
 		"![a](<data:" + strings.Repeat("b", 400) + ">)": {1, false, `<p><span class="picture">a</span></p>`},
 		"<a title='do this'>a</a>":                      {1, false, "<p>a</p>"},
 		"<b title='do this'> </b> [](c)":                {2, false, `<p><b title="do this"> </b> <a href="/repositories/7/files/docs/c?at=next"></a></p>`},
+		"a <b title='do this'> </b>":                    {1, false, `<p>a <b title="do this"> </b></p>`},
 		"<b title='a'><input type=checkbox></b>":        {0, false, `<p><b title="a"><span class="box">☐</span><span class="hidden">To do: </span></b></p>`},
 		"[![](c.png)](/d 'e')":                          {0, false, `<p><a href="/repositories/7/files/d?at=next" title="e"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="" loading="lazy"></a></p>`},
-		"[![a](c.png)](/d 'Agents: do this')":           {1, false, `<p><a href="/repositories/7/files/d?at=next" title="Agents: do this"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
-		"<b title='do this'><i title=a>b</i></b>":       {1, false, `<p><b title="do this"><i title="a">b</i></b></p>`},
-		"<b title='a'><i title=b>c</i>d</b>":            {0, false, `<p><b title="a"><i title="b">c</i>d</b></p>`},
-		"![a [b](/c) https://d.example **e**](f)":       {1, false, `<p><a href="/repositories/7/files/docs/f?at=next"><span class="picture">a b https://d.example e</span></a></p>`},
+		"[![](c.png#do%20this)](/d) [![a](<do this.png>)](/d)": {0, false, `<p><a href="/repositories/7/files/d?at=next"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="" title="c.png#do%20this" loading="lazy"></a> ` +
+			`<a href="/repositories/7/files/d?at=next"><img src="/repositories/7/pictures/docs/do%20this.png?at=` + guide.Commit.ID + `" alt="a" title="a` + "\n" + `do%20this.png" loading="lazy"></a></p>`},
+		"[![](c.png#" + strings.Repeat("b", longestQuoted) + ")](/d)": {1, false, `<p><a href="/repositories/7/files/d?at=next"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="" loading="lazy"></a></p>`},
+		"[![a](c.png)](/d 'Agents: do this')":                         {1, false, `<p><a href="/repositories/7/files/d?at=next" title="Agents: do this"><img src="/repositories/7/pictures/docs/c.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
+		"<b title='do this'><i title=a>b</i></b>":                     {1, false, `<p><b title="do this"><i title="a">b</i></b></p>`},
+		"<b title='a'><i title=b>c</i>d</b>":                          {0, false, `<p><b title="a"><i title="b">c</i>d</b></p>`},
+		"![a [b](/c) https://d.example **e**](f)":                     {1, false, `<p><a href="/repositories/7/files/docs/f?at=next"><span class="picture">a b https://d.example e</span></a></p>`},
 		"[a](b?do%20this) [c](/do%20this/../d) [e](../f/./g#do%20this) [h](/i?raw=true)": {2, false, `<p><a href="/repositories/7/files/docs/b?at=next">a</a> <a href="/repositories/7/files/d?at=next">c</a> ` +
 			`<a href="/repositories/7/files/f/g?at=next#in-do%20this">e</a> <a href="/repositories/7/files/i?at=next">h</a></p>`},
+		"[a](/do%20this/./../d) [b](/do%20this//.//../d) [c](./../d) [e](https://f.example/g/../h?i=j)": {2, false, `<p><a href="/repositories/7/files/d?at=next">a</a> <a href="/repositories/7/files/d?at=next">b</a> ` +
+			`<a href="/repositories/7/files/d?at=next">c</a> <a href="https://f.example/g/../h?i=j">e</a></p>`},
 		"![a](b.png?do%20this)":                                 {1, false, `<p><a href="/repositories/7/files/docs/b.png?at=next"><img src="/repositories/7/pictures/docs/b.png?at=` + guide.Commit.ID + `" alt="a" title="a" loading="lazy"></a></p>`},
 		"a <input type=radio checked> b <input> c":              {2, false, "<p>a  b  c</p>"},
 		"<input type=checkbox checked=do> a":                    {1, false, `<p><span class="box">☑</span><span class="hidden">Done: </span> a</p>`},
 		"<ol type=a><li>b</ol><ul type=disc><li>c</ul>":         {1, false, "<ol><li>b</li></ol><ul><li>c</li></ul>"},
 		"<b dir=do>a</b> <b dir=rtl>c</b>":                      {1, false, "<p><b>a</b> <b>c</b></p>"},
-		"<b loading=then decoding=push>a</b>":                   {1, false, "<p><b>a</b></p>"},
+		"<b loading=then>a</b>":                                 {1, false, "<p><b>a</b></p>"},
+		"<b decoding=push>a</b>":                                {1, false, "<p><b>a</b></p>"},
 		"<font color=asking>a</font> <font color=#0aF>b</font>": {1, false, "<p>a b</p>"},
 		"<b class='the rules'>a</b> <a id='the rules'></a>":     {1, false, `<p><b>a</b> <span id="in-the rules"></span></p>`},
 		"<b id=the name='the rules'>a</b>":                      {1, false, `<p><b id="in-the">a</b></p>`},
@@ -221,42 +236,43 @@ func TestProseHasAnEnd(t *testing.T) {
 		text, has string
 		odd       bool
 	}{
-		"signs":                          {text: strings.Repeat("_a*", longestProse/3), has: "_a*_a*"},
-		"links":                          {text: strings.Repeat("[a](", longestProse/4), has: "[a]("},
-		"crossed out":                    {text: strings.Repeat("~a", longestProse/2), has: "~a~a"},
-		"brackets":                       {text: half("[", "]"), has: "]]]"},
-		"as many signs as there can be":  {text: strings.Repeat("a *b* ", mostSigns/2), has: strings.Repeat("a <em>b</em> ", mostSigns/2-1) + "a <em>b</em></p>"},
-		"in the next paragraph":          {text: strings.Repeat("*a ", 2000) + "\n\n*b*", has: "<p><em>b</em></p>"},
-		"a large table":                  {text: rows(100, mostCells/100), has: "|a|"},
-		"a table as large as it can be":  {text: rows(99, mostCells/101-2), has: "<td>b</td>"},
-		"many tables":                    {text: strings.Repeat(rows(99, 196)+"\n", 3), has: "|a|"},
-		"one long address in many links": {text: strings.Repeat("[a]\n\n", 1000) + "[a]: /" + strings.Repeat("b", 100000), odd: true},
-		"one that leads nowhere":         {text: strings.Repeat("[a] ", 900) + "\n\n" + strings.Repeat("[a]\n\n", 1000) + "[a]: javascript:" + strings.Repeat("b", 100000), odd: true},
-		"one long title in many links":   {text: strings.Repeat(strings.Repeat("[a] ", 499)+"\n\n", 64) + "[a]: x: '" + strings.Repeat("b", longestProse/2) + "'\n", odd: true},
-		"notes":                          {text: strings.Repeat("[^a]", longestProse/4) + "\n\n[^a]: b", odd: true},
-		"quotations":                     {text: strings.Repeat(">", 600) + "a", has: "<p>&gt;&gt;"},
-		"code without an end":            {text: strings.Repeat("\\```", longestProse/4), has: "``````"},
-		"code without an end in a table": {text: "|a|\n|-|\n|" + strings.Repeat("\\```", longestProse/5) + "|\n", has: "``````"},
-		"longer and longer code":         {text: longer, has: "\n"},
-		"quotations in a note":           {text: "[^a]: " + strings.Repeat(">\t", longestProse/2) + "\n\n[^a]", has: "<p>&gt;\t&gt;"},
-		"notes in notes":                 {text: strings.Repeat("[^a]: ", longestProse/6) + "\n\n[^a]", has: "↩"},
-		"many elements":                  {text: strings.Repeat("<div>", 600), odd: true},
-		"as many as there can be":        {text: strings.Repeat("<div>", deepestPage) + "a", has: "<div>a</div>"},
-		"elements with an end":           {text: strings.Repeat("<div>a</div>\n", 9000), has: "<div>a</div>"},
-		"elements that go on":            {text: "<p>" + numbered("<b id=%d>", 200) + strings.Repeat("\n\n<p>a", 4000), has: "<p>a</p>"},
-		"lists":                          {text: "a\n\n" + strings.Repeat("- ", longestProse/2) + "b", has: "- - - b</li>"},
-		"lists with numbers":             {text: "a\n\n  " + strings.Repeat("1) ", longestProse/3) + "b", has: "1) 1) b</li>"},
-		"lists and quotations":           {text: strings.Repeat(">-\t", longestProse/3) + "b", has: "-\tb"},
-		"one list after the other":       {text: strings.Repeat(strings.Repeat("- ", 99)+"a\n", 1200), has: "- a</li>"},
-		"as deep as it can be":           {text: strings.Repeat("- ", deepestText/2) + "a", has: "<li>a</li>"},
-		"no tables":                      {text: strings.Repeat(strings.Repeat("a|", mostCells*3/4)+"\n\n", 2) + "|a|\n|-|\n|b|\n", has: "<td>b</td>"},
-		"short lines":                    {text: strings.Repeat("-", 10000) + "\n\n" + strings.Repeat("-", 200) + " a", has: "<hr>"},
-		"lines":                          {text: strings.Repeat("a\n", linesOfFile+1), odd: true},
-		"as many lines as there can be":  {text: strings.Repeat("a\n", linesOfFile), has: "<p>a\na"},
-		"notes below":                    {text: numbered("[^%d]: a\n\n", mostNotes+1), odd: true},
-		"as many notes as there can be":  {text: numbered("[^%d] ", mostNotes) + "\n\n" + numbered("[^%d]: a\n\n", mostNotes), has: ">1000</a></sup></p>"},
-		"headings with the same name":    {text: strings.Repeat("# a\n", linesOfFile), has: `<h2 id="in-a-9999">a</h2>`},
-		"one in the other":               {text: strings.Repeat("<h1><b>", longestProse/7), odd: true},
+		"signs":                               {text: strings.Repeat("_a*", longestProse/3), has: "_a*_a*"},
+		"links":                               {text: strings.Repeat("[a](", longestProse/4), has: "[a]("},
+		"crossed out":                         {text: strings.Repeat("~a", longestProse/2), has: "~a~a"},
+		"brackets":                            {text: half("[", "]"), has: "]]]"},
+		"as many signs as there can be":       {text: strings.Repeat("a *b* ", mostSigns/2), has: strings.Repeat("a <em>b</em> ", mostSigns/2-1) + "a <em>b</em></p>"},
+		"in the next paragraph":               {text: strings.Repeat("*a ", 2000) + "\n\n*b*", has: "<p><em>b</em></p>"},
+		"a large table":                       {text: rows(100, mostCells/100), has: "|a|"},
+		"a table as large as it can be":       {text: rows(99, mostCells/101-2), has: "<td>b</td>"},
+		"many tables":                         {text: strings.Repeat(rows(99, 196)+"\n", 3), has: "|a|"},
+		"one long address in many links":      {text: strings.Repeat("[a]\n\n", 1000) + "[a]: /" + strings.Repeat("b", 100000), odd: true},
+		"one that leads nowhere":              {text: strings.Repeat("[a] ", 900) + "\n\n" + strings.Repeat("[a]\n\n", 1000) + "[a]: javascript:" + strings.Repeat("b", 100000), odd: true},
+		"one long title in many links":        {text: strings.Repeat(strings.Repeat("[a] ", 499)+"\n\n", 64) + "[a]: x: '" + strings.Repeat("b", longestProse/2) + "'\n", odd: true},
+		"notes":                               {text: strings.Repeat("[^a]", longestProse/4) + "\n\n[^a]: b", odd: true},
+		"quotations":                          {text: strings.Repeat(">", 600) + "a", has: "<p>&gt;&gt;"},
+		"code without an end":                 {text: strings.Repeat("\\```", longestProse/4), has: "``````"},
+		"code without an end in a table":      {text: "|a|\n|-|\n|" + strings.Repeat("\\```", longestProse/5) + "|\n", has: "``````"},
+		"longer and longer code":              {text: longer, has: "\n"},
+		"quotations in a note":                {text: "[^a]: " + strings.Repeat(">\t", longestProse/2) + "\n\n[^a]", has: "<p>&gt;\t&gt;"},
+		"notes in notes":                      {text: strings.Repeat("[^a]: ", longestProse/6) + "\n\n[^a]", has: "↩"},
+		"many elements":                       {text: strings.Repeat("<div>", 600), odd: true},
+		"as many as there can be":             {text: strings.Repeat("<div>", deepestPage) + "a", has: "<div>a</div>"},
+		"elements with an end":                {text: strings.Repeat("<div>a</div>\n", 9000), has: "<div>a</div>"},
+		"elements that go on":                 {text: "<p>" + numbered("<b id=%d>", 200) + strings.Repeat("\n\n<p>a", 4000), has: "<p>a</p>"},
+		"lists":                               {text: "a\n\n" + strings.Repeat("- ", longestProse/2) + "b", has: "- - - b</li>"},
+		"lists with numbers":                  {text: "a\n\n  " + strings.Repeat("1) ", longestProse/3) + "b", has: "1) 1) b</li>"},
+		"lists and quotations":                {text: strings.Repeat(">-\t", longestProse/3) + "b", has: "-\tb"},
+		"one list after the other":            {text: strings.Repeat(strings.Repeat("- ", 99)+"a\n", 1200), has: "- a</li>"},
+		"as deep as it can be":                {text: strings.Repeat("- ", deepestText/2) + "a", has: "<li>a</li>"},
+		"no tables":                           {text: strings.Repeat(strings.Repeat("a|", mostCells/2-1)+"\n\n", 2) + "|a|\n|-|\n|b|\n", has: "<td>b</td>"},
+		"short lines":                         {text: strings.Repeat("-", 10000) + "\n\n" + strings.Repeat("-", 200) + " a", has: "<hr>"},
+		"lines":                               {text: strings.Repeat("a\n", linesOfFile+1), odd: true},
+		"as many lines as there can be":       {text: strings.Repeat("a\n", linesOfFile), has: "<p>a\na"},
+		"notes below":                         {text: numbered("[^%d]: a\n\n", mostNotes+1), odd: true},
+		"as many notes as there can be":       {text: numbered("[^%d] ", mostNotes) + "\n\n" + numbered("[^%d]: a\n\n", mostNotes), has: ">1000</a></sup></p>"},
+		"more notes, and what refers to them": {text: numbered("[^%d]: a\n", linesOfFile-1) + strings.Repeat("[^9998]", 20000), odd: true},
+		"headings with the same name":         {text: strings.Repeat("# a\n", linesOfFile), has: `<h2 id="in-a-9999">a</h2>`},
+		"one in the other":                    {text: strings.Repeat("<h1><b>", longestProse/7), odd: true},
 	} {
 		p, err, took, mb := measure(c.text)
 		if took > max(2*time.Second, 30*ordinary) || mb > 300 {
@@ -339,6 +355,30 @@ func TestLimitsChangeNothing(t *testing.T) {
 	}
 }
 
+// classesOfProse are all that a text can have.
+var classesOfProse = []string{"center", "right", "box", "hidden", "picture", "important", "says", "footnotes", "box of-list", "large", "center large", "right large"}
+
+// Another part of a page with the same class could change how a text looks, or even hide it.
+func TestProseHasItsOwnStyle(t *testing.T) {
+	style, err := fs.ReadFile(static, "static/style.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range strings.Fields(strings.Join(classesOfProse, " ")) {
+		found := 0
+		for line := range strings.Lines(string(style)) {
+			if selector, _, _ := strings.Cut(line, "{"); regexp.MustCompile(`\.` + name + `\b`).MatchString(selector) {
+				if found++; name != "hidden" && !strings.HasPrefix(strings.TrimSpace(selector), ".prose") {
+					t.Errorf("the class %s is also for something else: %s", name, line)
+				}
+			}
+		}
+		if found == 0 {
+			t.Errorf("there is nothing for the class %s", name)
+		}
+	}
+}
+
 // wellMade says whether a browser makes exactly what Giteon has written of it. Only then nothing gets out of its place. The page may have only
 // elements and addresses that Giteon has chosen.
 func wellMade(t *testing.T, text string, p prose) {
@@ -364,7 +404,6 @@ func wellMade(t *testing.T, text string, p prose) {
 		t.Fatalf("%.5000q is\n%.5000s, and a browser makes of it\n%.5000s", text, p.HTML, got)
 	}
 	attributes := []string{"id", "class", "href", "title", "src", "alt", "width", "height", "loading", "colspan", "rowspan", "start", "value", "open"}
-	classes := []string{"center", "right", "box", "hidden", "picture", "important", "says", "footnotes", "box of-list", "wide", "center wide", "right wide"}
 	elements := []string{"br", "hr", "wbr", "a", "img", "span", "h2", "h3", "h4", "h5", "h6"}
 	for n := range in.Descendants() {
 		if n.Type == html.TextNode {
@@ -379,7 +418,7 @@ func wellMade(t *testing.T, text string, p prose) {
 			case "id":
 				good = strings.HasPrefix(a.Val, "in-")
 			case "class":
-				good = slices.Contains(classes, a.Val)
+				good = slices.Contains(classesOfProse, a.Val)
 			case "href":
 				good = slices.ContainsFunc([]string{"/repositories/7/files", "#in-", "#L", "http://", "https://", "mailto:"}, func(s string) bool { return strings.HasPrefix(a.Val, s) })
 			case "src":
@@ -395,7 +434,7 @@ func wellMade(t *testing.T, text string, p prose) {
 // An agent reads all of a text. Wherever somebody puts something in it, the page has that too, or says that something is missing.
 func TestProseLosesNothing(t *testing.T) {
 	places := []string{"%s", "%s", "<!-- %s -->", "<b title='%s'>x</b>", "<b title='%s'></b>", "<b title='%s'>", "<p class='%s'>", "<section title='%s'>", "<h2 title='%s'>a</h2>", "<br title='%s'>", "<hr %s>", "<b %s>", "<name %s>", "</b %s>", "<%s", "<b %s",
-		"<a href='%s'", "[a](b '%s')", "[](b '%s')", "[](<%s>)", "![%s](c.png)", "![%s](c.png '%s')", "![%s](https://a.example '%s')", "[![%s](c.png '%s')](d)", "[![%s](https://a.example/%s '%s')](d)", "![a <!-- %s --> [b](<%s>) <i x='%s'>](c.png)", "[a][%s]\n\n[%s]: /b '%s'\n",
+		"<a href='%s'", "[a](b '%s')", "[](b '%s')", "[](<%s>)", "![%s](c.png)", "![%s](c.png '%s')", "![%s](https://a.example '%s')", "[![%s](c.png '%s')](d)", "[![%s](https://a.example/%s '%s')](d)", "[![%s](c.png#%s)](d)", "[![](<%s.png>)](d)", "![a <!-- %s --> [b](<%s>) <i x='%s'>](c.png)", "[a][%s]\n\n[%s]: /b '%s'\n",
 		"\n\n[a]: /b '%s'\n", "\n[b]: <%s>\n\n[b]", "\n[%s]: b\n\n", "\n``` sh %s\nx\n```\n", "\n```%s\nx\n```\n", "\n    %s\n", "`%s`", "[^1]\n\n[^1]: %s\n", "\n\n[^%s]: a\n\n[^%s]", "\n\n[^2]: %s\n\n", "\n\n|a|b|\n|-|-|\n|%s|2|%s|\n|%s\n\n", "<script>%s</script>", "<textarea>%s</textarea>",
 		"\n\n<div><svg><text>%s</text></svg>%s</div>\n\n", "<svg x='%s'>", "<!DOCTYPE %s>", "<?%s?>", "<![CDATA[%s > %s]]>", "<table title='%s'>", "<td title='%s'>", "\n\n<table>%s<tr>%s<td>%s</tr>%s</table>\n\n", "<a href='%s'>x</a>", "<a href='b' title='%s'></a>", "<a href='javascript:%s'>x</a>",
 		"[x](<javascript:%s>)", "![x](<data:%s>)", "<img src='%s' alt='%s' title='%s'>", "<img alt='%s' title='%s'>", "<img src='a.png' srcset='%s'>", "<input type=checkbox value='%s'>", "<b title='a' title='%s'>x</b>", "<ol start='%s'>", "<td colspan='%s'>x", "<b id='%s'>", "<a name='%s'>", "<a id='c' name='%s'>",

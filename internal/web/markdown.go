@@ -149,9 +149,12 @@ type countNotes struct{ parser.BlockParser }
 var notes = parser.NewContextKey()
 
 func (c countNotes) Open(in ast.Node, reader text.Reader, pc parser.Context) (ast.Node, parser.State) {
+	n, _ := pc.Get(notes).(int)
+	if n > mostNotes { // nobody gets this text as a page
+		return nil, parser.NoChildren
+	}
 	note, state := c.BlockParser.Open(in, reader, pc)
 	if note != nil {
-		n, _ := pc.Get(notes).(int)
 		pc.Set(notes, n+1)
 	}
 	return note, state
@@ -271,7 +274,7 @@ func (c *cleaner) write(n ast.Node) {
 			ours("ol")
 		default:
 			start := strconv.Itoa(n.Start)
-			ours("ol", "start", start, "class", wide(start))
+			ours("ol", "start", start, "class", large(start))
 		}
 	case *ast.ListItem:
 		ours("li")
@@ -322,8 +325,10 @@ func (c *cleaner) write(n ast.Node) {
 		if n.AutoLinkType == ast.AutoLinkEmail {
 			to = "mailto:" + to
 		}
-		c.link(element{}, to, "")
-		first = len(c.open) - 1
+		if c.find("a") < 0 { // one in a link is a part of its words
+			c.link(element{}, to, "")
+			first = len(c.open) - 1
+		}
 		c.say(string(n.Label(c.source)))
 	case *ast.Link:
 		c.refers(n.Reference)
@@ -371,6 +376,7 @@ func (c *cleaner) write(n ast.Node) {
 		c.box(n.IsChecked, "box of-list") // it is always where its thing begins
 		c.say(" ")
 	case *extended.FootnoteLink:
+		c.room("a")
 		ours("sup", "id", "in-"+sign(n.Index, n.RefIndex))
 		ours("a", "href", "#in-"+footnote(n.Index))
 		c.say(strconv.Itoa(n.Index))
@@ -383,7 +389,7 @@ func (c *cleaner) write(n ast.Node) {
 		if c.Hidden--; !aName.Match(n.Ref) { // the page has a number instead
 			c.Hidden++
 		}
-		ours("li", "id", "in-"+footnote(n.Index))
+		ours("li", "id", "in-"+footnote(n.Index), "value", strconv.Itoa(n.Index))
 	case *extended.FootnoteBacklink:
 		c.say("\u00a0")
 		ours("a", "href", "#in-"+sign(n.Index, n.RefIndex))
@@ -458,9 +464,7 @@ func (c *cleaner) decoded(source []byte) string {
 
 // leads returns the address and the title of a link, and counts how long all of them are. One can stand in many places.
 func (c *cleaner) leads(to, title []byte) (string, string) {
-	if c.addresses += len(to) + len(title); c.full() {
-		return "", ""
-	}
+	c.addresses += len(to) + len(title)
 	return string(util.URLEscape(to, true)), c.words(c.decoded(title))
 }
 

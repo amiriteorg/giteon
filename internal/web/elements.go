@@ -188,9 +188,7 @@ func (c *cleaner) inTable(as string) bool {
 			in = max(in, c.find("thead", "tbody", "tfoot"))
 		}
 	}
-	if i, _ := c.inside(); i > in {
-		c.end(in + 1)
-	}
+	c.end(in + 1)
 	if (as == "tr" || as == "td" || as == "th") && c.open[in].as == "table" {
 		c.begin("tbody")
 		c.push(element{as: "tbody"})
@@ -428,7 +426,7 @@ func (c *cleaner) link(e element, from, title string) (lost bool) {
 }
 
 // out is a folder in an address that goes out of it again.
-var out = regexp.MustCompile(`[^/]*[^/.][^/]*/+\.\.(/|$)`)
+var out = regexp.MustCompile(`[^/]*[^/.][^/]*/+(\./+)*\.\.(/|$)`)
 
 // partly says whether the page leaves something of an address out. It only names the file that somebody finds there.
 func partly(from string) bool {
@@ -526,7 +524,7 @@ func (a *attributes) sides(name string) (list []string) {
 	for _, one := range map[string][]string{"td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}, "ol": {"start"}, "li": {"value"}}[name] {
 		if value := a.left[one]; number.MatchString(value) && (name != "td" && name != "th" || len(value) <= 3) {
 			if list = append(list, one, a.take(one)); name == "ol" || name == "li" {
-				class = strings.TrimSpace(class + " " + wide(value))
+				class = strings.TrimSpace(class + " " + large(value))
 			}
 		}
 	}
@@ -536,10 +534,10 @@ func (a *attributes) sides(name string) (list []string) {
 	return append(list, "class", class)
 }
 
-// wide is how the page calls a list with numbers that have no room beside it.
-func wide(number string) string {
+// large is how the page calls a list with numbers that have no room beside it.
+func large(number string) string {
 	if len(number) > 2 {
-		return "wide"
+		return "large"
 	}
 	return ""
 }
@@ -620,7 +618,8 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 	}
 	if shown != "" && says != title { // nobody sees what it says instead of itself
 		title = strings.TrimSpace(says + "\n" + title)
-	} else if shown == "" && to == "" { // nor where it is
+	}
+	if to == "" && (shown == "" || !onlyName(from)) { // nor where it is
 		if len(from) <= longestQuoted {
 			title = strings.TrimSpace(title + "\n" + c.words(from))
 		} else {
@@ -646,6 +645,12 @@ func (c *cleaner) picture(from, says, title, width, height string) (lost bool) {
 		c.made.WriteString("</a>")
 	}
 	return lost
+}
+
+// onlyName says whether the address of a picture has nothing but the name of a file in it.
+func onlyName(from string) bool {
+	u, err := url.Parse(from)
+	return err == nil && aWord.MatchString(u.Path+"#"+u.Fragment)
 }
 
 const longestQuoted = 300 // bytes of an address that only stands beside something

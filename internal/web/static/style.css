@@ -216,12 +216,13 @@ footer p:last-child { display: flex; gap: 1.5rem; }
 .prose h6 { color: var(--quiet); }
 .prose ul { padding-inline-start: 1.5rem; list-style: disc; }
 .prose ol { padding-inline-start: 2rem; list-style: decimal; }
-.prose :is(.wide, ol:has(> .wide)) { padding-inline-start: 0; list-style-position: inside; }
+.prose :is(.large, ol:has(> .large)) { padding-inline-start: 0; list-style-position: inside; }
 .prose li:not(:is(ul, ol) > li) { display: block; } /* otherwise, it would count in a list around it */
 .prose li::marker { color: var(--track); }
 .prose li > :is(ul, ol), .prose li + li { margin-block-start: .3rem; }
 .prose .box { display: inline-block; inline-size: 1.2rem; color: var(--quiet); }
 .prose .of-list { margin-inline-start: -1.5rem; }
+.prose :is(.large, ol:has(> .large)) > li > :is(.of-list, p > .of-list) { margin-inline-start: 0; }
 .prose li:has(> .of-list, > p > .of-list) { list-style: none; }
 .prose a { text-decoration-color: var(--track); }
 .prose a:hover { text-decoration-color: var(--accent); }
