@@ -893,6 +893,7 @@ type Look struct {
 	forge.Pull
 	Files []compare.File
 	Cut   bool   // there is more than these files
+	Part  bool   // and more of the only one that is here
 	Not   error  // why nobody can merge it here
 	Seen  string // if they can: names this commit, the one that it would be merged into, the title, and the lines
 }
@@ -916,10 +917,10 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 		l.Not = ErrLate
 		return l, nil
 	}
-	n, end := 0, 0
+	n, end, goesOn := 0, 0, cut // the last file does
 	for line := range strings.Lines(diff) {
 		if n++; n > mostLines {
-			diff, cut = diff[:end], true
+			diff, cut, goesOn = diff[:end], true, !strings.HasPrefix(line, "diff --git ")
 			break
 		}
 		end += len(line)
@@ -934,8 +935,10 @@ func (s *Service) Look(ctx context.Context, access string, r forge.Repository, p
 			l.Additions, l.Deletions = l.Additions+f.Added, l.Deletions+f.Removed
 		}
 	}
-	if n := len(l.Files); cut && n > 1 {
+	if n := len(l.Files); goesOn && n > 1 {
 		l.Files = l.Files[:n-1] // part of it is missing, so nobody can say anything about it
+	} else {
+		l.Part = goesOn
 	}
 	switch {
 	case l.Head.ID != p.Commit:

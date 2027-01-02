@@ -4,6 +4,7 @@ import (
 	"container/list"
 	"context"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,12 +16,14 @@ import (
 var MergeAgain = 30 * time.Second
 
 // known remembers what the forge said about commits, for all people. Their ids are made from what is in them, so an answer
-// about ids stays right. But it says nothing about who may see it. So Giteon looks here only for ids that the forge has
-// told this person a moment ago.
+// about ids stays right. But it says nothing about who may see it. So Giteon looks here only for a repository that the forge has
+// shown this person a moment ago, and for ids that the forge has told them, or that are in the address.
 type known struct {
 	commits *memory[between, commits]
 	merges  *memory[merge, merged]
 	pulls   *memory[pull, asked]
+	folders *memory[part, listing]
+	lasts   *memory[pathAt, commits]
 }
 
 type (
@@ -51,10 +54,24 @@ type (
 		forge.Work
 		until time.Time
 	}
+	part struct { // of a folder
+		repository int64
+		id         string
+		page       int
+	}
+	listing struct {
+		list []forge.Entry
+		all  int
+	}
+	pathAt struct {
+		repository   int64
+		commit, path string
+	}
 )
 
 func newKnown() *known {
-	return &known{newMemory[between, commits](32 << 20), newMemory[merge, merged](4 << 20), newMemory[pull, asked](4 << 20)}
+	return &known{newMemory[between, commits](32 << 20), newMemory[merge, merged](4 << 20), newMemory[pull, asked](4 << 20),
+		newMemory[part, listing](32 << 20), newMemory[pathAt, commits](4 << 20)}
 }
 
 var objectID = regexp.MustCompile(`^([0-9a-f]{40}|[0-9a-f]{64})$`)
@@ -113,6 +130,41 @@ func (s *site) asked(ctx context.Context, access string, r forge.Repository, one
 		s.known.pulls.put(key, asked{work, time.Now().Add(again)}, 300+len(work.Head.Ref)+len(work.Base.Ref))
 	}
 	return work, err
+}
+
+// folder returns a part of what is in a folder.
+func (s *site) folder(ctx context.Context, access string, r forge.Repository, id string, page int) ([]forge.Entry, int, error) {
+	key := part{r.ID, id, page}
+	if l, found := s.known.folders.get(key); found {
+		return l.list, l.all, nil
+	}
+	list, all, err := s.forge.Folder(ctx, access, r, id, page)
+	if err == nil {
+		size := 300
+		for _, e := range list {
+			size += 80 + len(e.Name) + len(e.ID)
+		}
+		s.known.folders.put(key, listing{list, all}, size)
+	}
+	return list, all, err
+}
+
+// last returns the newest commit, up to the one given, that has changed something at a path, and how many have. Git goes through the history
+// for that, which can take long.
+func (s *site) last(ctx context.Context, access string, r forge.Repository, commit, path string) (forge.Commit, int, error) {
+	key := pathAt{r.ID, commit, path}
+	if c, found := s.known.lasts.get(key); found {
+		return c.list[0], c.total, nil
+	}
+	list, all, err := s.forge.History(ctx, access, r, commit, path, 1)
+	if err != nil {
+		return forge.Commit{}, 0, err
+	} else if len(list) == 0 {
+		return forge.Commit{}, 0, forge.ErrNotFound
+	}
+	one := forge.Commit{ID: strings.Clone(list[0].ID), Content: list[0].Content}
+	s.known.lasts.put(key, commits{[]forge.Commit{one}, all}, 500+len(commit)+len(path)+len(one.Content.Message)+len(one.Content.Author.Name))
+	return one, all, nil
 }
 
 // memory keeps what was used last, up to a size in bytes.

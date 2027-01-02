@@ -350,6 +350,31 @@ func TestPublicCertificate(t *testing.T) {
 	}
 }
 
+// GIT-044: a program in Go has to know how much memory there is. Otherwise, Linux ends it when many want something at once.
+// What Giteon lets people open at once needs 512 MB.
+func TestProgramsKnowTheirMemory(t *testing.T) {
+	for service, least := range map[string]int{"forgejo": 0, "giteond": 512 << 20} {
+		out, err := env.docker(t, "inspect", "--format", "{{.HostConfig.Memory}}{{range .Config.Env}} {{.}}{{end}}", env.container(service))
+		must(t, out, err)
+		var memory, known int
+		for i, part := range strings.Fields(out) {
+			if i == 0 {
+				memory, _ = strconv.Atoi(part)
+			} else if limit, ok := strings.CutPrefix(part, "GOMEMLIMIT="); ok {
+				number, unit := strings.CutSuffix(limit, "MiB")
+				if known, err = strconv.Atoi(strings.TrimSuffix(number, "GiB")); err != nil {
+					t.Fatalf("%s has the limit %q", service, limit)
+				} else if known <<= 20; !unit {
+					known <<= 10
+				}
+			}
+		}
+		if memory < max(least, 1) || known <= 0 || known >= memory {
+			t.Errorf("%s has %d MB, want %d at least, and believes that it has %d", service, memory>>20, least>>20, known>>20)
+		}
+	}
+}
+
 // GIT-010: each application role is unprivileged and can open only its own database.
 func TestDatabaseIsolation(t *testing.T) {
 	psql := func(user, db, query string) (string, error) {
@@ -607,8 +632,8 @@ func TestForgeOutlivesManyPushes(t *testing.T) {
 	if _, err := fmt.Fprintf(conn, "POST /%s.git/git-receive-pack HTTP/1.1\r\nHost: %s\r\nAuthorization: %s\r\nContent-Type: application/x-git-receive-pack-request\r\nContent-Length: 100\r\n\r\n0", repo, env.gitHost, alice.basicToken()); err != nil {
 		t.Fatal(err)
 	}
-	numbers := func(program string) []string {
-		return strings.Fields(inside(`for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline 2>/dev/null | grep -qE '` + program + `' && cat $p/oom_score_adj; done; true`))
+	numbers := func(program string) []string { // other processes can end while this looks at them
+		return strings.Fields(inside(`{ for p in /proc/[0-9]*; do tr '\0' ' ' < $p/cmdline | grep -qE '` + program + `' && cat $p/oom_score_adj; done; true; } 2>/dev/null`))
 	}
 	waitFor(t, "Git", func() bool { return len(numbers("^[^ ]*git .*receive-pack")) > 0 })
 	for program, want := range map[string]string{"^[^ ]*git .*receive-pack": "1000", "^[^ ]*gitea .*web": "0"} {

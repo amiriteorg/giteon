@@ -147,15 +147,51 @@ func (l *looks) next() {
 
 var errBusy = errors.New("too many pages about repositories at once")
 
-// look makes a page about a repository, for which somebody may have to wait in line. It returns false if it has shown
-// something else instead. After signing in, people get to what they wanted.
-func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted string, do func(ctx context.Context, access string, user forge.User) error) bool {
+// Who reads nothing of a long page can have others up to these limits. The last one is for everybody. With it, Giteon needs
+// up to 500 MB when many open long pages at the same moment, so it has to have 512 MB, and GOMEMLIMIT below that.
+const mostUnread, mostUnreadOfOne, mostUnreadEver = 64 << 20, 16 << 20, 96 << 20
+
+// unread counts the bytes that Giteon keeps because people read them slowly. They have no place in the line any more, so nobody waits for them.
+type unread struct {
+	mu  sync.Mutex
+	all int
+	of  map[int64]int
+}
+
+func newUnread() *unread { return &unread{of: map[int64]int{}} }
+
+// add says why there is no room for more of it. A third of the room is only for who has nothing there, so somebody with many pages can't shut
+// others out. Many people can, as long as they read nothing.
+func (u *unread) add(person int64, size int) (read func(), full string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if before := u.of[person]; before > 0 && (before+size > mostUnreadOfOne || u.all+size > mostUnread) {
+		return nil, "Others that you have opened are still on their way to you."
+	} else if u.all+size > mostUnreadEver {
+		return nil, "Long ones are still on their way to many others."
+	}
+	u.all, u.of[person] = u.all+size, u.of[person]+size
+	return func() {
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		if u.all, u.of[person] = u.all-size, u.of[person]-size; u.of[person] == 0 {
+			delete(u.of, person)
+		}
+	}, ""
+}
+
+// look shows a page about a repository, for which somebody may have to wait in line. After signing in, people get to what
+// they wanted.
+func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do func(ctx context.Context, access string, user forge.User, c *content) error) {
+	c := content{Forge: s.publicURL, status: http.StatusOK}
+	var made []byte
+	var person int64
 	err := s.auth.Do(r, func(ctx context.Context, access string) error {
 		user, err := s.forge.User(ctx, access)
 		if err != nil {
 			return err
 		}
-		c.Person = user.Login
+		c.Person, person = user.Login, user.ID
 		wait, cancel := context.WithTimeout(ctx, LongestLook) // people open several pages at once
 		defer cancel()
 		end, ok := s.looks.begin(wait, user.ID)
@@ -163,31 +199,56 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, c *content, wanted s
 			return errBusy
 		}
 		defer end()
-		return do(ctx, access, user)
+		if err = do(ctx, access, user, &c); err != nil || c.to != "" {
+			return err
+		}
+		made, err = s.make(c)
+		return err
 	})
 	switch {
+	case err == nil && c.to != "":
+		http.Redirect(w, r, c.to, http.StatusSeeOther)
+	case err == nil:
+		read, full := s.unread.add(person, len(made))
+		if full != "" {
+			if c.Task != nil && c.Task.Problem != "" { // how a form has ended is on no other page
+				full = c.Task.Problem + " " + full
+			}
+			s.tooMany(w, wanted, full)
+			return
+		}
+		defer read()
+		s.send(w, c.status, made)
 	case errors.Is(err, forge.ErrSignedOut):
 		s.signInFor(w, r, wanted)
 	case errors.Is(err, forge.ErrNotFound):
 		s.notFound(w)
 	case errors.Is(err, errBusy):
-		w.Header().Set("Retry-After", "5")
-		s.show(w, http.StatusTooManyRequests, content{Title: "Too many pages at once",
-			Text: "Giteon is still putting others together. Wait a moment.", Link: r.URL.Path, Action: "Try again"})
-	case err != nil:
+		s.tooMany(w, wanted, "Giteon is still putting others together.")
+	default:
 		s.fail(w, r, err)
 	}
-	return err == nil
 }
 
+// tooMany leads to the same page again. Nobody counts this one, so it has to be short.
+func (s *site) tooMany(w http.ResponseWriter, wanted, why string) {
+	w.Header().Set("Retry-After", "5")
+	c := content{Title: "Too many pages at once", Text: why + " Wait a moment.", Link: repositories + wanted, Action: "Try again"}
+	if len(c.Link) > longestAgain {
+		c.Link, c.Action = "/", "Go to your repositories"
+	}
+	s.show(w, http.StatusTooManyRequests, c)
+}
+
+const longestAgain = 2000 // bytes of an address
+
 func (s *site) repository(w http.ResponseWriter, r *http.Request) {
-	c := content{Forge: s.publicURL}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		s.notFound(w)
 		return
 	}
-	if s.look(w, r, &c, strconv.FormatInt(id, 10), func(ctx context.Context, access string, _ forge.User) error {
+	s.look(w, r, strconv.FormatInt(id, 10), func(ctx context.Context, access string, _ forge.User, c *content) error {
 		p := &repositoryPage{}
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
@@ -205,9 +266,7 @@ func (s *site) repository(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		return s.readWork(ctx, access, p)
-	}) {
-		s.show(w, http.StatusOK, c)
-	}
+	})
 }
 
 // workers returns the agents that may work in a repository, and the names of the people who may write there. An agent can
@@ -475,6 +534,9 @@ func (p *repositoryPage) describe(main []forge.Commit) {
 		p.Small = tracks.Draw(head, dots, lines, tracks.Size{Width: 350, Height: 240, Scale: .62})
 	}
 }
+
+// Here names the part of the repository that the page shows, and this is its first one.
+func (*repositoryPage) Here() string { return "" }
 
 // Nothing says that Giteon has seen everything, and nothing is open.
 func (p *repositoryPage) Nothing() bool {

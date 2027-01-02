@@ -47,6 +47,8 @@ type content struct {
 	unmerged string            // why the forge refuses to merge
 	lost     bool              // it merges or opens something, and nobody gets the answer
 	style    string            // how it merges, if not with a merge commit
+	trees    map[string][]treeEntry
+	blobs    map[string]string
 }
 
 type issue struct {
@@ -235,6 +237,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 		answer(w, 404, map[string]any{"message": "secret detail"})
 	})
 	f.registerProposals(in, blind)
+	f.registerCode(in)
 	in("PUT collaborators/{who}", true, func(w http.ResponseWriter, r *http.Request, id int64, _ *content) {
 		var body struct{ Permission string }
 		if json.NewDecoder(r.Body).Decode(&body) != nil || body.Permission != "read" || r.PathValue("who") != "giteon" {

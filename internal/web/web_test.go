@@ -29,8 +29,20 @@ func pages(t *testing.T) map[string]string {
 	open.describe(commits)
 	empty := *open
 	empty.Latest = nil
+	code := codePage{Repository: open.Repository, Here: "files", Branch: "main", Commit: commits[0], Last: &commits[0], Branches: []version{{"main", "main", true}}, Tags: []version{{"v1", "refs/tags/v1", false}}, MoreBranches: 60}
+	folder, file, history, change, missing := code, code, code, code, code
+	folder.Folder = &codeFolder{Rows: []row{{Name: "a", Address: "/repositories/1/files/a", Folder: true}, {Name: "b", Size: "1 byte", Address: "/repositories/1/files/b"}}, All: 3}
+	file.Path, file.File = "a/b", &codeFile{Lines: []line{{1, "x"}}, Size: "1 byte", Says: "It has one.", Link: "../c", Cut: true, Unseen: true}
+	history.Here, history.Path, history.History = "commits", "a", &codeHistory{List: commits, All: 2, Newer: "/repositories/1/commits", Older: "/repositories/1/commits"}
+	change.Here, change.Change = "commit", &codeChange{Title: "x", Text: "y", Unseen: true, Cut: true, Files: []changedFile{{side: side{Kind: "new", What: "file", Parts: []piece{{Runs: []run{{"comes", "+x"}}}}}, Title: "a", Address: "/repositories/1/files/a"}}}
+	missing.Missing = true
 	all := map[string]string{}
 	for name, c := range map[string]content{
+		"folder":           {Title: "Files", Person: "maria", Code: &folder},
+		"file":             {Title: "b", Person: "maria", Code: &file},
+		"commits":          {Title: "Commits", Person: "maria", Code: &history},
+		"commit":           {Title: "x", Person: "maria", Code: &change},
+		"no such file":     {Title: "No", Person: "maria", Code: &missing},
 		"repository":       {Title: "maria/one", Person: "maria", Repository: open},
 		"empty repository": {Title: "maria/one", Person: "maria", Repository: &empty},
 		"hidden code":      {Title: "maria/one", Person: "maria", Repository: &repositoryPage{Repository: repositories[0]}},

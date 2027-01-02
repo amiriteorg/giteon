@@ -34,6 +34,12 @@ func inProse(text string) (shown string, found bool) {
 	return visible(strings.ReplaceAll(text, "\r\n", "\n"), "\n\t\u00a0\u202f\u3000"+string(apart))
 }
 
+// title is for what people call something.
+func title(text string) string {
+	shown, _ := inProse(text)
+	return shown
+}
+
 func visible(text, allowed string) (shown string, found bool) {
 	var b strings.Builder
 	letters := []rune(text)

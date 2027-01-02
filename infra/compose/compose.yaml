@@ -184,6 +184,7 @@ services:
       GITEON_TOKEN_KEY_FILE: /run/secrets/giteon_token_key
       GITEON_READER_FILE: /run/secrets/giteon_reader
       GITEON_WEBHOOK_URL: http://giteond:8000/internal/webhooks/forge
+      GOMEMLIMIT: ${GITEOND_GO_MEMORY:?}
     secrets: [giteon_db_password, giteon_oauth_client, giteon_token_key, giteon_reader]
     labels:
       giteon.files: ${GITEOND_FILES_SHA256:-} # giteond reads them only at the start

@@ -9,23 +9,10 @@
       <p>It is archived, so nobody can change it.</p>
       {{- end}}
     </div>
-    <nav class="places" aria-label="{{.FullName}} in the forge">
-      {{- if .Permissions.Pull}}
-      <a class="button plain" href="{{.HTMLURL}}">Code</a>
-      {{- end}}
-      {{- if .Issues}}
-      <a class="button plain" href="{{.HTMLURL}}/issues">Issues</a>
-      {{- end}}
-      {{- if and .PullRequests .Permissions.Pull}}
-      <a class="button plain" href="{{.HTMLURL}}/pulls">Pull requests</a>
-      {{- end}}
-    </nav>
+    {{template "places" .}}
   </div>
   {{- if not .Permissions.Pull}}
-  <div class="empty">
-    <h2>You can't see the code</h2>
-    <p>Its owner shares other parts of this repository with you, but not the code.</p>
-  </div>
+  {{template "no-code"}}
   {{- else}}
   {{- if not .Empty}}
   <section class="own-history" aria-labelledby="open-work">
@@ -43,11 +30,11 @@
     <ul class="rows work">
       {{- range .Work}}
       <li{{if .Key}} data-track="{{.Key}}"{{end}}>
-        <h3>{{if .Key}}<span class="ring{{if .Agent}} active{{end}}" aria-hidden="true">{{.Key}}</span>{{end}}{{if .Pull}}<a href="{{.Pull.HTMLURL}}">{{.Title}}</a>{{else}}{{.Title}}{{end}}</h3>
-        <p class="about">{{with .Branch}}<code>{{.}}</code>{{end}}{{if .Copy}} in a copy{{end}}{{if .Agent}}, by the agent {{.Agent}}{{else if .Pull}}{{if .Branch}}, {{end}}by {{.Pull.User.Login}}{{else if .Author}}, last commit by “{{.Author}}”{{end}}</p>
+        <h3>{{if .Key}}<span class="ring{{if .Agent}} active{{end}}" aria-hidden="true">{{.Key}}</span>{{end}}{{if .Pull}}<a href="{{.Pull.HTMLURL}}">{{title .Title}}</a>{{else}}{{title .Title}}{{end}}</h3>
+        <p class="about">{{with .Branch}}<code>{{line .}}</code>{{end}}{{if .Copy}} in a copy{{end}}{{if .Agent}}, by the agent {{.Agent}}{{else if .Pull}}{{if .Branch}}, {{end}}by {{.Pull.User.Login}}{{else if .Author}}, last commit by “{{line .Author}}”{{end}}</p>
         <p class="facts">{{if .Counted}}{{.Commits}} commit{{if ne .Commits 1}}s{{end}}{{end}}{{with .Pull}}{{with .Work}}{{if or .Additions .Deletions}} <span class="added">+{{.Additions}}</span> <span class="removed">−{{.Deletions}}</span>{{end}}{{end}}{{end}}
-          <span class="behind">{{if not .Counted}}Giteon couldn't read its commits{{else if .Gone}}{{.Into}} is gone{{else if .Behind}}{{.Behind}} commit{{if ne .Behind 1}}s{{end}} behind {{.Into}}{{else}}Up to date with {{.Into}}{{end}}</span></p>
-        <p class="when">{{if .Pull}}<a class="button plain" href="{{.Pull.HTMLURL}}">{{if .Pull.Draft}}See draft{{else}}Review{{end}} #{{.Pull.Number}}</a>{{else if and $.PullRequests (not $.Archived) (not $.TitlesOnly)}}<a class="button plain" href="{{.Compare}}">Compare<span class="hidden"> {{.Branch}} and open a pull request</span></a>{{end}}</p>
+          <span class="behind">{{if not .Counted}}Giteon couldn't read its commits{{else if .Gone}}{{line .Into}} is gone{{else if .Behind}}{{.Behind}} commit{{if ne .Behind 1}}s{{end}} behind {{line .Into}}{{else}}Up to date with {{line .Into}}{{end}}</span></p>
+        <p class="when">{{if .Pull}}<a class="button plain" href="{{.Pull.HTMLURL}}">{{if .Pull.Draft}}See draft{{else}}Review{{end}} #{{.Pull.Number}}</a>{{else if and $.PullRequests (not $.Archived) (not $.TitlesOnly)}}<a class="button plain" href="{{.Compare}}">Compare<span class="hidden"> {{line .Branch}} and open a pull request</span></a>{{end}}</p>
       </li>
       {{- end}}
     </ul>
@@ -108,14 +95,14 @@
       </div>
     {{- else}}
       <section class="latest" aria-labelledby="latest">
-        <h2 id="latest">Last on {{.DefaultBranch}}</h2>
+        <h2 id="latest">Last on {{line .DefaultBranch}}</h2>
         {{- if .Latest}}
         <ol>
           {{- range .Latest}}
-          <li><a href="{{.HTMLURL}}">{{.Subject}}</a> <span>{{.Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span></li>
+          <li><a href="/repositories/{{$.ID}}/commits/{{.ID}}">{{subject .}}</a> <span>{{line .Content.Author.Name}}</span> <span><time datetime="{{.Content.Author.Date.Format "2006-01-02T15:04:05Z07:00"}}">{{.Content.Author.Date.Format "2 January 2006"}}</time></span></li>
           {{- end}}
         </ol>
-        <p><a href="{{.History}}">See all {{.Commits}}</a></p>
+        <p><a href="/repositories/{{.ID}}/commits">See all {{.Commits}}</a></p>
         {{- else}}
         <p>Giteon couldn't read it. <a href="{{.History}}">Look at it in the forge</a></p>
         {{- end}}

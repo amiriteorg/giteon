@@ -2139,6 +2139,38 @@ func TestNothingIsHidden(t *testing.T) {
 	if !strings.Contains(list, "Waves‹U+202E›") {
 		t.Errorf("the list: %s", list)
 	}
+
+	// Nor can the name of a branch say that somebody merges into another one.
+	const odd = "main\u202enot"
+	w = newWork(t)
+	w.forge.set(func() { w.forge.main[1] = odd })
+	w.change(func(c *content) { c.refs["refs/heads/"+odd] = name("m2") })
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	body = w.want(t, w.alice, page7, 200)
+	if strings.Contains(body, odd) {
+		t.Errorf("the page has the name as it is: %s", body)
+	}
+	for _, part := range []string{"Fits onto main‹U+202E›not", "into main‹U+202E›not, in your name", "Merge A into main‹U+202E›not", "the last commit on main‹U+202E›not", "on main‹U+202E›not "} {
+		if !strings.Contains(plainText(body), part) {
+			t.Errorf("the page lacks %q: %s", part, plainText(body))
+		}
+	}
+	w.commits(odd, "m3", "m2", "")
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Fits onto main‹U+202E›not, which has changed since") {
+		t.Errorf("if the branch goes on: %s", text)
+	}
+	w.change(func(c *content) { c.pulls[0].conflicts = true })
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "Doesn't fit onto main‹U+202E›not, or") {
+		t.Errorf("if it doesn't fit: %s", text)
+	}
+	w.change(func(c *content) { // a merge in a repository that rebases
+		c.style, c.commits[name("s1")] = "rebase", commit{parents: []string{name("m1")}, at: time.Now()}
+		c.commits[name("a1")] = commit{parents: []string{name("m2"), name("s1")}, at: time.Now()}
+	})
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "onto the last commit on main‹U+202E›not as one commit") {
+		t.Errorf("why nobody can merge it: %s", text)
+	}
 }
 
 // Proposals that begin at different commits can't stand side by side, and files that go together don't collide.
@@ -2272,8 +2304,17 @@ func TestMoreThanLines(t *testing.T) {
 	w.change(func(now *content) {
 		now.diffs[name("a1")] = plain.String() + "diff --git a/long b/long\nnew file mode 100644\n--- /dev/null\n+++ b/long\n@@ -0,0 +1,9999 @@\n" + strings.Repeat("+x\n", 9999)
 	})
-	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "plain3") || strings.Contains(text, "+x") || !strings.Contains(text, "Only the beginning of A is here") {
+	if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, "plain3") || strings.Contains(text, "+x") || strings.Count(text, "the beginning") != 1 || !strings.Contains(text, "Only the beginning of A is here") {
 		t.Errorf("a long one: %.2000s", text)
+	}
+	// If the limit lies between two files, all of the first one is there. One line more, and a part of it is missing.
+	for lines, first := range map[int]string{2994: "long A +2994 −0", 2995: "long A the beginning"} {
+		w.change(func(now *content) {
+			now.diffs[name("a1")] = fmt.Sprintf("diff --git a/long b/long\nnew file mode 100644\nindex 0000000..1111111\n--- /dev/null\n+++ b/long\n@@ -0,0 +1,%d @@\n", lines) + strings.Repeat("+x\n", lines) + plain.String()
+		})
+		if text := plainText(w.want(t, w.alice, page7, 200)); !strings.Contains(text, first) || strings.Contains(text, "plain0") || !strings.Contains(text, "Only the beginning of A is here") {
+			t.Errorf("a file of %d lines and others: %.1000s", lines, text)
+		}
 	}
 	// Nor is there half a line at the end.
 	long := strings.Repeat("x", 99)
@@ -2284,6 +2325,20 @@ func TestMoreThanLines(t *testing.T) {
 	added, _, _ = strings.Cut(added, "</ins>")
 	if rest := strings.ReplaceAll(added, "+"+long+"\n", ""); rest != "" || added == "" {
 		t.Errorf("a long file ends with %q", rest)
+	}
+	// If not even its first line fits, the page doesn't say that there is none. Nor does it know whether two such files are the same.
+	w.give(t, "scout")
+	w.propose(t, "scout", offer("agents/scout/count", w.commits("agents/scout/count", "b1", "m2", "many"), "Count them", ""), 201)
+	for head, does := range map[string]string{"new file mode 100644\n--- /dev/null\n+++ b/long\n@@ -0,0 +1 @@\n": " makes this file", "--- a/long\n+++ b/long\n@@ -0,0 +1 @@\n": ""} {
+		w.change(func(now *content) {
+			for commit, letter := range map[string]string{"a1": "a", "b1": "b"} {
+				now.diffs[name(commit)] = "diff --git a/long b/long\n" + head + "+" + strings.Repeat(letter, 200<<10) + "\n"
+			}
+		})
+		text := plainText(w.want(t, w.alice, page7, 200))
+		if want := "long A the beginning B the beginning A fixer" + does + " What changes in it isn't here. B scout" + does + " What changes in it isn't here. Only the beginning of A is here."; !strings.Contains(text, want) || strings.Contains(text, "They do the same") {
+			t.Errorf("of one long line, the page says: %s", text)
+		}
 	}
 }
 

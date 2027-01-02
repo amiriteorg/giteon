@@ -80,6 +80,7 @@ type side struct {
 	What           string // what it is, if it is new or gone
 	Mode           string // what else becomes of it
 	Unseen         bool
+	Cut            bool // somewhere in it, what Giteon reads ends. So nobody knows what else there is
 	Added, Removed int
 	Parts          []piece
 }
@@ -141,34 +142,27 @@ func (s *site) task(w http.ResponseWriter, r *http.Request, do func(ctx context.
 		s.show(w, http.StatusBadRequest, content{Title: "That was too much", Text: "Giteon couldn't read the form.", Link: "/", Action: "Go to your repositories"})
 		return
 	}
-	numbers := strconv.FormatInt(id, 10) + "." + strconv.FormatInt(issue, 10)
-	address := "/repositories/" + strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
-	c, p := content{Forge: s.publicURL}, &taskPage{}
-	if !s.look(w, r, &c, numbers, func(ctx context.Context, access string, user forge.User) (err error) {
+	wanted := strconv.FormatInt(id, 10) + "/tasks/" + strconv.FormatInt(issue, 10)
+	s.look(w, r, wanted, func(ctx context.Context, access string, user forge.User, c *content) (err error) {
+		p := &taskPage{}
 		if p.Repository, err = s.forge.Repository(ctx, access, id); err != nil {
 			return err
 		}
 		if do != nil {
 			if err := do(ctx, access, user.ID, p, issue); err == nil {
+				c.to = repositories + wanted
 				return nil
 			} else if p.Problem = refusal(err); p.Problem == "" {
 				return err
 			}
+			c.status = http.StatusUnprocessableEntity
 		}
-		return s.readTask(ctx, access, p, issue)
-	}) {
-		return
-	}
-	status := http.StatusOK
-	if do != nil {
-		if p.Problem == "" {
-			http.Redirect(w, r, address, http.StatusSeeOther)
-			return
+		if err := s.readTask(ctx, access, p, issue); err != nil {
+			return err
 		}
-		status = http.StatusUnprocessableEntity
-	}
-	c.Title, c.Task = p.Title, p
-	s.show(w, status, c)
+		c.Title, c.Task = p.Title, p
+		return nil
+	})
 }
 
 // readTask finds out everything that the page shows.
@@ -254,7 +248,7 @@ func (p *proposal) Why() string {
 		return "Git doesn't show all that changes in its files. Look at it and merge it in the forge."
 	case tasks.ErrTangled:
 		return "Merging it could do more than its lines say, because there are merges or many commits in it, or because of how this repository merges. " +
-			"The agent can put its work onto the last commit on " + p.Base.Ref + " as one commit and propose that. Or somebody merges it in the forge."
+			"The agent can put its work onto the last commit on " + inLine(p.Base.Ref) + " as one commit and propose that. Or somebody merges it in the forge."
 	}
 	return ""
 }
@@ -308,13 +302,20 @@ func (g *group) compare() {
 		f := changed{Same: row.Same, Meet: row.Meet, Open: row.Meet || len(rows) <= 3 || slices.ContainsFunc(row.Files, special)}
 		f.Name = inLine(row.Name)
 		for i, one := range row.Files {
+			if one != nil && g.Of[i].Part { // nobody knows what the rest is
+				f.Same = false
+			}
+		}
+		for i, one := range row.Files {
 			if one == nil {
 				continue
-			} else if row.Same && len(f.Sides) > 0 {
+			} else if f.Same && len(f.Sides) > 0 {
 				f.Sides[0].Of = append(f.Sides[0].Of, g.Of[i])
 				continue
 			}
-			f.Sides = append(f.Sides, describe(g.Of[i], one))
+			of := describe(one)
+			of.Of, of.Cut = []*proposal{g.Of[i]}, g.Of[i].Part
+			f.Sides = append(f.Sides, of)
 		}
 		g.Files = append(g.Files, f)
 	}
@@ -325,8 +326,8 @@ func special(f *compare.File) bool {
 	return f != nil && (f.Unseen || f.Mode == compare.Link || f.Mode != "" && f.Mode != cmp.Or(f.Was, compare.Plain))
 }
 
-func describe(of *proposal, f *compare.File) side {
-	one := side{Of: []*proposal{of}, Kind: f.Kind, What: "file", Unseen: f.Unseen, Added: f.Added, Removed: f.Removed}
+func describe(f *compare.File) side {
+	one := side{Kind: f.Kind, What: "file", Unseen: f.Unseen, Added: f.Added, Removed: f.Removed}
 	switch cmp.Or(f.Mode, f.Was) {
 	case compare.Program:
 		one.What = "program"
@@ -353,6 +354,9 @@ func describe(of *proposal, f *compare.File) side {
 		one.Name = inLine(f.Name)
 	}
 	for _, part := range f.Parts {
+		if len(part.Lines) == 0 { // somebody has cut the rest off
+			continue
+		}
 		var at piece
 		at.Heading = inLine(part.Heading)
 		var text strings.Builder
