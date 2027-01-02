@@ -583,6 +583,7 @@ func TestPullRequestWithoutSomeAnswers(t *testing.T) {
 		c.pulls[0].comments = []map[string]any{says(1, "bob", "A comment", 0, nil)}
 		c.pulls[0].reviews = []map[string]any{says(2, "bob", "A review", time.Minute, map[string]any{"state": "COMMENT", "commit_id": name("m2")})}
 		c.pulls[0].text += " ![](map.png)"
+		c.pulls[0].title += "\x7f"
 	})
 	const api = "GET /api/v1/repos/owner/repo-1/"
 	for call, tc := range map[string]struct {
@@ -603,7 +604,8 @@ func TestPullRequestWithoutSomeAnswers(t *testing.T) {
 			t.Errorf("without %s, its texts lead elsewhere: %s", call, body)
 		}
 		text := plainText(body)
-		if strings.Contains(text, tc.lacks) || !strings.Contains(text, tc.has) || !strings.Contains(text, "See the guide .") || (w.seenThere(t, page5) != "") != tc.form {
+		if strings.Contains(text, tc.lacks) || !strings.Contains(text, tc.has) || !strings.Contains(text, "See the guide .") || (w.seenThere(t, page5) != "") != tc.form ||
+			!strings.Contains(text, "Count more‹U+007F› #5") || !strings.Contains(text, "There are characters in its title that nobody would see.") {
 			t.Errorf("without %s: %s", call, text)
 		}
 	}
@@ -622,6 +624,22 @@ func TestPullRequestWithoutSomeAnswers(t *testing.T) {
 	}
 	w.forge.set(func() { w.forge.refuse = nil })
 	w.alice = w.signIn(t, alice)
+
+	// Once it is merged, its branch can be anywhere. So only the forge's own name for it counts.
+	merged := func(yes bool) {
+		w.change(func(c *content) {
+			c.pulls[0].merged, c.pulls[0].state = yes, map[bool]string{true: "closed", false: "open"}[yes]
+		})
+	}
+	merged(true)
+	for call, at := range map[string]string{"nothing": "?at=" + name("t1"), "git/refs/pull/5": ""} {
+		w.forge.set(func() { w.forge.refuse = func(asked string) bool { return strings.HasPrefix(asked, api+call) } })
+		if body := w.want(t, w.alice, page5, 200); !strings.Contains(body, `docs/guide.md`+at+`"`) {
+			t.Errorf("merged, and without %s: %s", call, body)
+		}
+	}
+	w.forge.set(func() { w.forge.refuse = nil })
+	merged(false)
 
 	// What takes long is missing too, and the page comes in time.
 	longest := web.LongestLook
@@ -708,6 +726,12 @@ func TestLongPullRequest(t *testing.T) {
 	if !strings.Contains(text, "60 commits") || !strings.Contains(text, "Only the last 50 are here. See all of them in the forge") || !strings.Contains(text, "It fits.") || strings.Contains(text, "main has changed") ||
 		!strings.Contains(text, "It is too long to show all of it here.") || w.seenThere(t, page5) != "" {
 		t.Errorf("with 60 commits: %s", text)
+	}
+	w.change(func(c *content) {
+		c.diffs[name(last)] = "diff --git a/p.png b/p.png\nindex 1111111..2222222 100644\nBinary files a/p.png and b/p.png differ\n"
+	})
+	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "60 commits") || !strings.Contains(text, "Git doesn't show all that changes in its files.") || w.seenThere(t, page5) != "" {
+		t.Errorf("with 60 commits and a picture: %s", text)
 	}
 	w.change(func(c *content) { c.refs["refs/heads/topic"] = name("x48") })
 	if text := plainText(w.want(t, w.alice, page5, 200)); !strings.Contains(text, "50 commits") || w.seenThere(t, page5) == "" {
