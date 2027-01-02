@@ -42,7 +42,7 @@ func (s *site) registerPulls(mux *http.ServeMux) {
 		}
 		s.about(w, r, of)
 	})
-	s.registerTalk(mux, page, func(r *http.Request) (*subject, *codePage, *talk) {
+	s.registerTalk(mux, page, false, func(r *http.Request) (*subject, *codePage, *talk) {
 		of, p := s.pull(r)
 		return of, &p.codePage, &p.talk
 	})

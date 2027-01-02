@@ -7,7 +7,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"unicode/utf8"
+	"time"
 
 	"github.com/amiriteorg/giteon/internal/forge"
 	"github.com/amiriteorg/giteon/internal/tasks"
@@ -21,8 +21,9 @@ type issuePage struct {
 	Closed  bool // it is about those, and not about the open ones
 	List    []issue
 	All     int
-	Skipped int // about which the forge says too much
-	Number  int // of this page
+	Skipped int  // about which the forge says too much
+	Refused bool // the person may not see any
+	Number  int  // of this page
 
 	New     bool // there is a form
 	Name    string
@@ -47,7 +48,10 @@ func (i *issue) tell(all []tasks.Task) {
 			case m.Proposal != nil && m.Proposal.Pull == i.Number:
 				i.By = m.Agent.Name
 			case t.Issue == i.Number:
-				if i.Agents = append(i.Agents, m.Agent.Name); m.Proposal != nil {
+				if t.Open() {
+					i.Agents = append(i.Agents, m.Agent.Name)
+				}
+				if m.Proposal != nil {
 					i.Proposals++
 				}
 			}
@@ -84,7 +88,7 @@ func (s *site) readList(ctx context.Context, access string, p *issuePage) error 
 	defer cancel()
 	state := map[bool]string{false: "open", true: "closed"}[p.Closed]
 	list, skipped, total, err := s.forge.List(ctx, access, p.Repository, p.Here, state, p.Number, issuesOnePage)
-	if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) { // the person may not see any
+	if p.Refused = errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden); p.Refused {
 		return nil
 	} else if err != nil {
 		return err
@@ -98,11 +102,15 @@ func (s *site) readList(ctx context.Context, access string, p *issuePage) error 
 	if p.Permissions.Pull { // others get no word about agents
 		if given, err = s.tasks.About(ctx, p.ID, numbers); err != nil {
 			return err
+		} else if p.Here == "issues" { // who has got a list of pull requests may see them
+			if err := s.asSeen(ctx, access, p.Repository, given); err != nil {
+				return err
+			}
 		}
 	}
 	for _, i := range list {
 		one := issue{Issue: i}
-		one.Title, _ = inProse(i.Title)
+		one.Title = title(i.Title)
 		one.tell(given)
 		p.List = append(p.List, one)
 	}
@@ -158,20 +166,22 @@ func (s *site) newIssue(w http.ResponseWriter, r *http.Request, sent bool) {
 				return forge.ErrNotFound
 			}
 			left := allOfIt
-			p.Talks = !p.Archived
-			p.listen(nil, &p.codePage, "", &left)
+			if p.Talks = !p.Archived; p.Draft != "" {
+				preview := p.ofIssue(p.Draft, false, "draft-", &left)
+				p.Preview = &preview
+			}
 			return nil
 		},
 		show: func(c *content) { c.Title, c.Issues = p.Lists()+" · "+p.FullName, p }}
 	if sent {
-		of.do = func(ctx context.Context, access string, _, _ int64) error {
+		of.do = func(ctx context.Context, access string, person, _ int64) error {
 			p.Name, p.Draft = strings.Join(strings.Fields(written(r, "title")), " "), written(r, "text")
 			switch {
 			case !p.Repository.Issues:
 				return forge.ErrNotFound
 			case p.Name == "":
 				return objection("Give it a title, so that others know what it is about.")
-			case utf8.RuneCountInString(p.Name) > longestTitle:
+			case len(p.Name) > longestTitle:
 				return objection("Its title is too long. Put some of it into the text.")
 			}
 			if err := fits(p.Draft); err != nil && p.Draft != "" { // it can be only a title
@@ -181,9 +191,16 @@ func (s *site) newIssue(w http.ResponseWriter, r *http.Request, sent bool) {
 			} else if p.Archived {
 				return objection("This repository is archived, so nobody can change anything in it.")
 			}
-			number, err := s.forge.NewIssue(ctx, access, p.Repository, p.Name, p.Draft)
+			var number int64
+			err := s.sendOnce(ctx, person, func(ctx context.Context) (found bool, err error) {
+				number, err = s.forge.Opened(ctx, access, p.Repository, person, p.Name, p.Draft, time.Now().Add(-sentBefore))
+				return number > 0, err
+			}, func(ctx context.Context) (err error) {
+				number, err = s.forge.NewIssue(ctx, access, p.Repository, p.Name, p.Draft)
+				return err
+			})
 			of.then = "/tasks/" + strconv.FormatInt(number, 10)
-			return unsent(err)
+			return err
 		}
 	}
 	s.about(w, r, of)

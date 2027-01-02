@@ -9,8 +9,8 @@ merges one. The issue and the pull requests are ordinary ones in the forge, whic
 remembers who works on what, at which commit that begins, and which commit each agent has proposed.
 
 - **Only people who may write to the repository give an issue away, and only in the form that they have read.** An issue can come from
-  anybody, and agents do what it says. The page shows its text as agents get it: without formatting, so that nothing in it is
-  hidden, and with numbers instead of characters that nobody sees. If somebody changes the text, the agents can't go on until a
+  anybody, and agents do what it says. The form shows its text as agents get it: without formatting, so that nothing in it is
+  hidden, and with numbers instead of characters that nobody sees. Above, the page can have the same text with formatting. If somebody changes the text, the agents can't go on until a
   person has read it again. Giteon notices that from a keyed hash, and doesn't keep the text. Comments are not part of a task.
 - **All agents begin at the same commit**, the last one of the default branch at that time. Otherwise nobody could compare what they
   make. Giteon refuses a proposal that doesn't contain it.
@@ -129,6 +129,9 @@ link to another place, or that Git doesn't show what is in it.
 - Letters of languages that are written from right to left can still turn the order of a line around.
 - A task lasts 30 days, and five agents can work on it. Those that have proposed something count until somebody decides about that. There can be
   more for a while, if some were taken off while they proposed something. The text may have about 28 KB.
+- While an issue is closed, its agents can't go on. If somebody who may write closes it in Giteon, its task has ended. If it is closed in the
+  forge, or by merging, Giteon ends nothing. Then whoever has opened the issue can open it again, also if they may only read, and the agents go on
+  with the text that somebody has given to them, until the 30 days are over or somebody ends it.
 - Giving again an issue with proposals keeps their beginning and those that are open. An agent whose proposal was closed can make a new one.
 - People can do all of this only on the page. A program that gives tasks or merges in a person's name would be what [ADR 0008](0008-agents.md) avoids.
 - Whoever owns the agent can change the pull request in the forge, as they have opened it.

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/amiriteorg/giteon/internal/forge"
+	"github.com/amiriteorg/giteon/internal/tasks"
 )
 
 const (
@@ -21,7 +22,9 @@ const (
 	mostWords      = 4 << 20  // bytes of HTML in all of them
 	longestWritten = 32 << 10 // bytes of what somebody writes here, in JSON. Giteon keeps no more of a text when it reads that again
 	longestUnsaid  = 64 << 10 // bytes of HTML on a page that has no form for it
-	longestTitle   = 255      // letters. The forge has no room for more
+	longestTitle   = 255      // bytes. The forge has no room for more
+
+	sentBefore = 10 * time.Minute // Giteon looks for so long whether something is there already
 )
 
 // space is what is left on a page for what people have written.
@@ -109,21 +112,24 @@ func (t *talk) may(i forge.Issue, person int64, p *codePage) {
 // Newest is where the last of what people say is in the list.
 func (t *talk) Newest() int { return len(t.Said) - 1 }
 
-// registerTalk adds what people can do on a page with a talk.
-func (s *site) registerTalk(mux *http.ServeMux, path string, page func(r *http.Request) (*subject, *codePage, *talk)) {
+// registerTalk adds what people can do on a page with a talk. Again says that they can also open it again.
+func (s *site) registerTalk(mux *http.ServeMux, path string, again bool, page func(r *http.Request) (*subject, *codePage, *talk)) {
 	mux.HandleFunc("POST "+path+"/comment", func(w http.ResponseWriter, r *http.Request) {
 		of, p, t := page(r)
 		of.then, of.problem = "#last", &t.Wrong
-		of.do = func(ctx context.Context, access string, _, number int64) error {
-			return s.say(ctx, access, p, t, number, r)
+		of.do = func(ctx context.Context, access string, person, number int64) error {
+			return s.say(ctx, access, p, t, person, number, r)
 		}
 		s.about(w, r, of)
 	})
 	for name, open := range map[string]bool{"close": false, "reopen": true} {
+		if open && !again {
+			continue
+		}
 		mux.HandleFunc("POST "+path+"/"+name, func(w http.ResponseWriter, r *http.Request) {
 			of, p, _ := page(r)
-			of.do = func(ctx context.Context, access string, _, number int64) error {
-				return s.open(ctx, access, p, number, open)
+			of.do = func(ctx context.Context, access string, person, number int64) error {
+				return s.open(ctx, access, p, person, number, open)
 			}
 			s.about(w, r, of)
 		})
@@ -162,6 +168,15 @@ func (p *codePage) words(text string, cut bool, own, itself string, left *space)
 		}
 	}
 	return asWritten(text, cut, left)
+}
+
+// ofIssue is the same for the text of an issue, which agents can get. If a page of it leaves something out, it is there as it is written.
+func (p *codePage) ofIssue(text string, cut bool, own string, left *space) words {
+	one := p.words(text, cut, own, "", left)
+	if made := one.Prose; made != nil && (made.Hidden > 0 || made.Unseen) {
+		return asWritten(text, cut, left)
+	}
+	return one
 }
 
 // asWritten is a text without a page of it.
@@ -214,7 +229,7 @@ func unsaid(r *http.Request) (texts []string, longer bool) {
 }
 
 // say sends what somebody has written, or shows it to them first.
-func (s *site) say(ctx context.Context, access string, p *codePage, t *talk, number int64, r *http.Request) error {
+func (s *site) say(ctx context.Context, access string, p *codePage, t *talk, person, number int64, r *http.Request) error {
 	t.Draft = written(r, "text")
 	if err := fits(t.Draft); err != nil {
 		return err
@@ -223,15 +238,43 @@ func (s *site) say(ctx context.Context, access string, p *codePage, t *talk, num
 	} else if p.Archived {
 		return objection("This repository is archived, so nobody can change anything in it.")
 	}
-	return unsent(s.forge.Say(ctx, access, p.Repository, number, t.Draft))
+	return s.sendOnce(ctx, person, func(ctx context.Context) (bool, error) {
+		return s.forge.Said(ctx, access, p.Repository, number, person, t.Draft, time.Now().Add(-sentBefore))
+	}, func(ctx context.Context) error {
+		return s.forge.Say(ctx, access, p.Repository, number, t.Draft)
+	})
 }
 
-// open closes an issue or a pull request, or opens it again.
-func (s *site) open(ctx context.Context, access string, p *codePage, number int64, open bool) error {
+// sendOnce sends something to the forge, unless it is there already. The same form can come twice: somebody presses its button twice, or
+// again because nobody knows how the first one ended. That one goes on if the browser gives it up for the second.
+func (s *site) sendOnce(ctx context.Context, person int64, there func(ctx context.Context) (bool, error), send func(ctx context.Context) error) error {
+	end, ok := s.sending.begin(ctx, person)
+	if !ok {
+		return errBusy
+	}
+	defer end()
+	until, _ := ctx.Deadline()
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(ctx), until)
+	defer cancel()
+	if found, err := there(ctx); found || errors.Is(err, forge.ErrSignedOut) || errors.Is(err, forge.ErrUnavailable) && !errors.Is(err, forge.ErrTooLarge) {
+		return err // others can write too much meanwhile, or the person may not see it. Then the forge says what they may
+	}
+	return unsent(send(ctx))
+}
+
+// open closes an issue or a pull request, or opens an issue again. Whoever has opened it may do that too, also if they may only read. So if
+// somebody closes it who may write, its task ends. Otherwise, others could set the agents going again.
+func (s *site) open(ctx context.Context, access string, p *codePage, person, number int64, open bool) error {
 	if p.Archived { // the forge wouldn't mind
 		return objection("This repository is archived, so nobody can change anything in it.")
 	}
-	return unsent(s.forge.Open(ctx, access, p.Repository, number, open))
+	err := unsent(s.forge.Open(ctx, access, p.Repository, number, open))
+	if err != nil || open || !p.Permissions.Push {
+		return err
+	} else if err = s.tasks.End(ctx, person, p.Repository, number); errors.Is(err, tasks.ErrNoTask) {
+		return nil
+	}
+	return err
 }
 
 // unsent says why the forge didn't take something.

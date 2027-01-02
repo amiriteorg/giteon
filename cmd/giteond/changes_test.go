@@ -41,6 +41,7 @@ type content struct {
 	failed   int
 	commits  map[string]commit
 	blind    int64 // this person may not see the pull requests
+	tracker  bool  // the issues are on another website
 	issues   []issue
 	diffs    map[string]string // what a pull request with this last commit changes
 	needs    int               // so many have to approve what goes into a branch
@@ -49,6 +50,14 @@ type content struct {
 	style    string            // how it merges, if not with a merge commit
 	trees    map[string][]treeEntry
 	blobs    map[string]string
+}
+
+// elsewhere is what the forge says about another website with the issues.
+func (c *content) elsewhere() map[string]string {
+	if c == nil || !c.tracker {
+		return nil
+	}
+	return map[string]string{"external_tracker_url": "https://tracker.example"}
 }
 
 type issue struct {
@@ -187,7 +196,7 @@ func (f *fakeForge) registerContent(mux *http.ServeMux) {
 	})
 	// There is also a list of pulls, for which Forgejo compares the branches of each. So Giteon must not ask for it.
 	in("GET issues", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
-		if c.noPulls || c.empty() || blind(r, c) {
+		if pulls := r.FormValue("type") == "pulls"; pulls && (c.noPulls || blind(r, c)) || !pulls && c.tracker || c.empty() {
 			answer(w, 404, map[string]any{"message": "secret detail"})
 			return
 		}

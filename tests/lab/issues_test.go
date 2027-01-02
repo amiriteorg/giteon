@@ -60,6 +60,10 @@ func TestIssuePages(t *testing.T) {
 	if status != http.StatusSeeOther || to != at+"/tasks/1" {
 		t.Fatalf("opening an issue = %d %s %s", status, to, problem)
 	}
+	// The same form again is the same issue.
+	if status, again, problem := send(c, "/issues", wanted); status != http.StatusSeeOther || again != to {
+		t.Errorf("sending it twice = %d %s %s", status, again, problem)
+	}
 	if list := all("issues"); len(list) != 1 || list[0].Title != "The light is out" || list[0].Body != "Since **Monday**,\nsays <i>somebody</i>.\n\n* See [the log](log.txt)" || list[0].User.Login != carol.name {
 		t.Errorf("the forge has %+v", list)
 	}
@@ -105,6 +109,9 @@ func TestIssuePages(t *testing.T) {
 		if status, to, problem := send(c, path+"/comment", url.Values{"text": {"Is it *wet*?\r\nOr old?"}}); status != http.StatusSeeOther || to != at+path+"#last" {
 			t.Errorf("who may read says something about %s = %d %s %s", path, status, to, problem)
 		}
+		if status, to, problem := send(c, path+"/comment", url.Values{"text": {"Is it *wet*?\r\nOr old?"}}); status != http.StatusSeeOther || to != at+path+"#last" {
+			t.Errorf("the same about %s again = %d %s %s", path, status, to, problem)
+		}
 		if got := said(); len(got) != 1 || got[0] != carol.name+": Is it *wet*?\nOr old?" {
 			t.Errorf("the forge has %q below %s", got, path)
 		}
@@ -144,8 +151,11 @@ func TestIssuePages(t *testing.T) {
 		if lists("") || !lists("?state=closed") {
 			t.Errorf("the lists are wrong about %s, which is closed", path)
 		}
-		if status, _, problem := send(b, path+"/reopen", nil); status != http.StatusSeeOther || state() != "open" {
+		if status, _, problem := send(b, path+"/reopen", nil); number == "1" && (status != http.StatusSeeOther || state() != "open") || number == "2" && (status < 400 || state() != "closed") {
 			t.Errorf("who may write opens %s again = %d %s", path, status, problem)
+		}
+		if number == "2" { // only in the forge, which looks at its branches then
+			env.api(t, bob, "PATCH", "/repos/"+repo+"/issues/2", map[string]any{"state": "open"}, http.StatusCreated, nil)
 		}
 		// Carol has opened the issue, and not the pull request.
 		if status, _, problem := send(c, path+"/close", nil); number == "1" && (status != http.StatusSeeOther || state() != "closed") ||
@@ -154,13 +164,22 @@ func TestIssuePages(t *testing.T) {
 		}
 	}
 
+	// The forge keeps as much of a title as Giteon takes, in every language.
+	title := strings.Repeat("灯", 84) + "é."
+	if status, to, problem := send(c, "/issues", url.Values{"title": {title}, "text": {"Later"}}); status != http.StatusSeeOther || to != at+"/tasks/3" || all("issues")[0].Title != title {
+		t.Errorf("a long title = %d %s %s", status, to, problem)
+	}
+	if status, _, _ := send(c, "/issues", url.Values{"title": {title + "!"}}); status != http.StatusUnprocessableEntity || len(all("issues")) != 2 {
+		t.Errorf("control: a longer title = %d", status)
+	}
+
 	env.api(t, alice, "PATCH", "/repos/"+repo, map[string]any{"archived": true}, http.StatusOK, nil)
 	for _, path := range []string{"/tasks/1/comment", "/tasks/1/reopen", "/pulls/2/close", "/issues"} {
 		if status, _, problem := send(b, path, url.Values{"text": {"Hello"}, "title": {"Hello"}}); status != http.StatusUnprocessableEntity || !strings.Contains(problem, "archived") {
 			t.Errorf("%s in an archived repository = %d %s", path, status, problem)
 		}
 	}
-	if list := append(all("issues"), all("pulls")...); len(list) != 2 || list[0].State != "closed" || list[1].State != "open" {
+	if list := append(all("issues"), all("pulls")...); len(list) != 3 || list[0].State != "open" || list[1].State != "closed" || list[2].State != "open" {
 		t.Errorf("then the forge has %+v", list)
 	}
 }

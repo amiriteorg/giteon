@@ -35,6 +35,9 @@ const (
 // most. It is a variable for tests.
 var LongestLook = 6 * time.Second
 
+// LongestAnswer is for all of a request, also if it sends a form first. After 30 seconds, the connection ends without a page.
+var LongestAnswer = 25 * time.Second
+
 type repositoryPage struct {
 	forge.Repository
 	Agents      []agents.Access // that may work here
@@ -204,6 +207,9 @@ func (s *site) wait(r *http.Request, line *looks, longest time.Duration, do func
 
 // look shows a page about a repository. After signing in, people get to what they wanted.
 func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do func(ctx context.Context, access string, user forge.User, c *content) error) {
+	ctx, cancel := context.WithTimeout(r.Context(), LongestAnswer)
+	defer cancel()
+	r = r.WithContext(ctx)
 	c := content{Forge: s.publicURL, status: http.StatusOK}
 	var made []byte
 	var person int64
@@ -229,6 +235,9 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do fu
 		}
 		defer read()
 		s.send(w, c.status, made)
+	case c.ended != "": // only this page can say what has become of the form
+		s.log.WarnContext(ctx, "the page after a form failed", "error", err)
+		s.show(w, r, c.status, content{Title: "The page isn't there", Text: c.ended, Link: repositories + wanted, Action: "See the page"})
 	case errors.Is(err, forge.ErrSignedOut):
 		s.signInFor(w, r, wanted)
 	case errors.Is(err, forge.ErrNotFound):

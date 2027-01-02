@@ -93,6 +93,18 @@ func (c *Client) Say(ctx context.Context, access string, r Repository, number in
 	return c.send(ctx, access, http.MethodPost, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10)+"/comments", map[string]string{"body": text})
 }
 
+// Said says whether the last that anybody has said since then is exactly this, by this person.
+func (c *Client) Said(ctx context.Context, access string, r Repository, number, person int64, text string, since time.Time) (bool, error) {
+	var list []Comment // also those that somebody has changed since
+	_, err := c.get(ctx, access, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10)+"/comments", url.Values{"since": {since.UTC().Format(time.RFC3339)}}, marked{&list})
+	if err != nil || len(list) == 0 {
+		return false, err
+	}
+	last := list[len(list)-1]
+	said, cut := whole(last.Text)
+	return !cut && said == text && last.User.ID == person && last.Before == "" && last.At.After(since), nil
+}
+
 // Open opens an issue or a pull request again, or closes it. The forge lets those do it who may write, and who has opened it.
 func (c *Client) Open(ctx context.Context, access string, r Repository, number int64, open bool) error {
 	state := "closed"
@@ -100,6 +112,15 @@ func (c *Client) Open(ctx context.Context, access string, r Repository, number i
 		state = "open"
 	}
 	return c.send(ctx, access, http.MethodPatch, "repos/"+r.FullName+"/issues/"+strconv.FormatInt(number, 10), map[string]string{"state": state})
+}
+
+// Opened returns the number of the newest issue, if it is exactly this one by this person, and not older than that. Otherwise, it returns 0.
+func (c *Client) Opened(ctx context.Context, access string, r Repository, person int64, title, text string, since time.Time) (int64, error) {
+	list, _, _, err := c.List(ctx, access, r, "issues", "all", 1, 1)
+	if err != nil || len(list) == 0 || list[0].User.ID != person || list[0].Title != title || list[0].Text != text || list[0].Before != "" || !list[0].CreatedAt.After(since) {
+		return 0, err
+	}
+	return list[0].Number, nil
 }
 
 // NewIssue returns the number of an issue that it opens.

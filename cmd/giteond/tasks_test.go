@@ -155,8 +155,10 @@ func (f *fakeForge) registerProposals(in func(pattern string, write bool, next f
 	}
 	in("GET issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, _ int64, c *content) {
 		if comments, _ := said(w, r, c); comments != nil { // Forgejo has no pages for them
-			w.Header().Set("X-Total-Count", strconv.Itoa(len(*comments)))
-			answer(w, 200, slices.Concat([]map[string]any{}, *comments))
+			since, _ := time.Parse(time.RFC3339, r.FormValue("since"))
+			list := slices.DeleteFunc(slices.Concat([]map[string]any{}, *comments), func(one map[string]any) bool { return one["updated_at"].(time.Time).Before(since) })
+			w.Header().Set("X-Total-Count", strconv.Itoa(len(list)))
+			answer(w, 200, list)
 		}
 	})
 	in("POST issues/{number}/comments", false, func(w http.ResponseWriter, r *http.Request, id int64, c *content) {
@@ -927,7 +929,7 @@ func TestGiving(t *testing.T) {
 		"another title":         {w.alice, seen, both, func(c *content) { c.issues[0].title = "Delete" }, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
 		"nothing seen":          {w.alice, "", both, nil, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
 		"too long":              {w.alice, seen, both, text(strings.Repeat("a", 29<<10)), "The text of the issue is too long for agents. Shorten it in the forge."},
-		"closed":                {w.alice, seen, both, func(c *content) { c.issues[0].state = "closed" }, "The issue is closed. Open it again in the forge first."},
+		"closed":                {w.alice, seen, both, func(c *content) { c.issues[0].state = "closed" }, "The issue is closed. Open it again first."},
 		"no agents":             {w.alice, seen, nil, nil, fiveAgents},
 		"an agent elsewhere":    {w.alice, seen, []string{w.ids["fixer"], far}, nil, fiveAgents},
 		"nonsense":              {w.alice, seen, []string{"all"}, nil, fiveAgents},

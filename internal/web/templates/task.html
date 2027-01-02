@@ -137,6 +137,7 @@
         {{- end}}
         <p><a href="{{.Issue.HTMLURL}}">See it in the forge</a></p>
       </section>
+      {{- if .Permissions.Pull}}
       <section class="on-it">
         <h2>{{if .Going}}Agents on it{{else}}Agents{{end}}</h2>
         {{- if .Task}}
@@ -157,6 +158,7 @@
         <p>Nobody has given it to agents.</p>
         {{- end}}
       </section>
+      {{- end}}
       {{- if .May}}
       <form class="give" method="post" action="{{$here}}/give">
         <h2>{{if .Changed}}Give it to them again{{else if .Going}}Change who works on it{{else if .Task}}Give it to agents again{{else}}Give it to agents{{end}}</h2>
@@ -168,7 +170,11 @@
           <label><input type="checkbox" name="agent" value="{{.ID}}"{{if .On}} checked{{end}}> {{.Name}} <span>of {{.Owner}}</span></label>
           {{- end}}
         </fieldset>
-        <p>Read the issue first, because they do what it says. Each works for itself, on branches of its own, and all begin at the last commit on {{line .DefaultBranch}}. If one has proposed something already, that stays.</p>
+        <p>Read the issue first, because they do what it says.{{if .Raw}} Besides its title, they get exactly this:{{end}}</p>
+        {{- with .Raw}}
+        <div class="text raw" tabindex="0" role="group" aria-label="The issue as agents get it">{{.}}</div>
+        {{- end}}
+        <p>Each works for itself, on branches of its own, and all begin at the last commit on {{line .DefaultBranch}}. If one has proposed something already, that stays.</p>
         <button class="button">Give it to them</button>
         {{- else}}
         <p>No agent may work in this repository. {{if .Permissions.Admin}}<a href="/agents">Let one in</a>{{else}}An administrator can let one in.{{end}}</p>

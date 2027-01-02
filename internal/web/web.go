@@ -90,6 +90,7 @@ type site struct {
 	publicURL string
 	log       *slog.Logger
 	looks     *looks
+	sending   *looks // texts of people
 	pictures  *looks
 	unread    *unread
 	known     *known
@@ -97,7 +98,7 @@ type site struct {
 
 // Register adds the pages to mux. Browsers reach Giteon at self, and the forge at forgeURL.
 func Register(mux *http.ServeMux, service *auth.Service, client *forge.Client, working *agents.Service, given *tasks.Service, self, forgeURL *url.URL, log *slog.Logger) {
-	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(pagesAtOnce, pagesOne), pictures: newLooks(picturesAtOnce, picturesOne), unread: newUnread(), known: newKnown()}
+	s := &site{auth: service, forge: client, agents: working, tasks: given, url: self, publicURL: forgeURL.JoinPath("/").String(), log: log, looks: newLooks(pagesAtOnce, pagesOne), sending: newLooks(pagesAtOnce, 1), pictures: newLooks(picturesAtOnce, picturesOne), unread: newUnread(), known: newKnown()}
 	mux.HandleFunc("GET /{$}", s.home)
 	s.registerAgents(mux)
 	mux.HandleFunc("GET /auth/login", func(w http.ResponseWriter, r *http.Request) {

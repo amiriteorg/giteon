@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"html/template"
 	"net/http"
 	"slices"
 	"strconv"
@@ -29,8 +30,9 @@ type taskPage struct {
 	Changed bool        // it has another text now
 	By      string      // who has given it, if the forge says their name
 
-	Usable  bool     // the repository can have proposals
-	Choices []choice // agents that may work there
+	Usable  bool          // the repository can have proposals
+	Raw     template.HTML // the text as agents get it, for who can give it to them and sees a page of it
+	Choices []choice      // agents that may work there
 
 	Proposals []*proposal
 	Beside    []group
@@ -131,7 +133,7 @@ func (s *site) registerTasks(mux *http.ServeMux) {
 		}
 		return s.noted(ctx, s.tasks.Merge(ctx, access, person, p.Repository, issue, agent, r.PostFormValue("seen")))
 	})
-	s.registerTalk(mux, page, func(r *http.Request) (*subject, *codePage, *talk) {
+	s.registerTalk(mux, page, true, func(r *http.Request) (*subject, *codePage, *talk) {
 		of, p := s.task(r)
 		return of, &p.codePage, &p.talk
 	})
@@ -206,7 +208,8 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 	if p.Issue, err = s.forge.Issue(ctx, access, p.Repository, issue); err != nil {
 		return err
 	}
-	p.Title, p.Unseen = inProse(p.Issue.Title)
+	p.Title = title(p.Issue.Title)
+	_, p.Unseen = inProse(p.Issue.Title)
 	p.Seen, p.Usable = s.tasks.Seen(p.Issue), tasks.Usable(p.Repository)
 	if err := s.hear(ctx, access, p, person); err != nil {
 		return err
@@ -215,10 +218,12 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 		return nil
 	}
 	t, err := s.tasks.Of(ctx, p.ID, issue)
-	if err == nil {
-		p.Task, p.Changed = &t, !s.tasks.Same(t, p.Issue)
-	} else if !errors.Is(err, tasks.ErrNoTask) {
+	if err != nil && !errors.Is(err, tasks.ErrNoTask) {
 		return err
+	}
+	given := err == nil
+	if given {
+		p.Task, p.Changed = &t, !s.tasks.Same(t, p.Issue)
 	}
 	here, writers, err := s.workers(ctx, access, p.Repository)
 	if err != nil {
@@ -234,7 +239,7 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 		p.Choices = append(p.Choices, one)
 	}
 	p.By = writers[t.By]
-	if p.Task != nil {
+	if given {
 		list, more, err := s.tasks.Past(ctx, t)
 		if err != nil {
 			return err
@@ -265,8 +270,47 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 		one.Moved = look.Base.ID != look.Begins
 		one.Mergeable = one.Look.Seen != "" && p.Permissions.Push && look.Fits // which a draft never does
 	})
+	if len(p.Proposals) > 0 && !slices.ContainsFunc(p.Proposals, func(one *proposal) bool { return !one.Unread }) {
+		if may, err := s.seesPulls(ctx, access, p.Repository); err != nil {
+			return err
+		} else if !may {
+			hide(t)
+			p.Proposals, p.Past, p.Older = nil, nil, false
+		}
+	}
 	p.compare()
 	return nil
+}
+
+// seesPulls says whether the person may see pull requests. Only the forge knows that.
+func (s *site) seesPulls(ctx context.Context, access string, r forge.Repository) (bool, error) {
+	_, _, _, err := s.forge.List(ctx, access, r, "pulls", "open", 1, 1)
+	if errors.Is(err, forge.ErrNotFound) || errors.Is(err, forge.ErrForbidden) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// asSeen leaves out of tasks what agents have proposed, if the person may not see that.
+func (s *site) asSeen(ctx context.Context, access string, r forge.Repository, list []tasks.Task) error {
+	if !slices.ContainsFunc(list, func(t tasks.Task) bool {
+		return slices.ContainsFunc(t.Members, func(m tasks.Member) bool { return m.Proposal != nil })
+	}) {
+		return nil
+	} else if may, err := s.seesPulls(ctx, access, r); may || err != nil {
+		return err
+	}
+	for _, t := range list {
+		hide(t)
+	}
+	return nil
+}
+
+// hide leaves out of a task what its agents have proposed.
+func hide(t tasks.Task) {
+	for i := range t.Members {
+		t.Members[i].Proposal = nil
+	}
 }
 
 // hear makes pages of the issue and of what people say below it. What an agent reads and nobody would see there makes Giteon show the issue as
@@ -274,17 +318,19 @@ func (s *site) readTask(ctx context.Context, access string, p *taskPage, person,
 func (s *site) hear(ctx context.Context, access string, p *taskPage, person int64) error {
 	var comments []forge.Comment
 	if p.Issue.Comments > 0 {
+		quick, cancel := context.WithTimeout(ctx, LongestLook/3) // there can be many, and the page is there without them
+		defer cancel()
 		var err error
-		if comments, err = s.forge.Comments(ctx, access, p.Repository, p.Issue.Number); errors.Is(err, forge.ErrSignedOut) {
+		if comments, err = s.forge.Comments(quick, access, p.Repository, p.Issue.Number); errors.Is(err, forge.ErrSignedOut) {
 			return err
 		} else if err != nil {
 			p.Silent = true
 		}
 	}
 	left := allOfIt
-	p.Text = p.words(p.Issue.Text, p.Issue.Cut, "", "", &left)
-	if made := p.Text.Prose; made != nil && (made.Hidden > 0 || made.Unseen) {
-		p.Text = asWritten(p.Issue.Text, p.Issue.Cut, &left)
+	raw := asWritten(p.Issue.Text, p.Issue.Cut, &left)
+	if p.Text = p.ofIssue(p.Issue.Text, p.Issue.Cut, "", &left); p.May() && p.Text.Prose != nil {
+		p.Raw = raw.Plain
 	}
 	p.listen(commented(comments), &p.codePage, p.Itself(), &left)
 	p.may(p.Issue, person, &p.codePage)
@@ -481,13 +527,16 @@ func (s *site) readIssues(ctx context.Context, access string, p *repositoryPage)
 		return err
 	}
 	given, err := s.tasks.In(ctx, p.ID)
+	if err == nil {
+		err = s.asSeen(ctx, access, p.Repository, given)
+	}
 	if err != nil {
 		p.NoIssues = true
 		return err
 	}
 	for _, i := range list {
 		one := issue{Issue: i}
-		one.Title, _ = inProse(i.Title)
+		one.Title = title(i.Title)
 		one.tell(given)
 		p.ToDo = append(p.ToDo, one)
 	}
@@ -534,7 +583,7 @@ func refusal(err error) string {
 		text string
 	}{
 		{tasks.ErrNoTask, "There is no such task or proposal any more."},
-		{tasks.ErrEnded, "The issue is closed. Open it again in the forge first."},
+		{tasks.ErrEnded, "The issue is closed. Open it again first."},
 		{tasks.ErrChanged, "The issue has changed since you loaded the page. Read it again, then give it to agents."},
 		{tasks.ErrTooLong, "The text of the issue is too long for agents. Shorten it in the forge."},
 		{tasks.ErrAgents, "Choose one to five agents that may work here. Those that have proposed something stay, and count too."},

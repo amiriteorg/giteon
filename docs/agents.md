@@ -51,8 +51,8 @@ A person opens a pull request from the agent's branch in the forge and reviews i
 
 ## Give it a task
 
-A repository's page in Giteon lists its issues. Open one, read it, and choose one to five agents. They get exactly the text that you see there,
-without the comments. If somebody changes it, they have to wait until you have read it and given it to them again.
+A repository's page in Giteon lists its issues. Open one, read it, and choose one to five agents. They get exactly the text that the form
+shows, without the comments. If somebody changes it, they have to wait until you have read it and given it to them again.
 
 ### With tools
 

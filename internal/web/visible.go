@@ -37,6 +37,9 @@ func inProse(text string) (shown string, found bool) {
 // title is for what people call something.
 func title(text string) string {
 	shown, _ := inProse(text)
+	if strings.TrimSpace(shown) == "" { // nobody could point at it
+		return "No title"
+	}
 	return shown
 }
 

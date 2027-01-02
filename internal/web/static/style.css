@@ -305,6 +305,7 @@ del { background: light-dark(#ffe6e3, #2b1518); }
 .give fieldset { display: grid; gap: .1rem; margin-block: .8rem .9rem; padding: 0; border: 0; }
 .give label { display: flex; align-items: center; gap: .7rem; padding-block: .4rem; color: var(--ink); cursor: pointer; }
 .give label span { color: var(--quiet); }
+.give .raw { max-block-size: 16rem; margin-block: .8rem; padding: .7rem .9rem; border: 1px solid var(--line); overflow: auto; font: .8125rem/1.6 var(--mono); font-variant-ligatures: none; overflow-wrap: anywhere; }
 .give .button { margin-block-start: 1rem; }
 .past { border-block-start: 1px solid var(--line); }
 .past li { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: .1rem 1.5rem; padding: .7rem var(--side); border-block-start: 1px solid var(--line); }

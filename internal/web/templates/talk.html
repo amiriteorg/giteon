@@ -40,15 +40,25 @@
           <p><button class="button">Comment</button> <button class="plain" name="look" value="yes">See it first</button></p>
         </form>
       </section>
-      {{- else if .Wrong}}
+      {{- else}}
+      {{- template "unsent" .}}
+      {{- end}}
+{{- end}}
+{{define "unsent"}}
+      {{- if or .Wrong .Draft}}
       <section class="talk say" id="say" aria-label="What you have written">
-        <p class="problem" role="alert">{{.Wrong}}</p>
+        {{- with .Wrong}}
+        <p class="problem" role="alert">{{.}}</p>
+        {{- end}}
         {{- with .Draft}}
-        <p class="note">This is what you have written. Copy what you still need.</p>
+        {{- template "keep"}}
         <div class="text">{{.}}</div>
         {{- end}}
       </section>
       {{- end}}
+{{- end}}
+{{define "keep"}}
+        <p class="note">This is what you have written. Copy what you still need.</p>
 {{- end}}
 {{define "preview"}}
         {{- with .}}
@@ -59,7 +69,7 @@
         {{- end}}
 {{- end}}
 {{define "writes"}}
-          <textarea id="text" name="text" rows="6" maxlength="30000">
+          <textarea id="text" name="text" rows="6">
 {{.}}</textarea>
 {{- end}}
 {{define "words"}}

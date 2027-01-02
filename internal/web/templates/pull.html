@@ -13,6 +13,7 @@
   </div>
   {{- if not .Permissions.Pull}}
   {{template "no-code"}}
+  {{- template "unsent" .}}
   {{- else}}
   {{- with .Problem}}
   <p class="problem" role="alert">{{.}}</p>
@@ -70,7 +71,11 @@
         <p><a class="button" href="#merge">Merge it below</a></p>
         {{- end}}
         {{- if .Closes}}
-        <form method="post" action="{{.Itself}}/{{if .Open}}close{{else}}reopen{{end}}"><button class="plain">{{if .Open}}Close it without merging{{else}}Open it again{{end}}</button></form>
+        {{- if .Open}}
+        <form method="post" action="{{.Itself}}/close"><button class="plain">Close it without merging</button></form>
+        {{- else}}
+        <p><a href="{{.Issue.HTMLURL}}">Open it again in the forge</a></p>
+        {{- end}}
         {{- end}}
       </section>
       <section class="on-it">
