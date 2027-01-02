@@ -147,7 +147,8 @@ func (l *looks) next() {
 
 var errBusy = errors.New("too many pages about repositories at once")
 
-// Who reads nothing of a long page can have others up to these limits. The last one is for everybody, and keeps Giteon alive.
+// Who reads nothing of a long page can have others up to these limits. The last one is for everybody. With it, Giteon needs
+// up to 500 MB when many open long pages at the same moment, so it has to have 512 MB, and GOMEMLIMIT below that.
 const mostUnread, mostUnreadOfOne, mostUnreadEver = 64 << 20, 16 << 20, 96 << 20
 
 // unread counts the bytes that Giteon keeps because people read them slowly. They have no place in the line any more, so nobody waits for them.
@@ -210,6 +211,9 @@ func (s *site) look(w http.ResponseWriter, r *http.Request, wanted string, do fu
 	case err == nil:
 		read, full := s.unread.add(person, len(made))
 		if full != "" {
+			if c.Task != nil && c.Task.Problem != "" { // how a form has ended is on no other page
+				full = c.Task.Problem + " " + full
+			}
 			s.tooMany(w, wanted, full)
 			return
 		}

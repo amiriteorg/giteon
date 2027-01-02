@@ -624,6 +624,31 @@ func TestSlowReaders(t *testing.T) {
 	}
 }
 
+// How a form has ended stands on no other page. So it is there even if Giteon can't show the page that belongs to it.
+func TestAnswersWithoutRoom(t *testing.T) {
+	w := newWork(t)
+	w.files(1, name("m2"), map[string]string{"long": strings.Repeat(strings.Repeat("&", 51)+"\n", 10000), "short": "x"})
+	w.give(t, "fixer")
+	w.propose(t, "fixer", offer("agents/fixer/count", w.commits("agents/fixer/count", "a1", "m2", "many"), "Count them", ""), 201)
+	seen := w.seen(t, "fixer")
+	w.change(func(c *content) { c.lost = true }) // the answer of the forge
+	const lost, full = "The forge didn't say whether it has merged this. Look at the pull request before you try again.", "Others that you have opened are still on their way to you."
+	goOn := make(chan struct{})
+	var all sync.WaitGroup
+	defer all.Wait()
+	defer close(goOn)
+	for _, file := range []string{"long", "short"} {
+		for w.stall(t, w.alice, "/repositories/1/files/"+file, goOn, &all) == 200 {
+		}
+	}
+	if text := plainText(w.want(t, w.alice, page7, 429)); strings.Contains(text, lost) || !strings.Contains(text, full) {
+		t.Errorf("control: without a form: %s", text)
+	}
+	if status, body := w.merge(t, w.alice, "fixer", seen); status != 429 || !strings.Contains(plainText(body), lost+" "+full) || !w.pull(0).merged {
+		t.Errorf("after merging, Alice gets %d %s", status, plainText(body))
+	}
+}
+
 // What people call something has the spaces of their language. What can lead others astray still stands there as its number.
 func TestTitlesKeepTheirSpaces(t *testing.T) {
 	const french, persian = "Corriger\u00a0: le port", "می\u200cخواهم"
